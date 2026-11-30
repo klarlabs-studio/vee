@@ -56,6 +56,32 @@ advisory.
 - **One review:** `vee review --effort high` overrides it.
 - **A team-wide setting:** set `effort` on the reviewer in `.vee.yaml`.
 
+## Settings that made no measurable difference
+
+We reran the benchmark on all 50 pull requests with Opus and a single
+correctness reviewer to test two settings. The judge and harness differ from
+the table above, so compare the rows within each test, not with that table.
+
+- **`reasoning_effort: low`** on the provider found about 11% fewer
+  findings than leaving it unset, with no significant change in precision,
+  recall or F1. Set it to save tokens; leave it unset for the best results.
+- **`sample_grouping: meaning`** grouped the same three runs per pull
+  request into the same findings as location grouping on 49 of 50 pull
+  requests. On the remaining one, it merged one more pair of findings and
+  neither found nor lost a real defect:
+
+| Grouping | Findings counted | Precision | Recall | F1 |
+|---|---|---|---|---|
+| location (default) | all | 53.5% | 60.4% | 56.7 |
+| meaning | all | 53.8% | 60.4% | 56.9 |
+| location (default) | majority only | 63.4% | 51.1% | 56.6 |
+| meaning | majority only | 62.8% | 51.1% | 56.3 |
+
+Runs that agree on a defect almost always name the same lines, so location
+grouping already merges them. Counting only findings reported by a majority
+of runs is the setting that matters: it trades about nine points of recall
+for about ten points of precision.
+
 ## Tell reviewers what matters
 
 - **Keep reviewer instructions focused.** The default correctness reviewer
