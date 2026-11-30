@@ -40,7 +40,10 @@ closest-pair matching of ADR 0008.
 
 **Why opt-in:** grouping changes which findings block. The benchmark
 results in the best-results guide were measured with location grouping,
-so `meaning` stays opt-in until a rerun shows it does better. When unset,
+so `meaning` stays opt-in until a rerun shows it does better. A rerun on
+all 50 pull requests, grouping the same three Opus runs both ways, found
+the same findings on 49 of 50 and no difference in recall, so `meaning`
+stays opt-in ([best results](../guides/best-results.md#settings-that-made-no-measurable-difference)). When unset,
 the field is left out of the configuration, so existing configurations
 keep their digest.
 
