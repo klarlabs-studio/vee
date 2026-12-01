@@ -17,6 +17,8 @@ use vee_core::{ProviderConfig, ProviderEgress, ProviderKind, ReviewEffort};
 pub const DEFAULT_PROVIDER_ID: &str = "default";
 const DEFAULT_REVIEWER_ID: &str = "correctness";
 const REVIEWER_INSTRUCTIONS_PATH: &str = ".vee/reviewers/correctness.md";
+const CONSISTENCY_REVIEWER_ID: &str = "consistency";
+const CONSISTENCY_INSTRUCTIONS_PATH: &str = ".vee/reviewers/consistency.md";
 const ARCHITECTURE_REVIEWER_ID: &str = "architecture";
 const ARCHITECTURE_INSTRUCTIONS_PATH: &str = ".vee/reviewers/architecture.md";
 const TASK_ALIGNMENT_REVIEWER_ID: &str = "task-alignment";
@@ -34,6 +36,19 @@ const REVIEWER_INSTRUCTIONS: &str = "Review only for concrete correctness defect
 wrong results, unhandled errors, broken invariants, resource leaks, concurrency hazards, and security flaws. \
 Ignore style and speculative risks. Cite the changed line for every finding. \
 Return no findings when no actionable defect is evident. Do not edit files or run commands.\n";
+
+/// A line-by-line pass for changes that disagree with themselves. With three
+/// runs that must all agree, it raised F1 by about five points over the
+/// correctness reviewer alone on the public benchmark (ADR 0048).
+const CONSISTENCY_INSTRUCTIONS: &str = "Read the change line by line and report places where it is inconsistent with itself or with the code around it: \
+a copied block that still uses the original variable, field, key or constant; \
+a call site, test or caller not updated after a signature, name or return-value change; \
+mismatched units, types, keys or enum values between the code that writes a value and the code that reads it; \
+conditions or branches that contradict a neighbouring one; \
+a comment, docstring, log message or error message that states something the code does not do; \
+and misspelled identifiers, keys or user-facing strings. \
+Report only inconsistencies in or caused by the changed lines, and cite the changed line. \
+Ignore formatting and style preferences. Return no findings when the change is consistent. Do not edit files or run commands.\n";
 
 const ARCHITECTURE_INSTRUCTIONS: &str = "Review the changed code for design problems that will make it harder to change correctly: \
 dependencies that cross layer or module boundaries in the wrong direction, domain logic leaking into adapters or transport code, \
@@ -760,7 +775,7 @@ fn repository_config_yaml(scanners: &[crate::security_presets::SecurityScanner])
         "version: 1\n\
 # Reviewers reference provider IDs. `{DEFAULT_PROVIDER_ID}` is defined per machine in the\n\
 # user config (see `vee doctor`), so each developer can use their own AI backend.\n\
-reviewers:\n  {DEFAULT_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {REVIEWER_INSTRUCTIONS_PATH}\n  # Design and maintainability findings, shown but never blocking. Opt in with `enabled: true`.\n  {ARCHITECTURE_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {ARCHITECTURE_INSTRUCTIONS_PATH}\n    advisory: true\n    enabled: false\n  # Whether the change does what its work item asks, and nothing more; runs with `vee review --work-item`. Opt in with `enabled: true`.\n  {TASK_ALIGNMENT_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {TASK_ALIGNMENT_INSTRUCTIONS_PATH}\n    advisory: true\n    enabled: false\n\
+reviewers:\n  {DEFAULT_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {REVIEWER_INSTRUCTIONS_PATH}\n  # Copy-paste slips, callers not updated, comments that contradict the code. Three runs must all\n  # agree; skipped when this machine or `vee review --effort` asks for low effort.\n  {CONSISTENCY_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {CONSISTENCY_INSTRUCTIONS_PATH}\n    samples: 3\n    sample_quorum: 3\n    min_effort: medium\n  # Design and maintainability findings, shown but never blocking. Opt in with `enabled: true`.\n  {ARCHITECTURE_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {ARCHITECTURE_INSTRUCTIONS_PATH}\n    advisory: true\n    enabled: false\n  # Whether the change does what its work item asks, and nothing more; runs with `vee review --work-item`. Opt in with `enabled: true`.\n  {TASK_ALIGNMENT_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {TASK_ALIGNMENT_INSTRUCTIONS_PATH}\n    advisory: true\n    enabled: false\n\
 {verification}\
 policy:\n  required_reviewers: [{DEFAULT_REVIEWER_ID}]\n  required_verifications: []\n  block_severities: [critical, high]\n  minimum_confidence: 80\n  on_incomplete: block\n\
 {profiles}"
@@ -966,6 +981,11 @@ pub fn init(
     }
     if instructions_created {
         write_atomically(&instructions, REVIEWER_INSTRUCTIONS).map_err(InitError::Configuration)?;
+    }
+    let consistency_instructions = root.join(CONSISTENCY_INSTRUCTIONS_PATH);
+    if !repository_exists && !consistency_instructions.exists() {
+        write_atomically(&consistency_instructions, CONSISTENCY_INSTRUCTIONS)
+            .map_err(InitError::Configuration)?;
     }
     let architecture_instructions = root.join(ARCHITECTURE_INSTRUCTIONS_PATH);
     if !repository_exists && !architecture_instructions.exists() {
@@ -1773,6 +1793,18 @@ mod tests {
         assert_eq!(
             config.reviewers["correctness"].provider,
             DEFAULT_PROVIDER_ID
+        );
+        // The consistency reviewer is on by default, with the benchmarked
+        // sampling: three runs that must all agree, skipped at low effort.
+        let consistency = &config.reviewers["consistency"];
+        assert!(consistency.enabled && !consistency.advisory);
+        assert_eq!(consistency.sample_count(), 3);
+        assert_eq!(consistency.effective_sample_quorum(), 3);
+        assert_eq!(consistency.min_effort, Some(ReviewEffort::Medium));
+        assert!(
+            std::fs::read_to_string(repository.path().join(CONSISTENCY_INSTRUCTIONS_PATH))
+                .unwrap()
+                .starts_with("Read the change line by line")
         );
         // The task-alignment reviewer is scaffolded opt-in and advisory.
         let task = &config.reviewers["task-alignment"];

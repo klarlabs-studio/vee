@@ -6,6 +6,18 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### A consistency reviewer by default
+
+- `vee init` adds a blocking `consistency` reviewer that reads the change
+  line by line for copy-paste slips, callers not updated after a change,
+  and comments or messages that contradict the code. It runs three times,
+  and a finding blocks only when all three report it. Existing
+  repositories are unchanged.
+- `min_effort` on a reviewer skips it when this machine's effort or
+  `vee review --effort` is below that level, and otherwise keeps the
+  reviewer's own `samples` and `sample_quorum`. The consistency reviewer
+  sets `min_effort: medium` (ADR 0048).
+
 ### Bitbucket Data Center
 
 - `hosting.provider: bitbucket-data-center` (and `--provider

@@ -1478,6 +1478,7 @@ fn reviewer_scope_globs_match_and_exclude_paths() {
         samples: None,
         sample_quorum: None,
         sample_grouping: None,
+        min_effort: None,
     };
 
     assert!(reviewer_path_is_included("src/lib.rs", &reviewer));
@@ -1530,6 +1531,7 @@ fn reviewer_context_manifest_distinguishes_supplied_filtered_and_omitted_paths()
         samples: None,
         sample_quorum: None,
         sample_grouping: None,
+        min_effort: None,
     };
     let context_files = vec![
         serde_json::json!({"path":"src/full.rs","content":"source", "base_content":"base", "truncated":false}),

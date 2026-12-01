@@ -3072,6 +3072,58 @@ policy_profiles:
     }
 
     #[test]
+    fn a_reviewer_with_a_minimum_effort_keeps_its_sampling_or_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        std::fs::write(
+            &file,
+            "version: 1\nproviders:\n  cli: { kind: cli, executable: reviewer, egress: local }\nreviewers:\n  plain: { provider: cli, instructions_file: r.md }\n  strict: { provider: cli, instructions_file: r.md, samples: 3, sample_quorum: 3, min_effort: medium }\n",
+        )
+        .unwrap();
+        let load = || RepositoryConfig::load(&file).unwrap();
+        assert_eq!(
+            load().reviewers["strict"].min_effort,
+            Some(ReviewEffort::Medium)
+        );
+
+        // At or above its minimum, an override leaves its own runs and agreement rule alone.
+        for effort in [ReviewEffort::Medium, ReviewEffort::High] {
+            let mut config = load();
+            config.override_review_effort(effort);
+            let strict = &config.reviewers["strict"];
+            assert!(strict.enabled, "{effort:?}");
+            assert_eq!(strict.sample_count(), 3, "{effort:?}");
+            assert_eq!(strict.effective_sample_quorum(), 3, "{effort:?}");
+            assert_eq!(config.reviewers["plain"].effort, Some(effort));
+        }
+
+        // Below it, the reviewer does not run.
+        let mut config = load();
+        config.override_review_effort(ReviewEffort::Low);
+        assert!(!config.reviewers["strict"].enabled);
+        assert!(config.reviewers["plain"].enabled);
+    }
+
+    #[test]
+    fn this_machines_effort_below_a_reviewers_minimum_skips_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let user = dir.path().join("user.yaml");
+        std::fs::write(
+            &file,
+            "version: 1\nproviders:\n  cli: { kind: cli, executable: reviewer, egress: local }\nreviewers:\n  strict: { provider: cli, instructions_file: r.md, samples: 3, sample_quorum: 3, min_effort: medium }\n",
+        )
+        .unwrap();
+        for (effort, enabled) in [("low", false), ("medium", true), ("high", true)] {
+            std::fs::write(&user, format!("version: 1\nreview:\n  effort: {effort}\n")).unwrap();
+            let config = RepositoryConfig::load_with_provider_defaults(&file, Some(&user)).unwrap();
+            let strict = &config.reviewers["strict"];
+            assert_eq!(strict.enabled, enabled, "{effort}");
+            assert_eq!(strict.sample_count(), 3, "{effort}");
+        }
+    }
+
+    #[test]
     fn reviewer_sampling_defaults_to_one_run_and_a_majority_quorum() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(".vee.yaml");
@@ -3890,8 +3942,28 @@ pub struct ReviewerConfig {
     /// configurations keep their digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample_grouping: Option<SampleGrouping>,
+    /// The lowest review effort this reviewer runs at (ADR 0048). Below it the
+    /// reviewer is skipped; at or above it, an effort setting leaves the
+    /// reviewer's own `samples` and `sample_quorum` alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_effort: Option<ReviewEffort>,
 }
 impl ReviewerConfig {
+    /// Apply an effort level chosen for the whole review or for this machine.
+    /// Returns false when the reviewer keeps its own sampling, so the caller
+    /// leaves `effort`, `samples` and `sample_quorum` alone.
+    fn effort_applies(&mut self, effort: ReviewEffort) -> bool {
+        match self.min_effort {
+            Some(minimum) => {
+                if effort < minimum {
+                    self.enabled = false;
+                }
+                false
+            }
+            None => true,
+        }
+    }
+
     pub fn sample_count(&self) -> u32 {
         self.samples
             .or(self.effort.map(ReviewEffort::samples))
@@ -3942,7 +4014,7 @@ impl ReasoningEffort {
 
 /// How much work a reviewer spends on a change. Higher effort sends the review
 /// request more times and merges the runs by agreement (see `samples`).
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewEffort {
     /// One run.
@@ -4220,9 +4292,13 @@ fn is_default_unreviewed(value: &String) -> bool {
 impl RepositoryConfig {
     /// Apply one effort level to every reviewer for a single review, replacing
     /// configured `effort`, `samples` and `sample_quorum` (quorum returns to a majority).
+    /// A reviewer with `min_effort` keeps its own sampling, or is skipped below it.
     pub fn override_review_effort(&mut self, effort: ReviewEffort) {
         self.active_review_effort = Some(effort);
         for reviewer in self.reviewers.values_mut() {
+            if !reviewer.effort_applies(effort) {
+                continue;
+            }
             reviewer.effort = Some(effort);
             reviewer.samples = None;
             reviewer.sample_quorum = None;
@@ -4314,7 +4390,10 @@ impl RepositoryConfig {
         packs::apply_packs(&mut config, root)?;
         if let Some(effort) = user_effort {
             for reviewer in config.reviewers.values_mut() {
-                if reviewer.effort.is_none() && reviewer.samples.is_none() {
+                if reviewer.effort_applies(effort)
+                    && reviewer.effort.is_none()
+                    && reviewer.samples.is_none()
+                {
                     reviewer.effort = Some(effort);
                 }
             }

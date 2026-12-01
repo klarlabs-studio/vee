@@ -55,6 +55,27 @@ advisory.
   `samples`.
 - **One review:** `vee review --effort high` overrides it.
 - **A team-wide setting:** set `effort` on the reviewer in `.vee.yaml`.
+- **The consistency reviewer** keeps three runs that must all agree at
+  `medium` and `high`, and is skipped at `low` (`min_effort: medium`).
+
+## The consistency reviewer
+
+`vee init` adds a `consistency` reviewer next to `correctness`. It reads the
+change line by line for copy-paste slips, callers not updated after a
+change, comments and messages that contradict the code, and misspellings.
+It runs three times, and a finding blocks only when all three report it.
+
+On all 50 pull requests, with the same harness as the next section:
+
+| Reviewers | Precision | Recall | F1 |
+|---|---|---|---|
+| correctness | 63.4% | 51.1% | 56.6 |
+| correctness + consistency | 64.0% | 59.7% | 61.8 |
+
+The gain is +5.2 F1 (95% interval +1.9 to +8.7). It doubles the provider
+calls at `medium` and shows about twice the findings. A security reviewer
+tested the same way found nothing the other two missed, so it is not a
+default. See [ADR 0048](../adr/0048-consistency-reviewer-by-default.md).
 
 ## Settings that made no measurable difference
 

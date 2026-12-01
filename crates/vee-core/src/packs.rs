@@ -300,6 +300,7 @@ pub fn apply_packs(config: &mut RepositoryConfig, root: &Path) -> Result<(), Str
                     samples: None,
                     sample_quorum: None,
                     sample_grouping: None,
+                    min_effort: None,
                 },
             );
         }
