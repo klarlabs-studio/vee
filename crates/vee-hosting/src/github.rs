@@ -269,10 +269,7 @@ impl GitHubAdapter {
             .and_then(|errors| errors.as_array())
             .filter(|errors| !errors.is_empty())
         {
-            return Err(HostingError::InvalidResponse(format!(
-                "GitHub GraphQL returned {} error(s)",
-                errors.len()
-            )));
+            return Err(graphql_error(errors));
         }
         Ok(value)
     }
@@ -635,6 +632,40 @@ fn github_authorization_error(
         detail,
         required_permissions,
     }
+}
+
+/// The first of GitHub's GraphQL errors, as `operation: message`. A
+/// `FORBIDDEN` error is a missing permission.
+fn graphql_error(errors: &[serde_json::Value]) -> HostingError {
+    let first = &errors[0];
+    let operation = first
+        .pointer("/path/0")
+        .and_then(serde_json::Value::as_str)
+        .map(clean_diagnostic);
+    let message = first
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .map(clean_diagnostic)
+        .filter(|message| !message.is_empty());
+    let detail = match (operation, message) {
+        (Some(operation), Some(message)) => Some(format!("{operation}: {message}")),
+        (None, Some(message)) => Some(message),
+        _ => None,
+    };
+    if first.get("type").and_then(serde_json::Value::as_str) == Some("FORBIDDEN") {
+        return HostingError::AuthorizationDenied {
+            provider: "GitHub".into(),
+            detail,
+            required_permissions: None,
+        };
+    }
+    HostingError::InvalidResponse(format!(
+        "GitHub GraphQL returned {} error(s){}",
+        errors.len(),
+        detail
+            .map(|detail| format!(": {detail}"))
+            .unwrap_or_default()
+    ))
 }
 
 fn clean_diagnostic(value: &str) -> String {
@@ -2033,6 +2064,26 @@ mod tests {
             matches!(error, HostingError::InvalidResponse(message) if message.contains("exceeds"))
         );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_forbidden_graphql_error_reports_githubs_message() {
+        let (base, server) = fixture_server(vec![(
+            200,
+            Vec::new(),
+            r#"{"data":{"resolveReviewThread":null},"errors":[{"type":"FORBIDDEN","path":["resolveReviewThread"],"message":"Resource not accessible by integration\u001b[31m"}]}"#.into(),
+        )]);
+        let adapter = adapter(&base);
+
+        let error = adapter
+            .graphql("mutation{x}", serde_json::json!({}))
+            .unwrap_err();
+        server.join().unwrap();
+
+        assert!(matches!(error, HostingError::AuthorizationDenied { .. }));
+        let message = error.to_string();
+        assert!(message.contains("resolveReviewThread: Resource not accessible by integration"));
+        assert!(!message.contains('\u{001b}'));
     }
 
     #[test]
