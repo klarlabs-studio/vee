@@ -410,6 +410,10 @@
         "sample_grouping": {
           "enum": ["location", "meaning"],
           "description": "How the runs' reports are matched into one defect. location (the default): same file, lines at most 3 apart. meaning: also same category with closely matching rationale up to 30 lines apart, and nearby reports that share neither category nor wording stay apart."
+        },
+        "min_effort": {
+          "enum": ["low", "medium", "high"],
+          "description": "The lowest review effort this reviewer runs at. When this machine's effort or `vee review --effort` is below it, the reviewer is skipped; at or above it, the effort setting leaves the reviewer's own samples and sample_quorum unchanged. Unset: every effort setting applies to the reviewer."
         }
       }
     },
