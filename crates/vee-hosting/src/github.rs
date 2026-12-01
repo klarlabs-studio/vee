@@ -76,6 +76,7 @@ pub struct GitHubAdapter {
 impl GitHubAdapter {
     pub fn new(config: GitHubConfig) -> Result<Self, String> {
         let client = Client::builder()
+            .user_agent(crate::USER_AGENT)
             .timeout(config.timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -535,7 +536,7 @@ impl GitHubAdapter {
                                     .and_then(|v| v.get("login"))
                                     .and_then(|v| v.as_str())
                                     .is_some_and(|login| {
-                                        login.eq_ignore_ascii_case(&self.config.actor_login)
+                                        same_graphql_actor(login, &self.config.actor_login)
                                     })
                         })
                     })
@@ -599,6 +600,14 @@ impl GitHubAdapter {
         }
         Ok(thread_id)
     }
+}
+
+/// Whether a GraphQL comment author is the configured actor. GitHub's REST
+/// API names an App's bot `app[bot]`, its GraphQL API `app`. Used only with
+/// the comment's own ID, since a person may also be named `app`.
+fn same_graphql_actor(login: &str, actor_login: &str) -> bool {
+    let name = |login: &str| login.trim().trim_end_matches("[bot]").to_ascii_lowercase();
+    !actor_login.trim().is_empty() && name(login) == name(actor_login)
 }
 
 fn github_authorization_error(
@@ -667,12 +676,6 @@ impl GitHostingProvider for GitHubAdapter {
             HostingError::Transport(format!("requesting pull request: {error}"))
         })?;
         let response = self.send(response)?;
-        let revision = response
-            .headers()
-            .get(header::ETAG)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        let revision = revision.unwrap_or_else(|| "".into());
         let api: ApiPr = Self::json(response)?;
         if api.number != reference.number {
             return Err(HostingError::InvalidResponse(
@@ -686,7 +689,9 @@ impl GitHostingProvider for GitHubAdapter {
         } else {
             PullRequestState::Closed
         };
-        let computed_revision = format!("{}:{}", api.base.sha, api.head.sha);
+        // The commits alone: GitHub's ETag changes with any field of the pull
+        // request, including ones Vee's own comments update.
+        let revision = format!("{}:{}", api.base.sha, api.head.sha);
         Ok(PullRequestSnapshot {
             pull_request: reference.clone(),
             base_oid: api.base.sha,
@@ -694,11 +699,7 @@ impl GitHostingProvider for GitHubAdapter {
             title: api.title,
             body: api.body,
             state,
-            revision: if revision.is_empty() {
-                computed_revision
-            } else {
-                format!("{revision}:{}", computed_revision)
-            },
+            revision,
         })
     }
 
@@ -2035,6 +2036,51 @@ mod tests {
     }
 
     #[test]
+    fn a_graphql_author_matches_the_bot_login_without_its_suffix() {
+        assert!(same_graphql_actor("vee", "vee[bot]"));
+        assert!(same_graphql_actor("Vee[bot]", "vee[bot]"));
+        assert!(!same_graphql_actor("vee-other", "vee[bot]"));
+        assert!(!same_graphql_actor("vee", " "));
+    }
+
+    #[test]
+    fn the_revision_is_the_base_and_head_not_the_responses_etag() {
+        // GitHub's ETag for a pull request changes with any field, such as
+        // `mergeable` or `updated_at`, while the commits stay the same.
+        let pr = r#"{"number":9,"title":"Change","body":null,"state":"open","merged":false,"base":{"sha":"base123"},"head":{"sha":"head456"}}"#;
+        let (base, server) = fixture_server(vec![
+            (200, vec![("ETag".into(), "\"rev-1\"".into())], pr.into()),
+            (200, vec![("ETag".into(), "\"rev-2\"".into())], pr.into()),
+        ]);
+        let adapter = adapter(&base);
+        let pull_request = reference("127.0.0.1");
+
+        let first = adapter.get_pull_request(&pull_request).unwrap();
+        let second = adapter.get_pull_request(&pull_request).unwrap();
+        server.join().unwrap();
+
+        assert_eq!(first.revision, "base123:head456");
+        assert_eq!(second.revision, first.revision);
+    }
+
+    #[test]
+    fn every_request_names_vee_as_its_user_agent() {
+        // GitHub answers a request without a User-Agent with 403.
+        let (base, server) = fixture_server(vec![(200, Vec::new(), "{}".into())]);
+        let adapter = adapter(&base);
+        let response = adapter
+            .request(Method::GET, adapter.config.api_base.clone())
+            .unwrap()
+            .send()
+            .unwrap();
+        adapter.send(response).unwrap();
+        let requests = server.join().unwrap();
+
+        let user_agent = format!("user-agent: vee/{}", env!("CARGO_PKG_VERSION"));
+        assert!(requests[0].to_ascii_lowercase().contains(&user_agent));
+    }
+
+    #[test]
     fn github_authorization_error_reports_required_permissions_and_sanitized_detail() {
         let (base, server) = fixture_server(vec![(
             403,
@@ -2133,7 +2179,7 @@ mod tests {
         let adapter = adapter(&base);
         let reference = reference("127.0.0.1");
         let snapshot = adapter.get_pull_request(&reference).unwrap();
-        assert_eq!(snapshot.revision, "\"rev-1\":base123:head456");
+        assert_eq!(snapshot.revision, "base123:head456");
         assert_eq!(snapshot.state, PullRequestState::Open);
         let files = adapter
             .list_changed_files(&reference, &snapshot.revision)
@@ -2191,7 +2237,7 @@ mod tests {
 
     #[test]
     fn github_check_publication_updates_existing_idempotency_key() {
-        let revision = "\"rev-1\":base123:head456";
+        let revision = "base123:head456";
         let (base, server) = fixture_server(vec![
             (
                 200,
@@ -2264,7 +2310,7 @@ mod tests {
         let pull_request = reference("127.0.0.1");
         let publication = ReviewPublication {
             pull_request: pull_request.clone(),
-            expected_revision: "\"rev-1\":base123:head456".into(),
+            expected_revision: "base123:head456".into(),
             check: CheckRun {
                 pull_request,
                 external_id: "review-1".into(),
@@ -2282,8 +2328,8 @@ mod tests {
         assert!(matches!(
             adapter.publish_review(publication),
             Err(HostingError::StaleRevision { expected, actual })
-                if expected == "\"rev-1\":base123:head456"
-                    && actual == "\"rev-2\":base123:head789"
+                if expected == "base123:head456"
+                    && actual == "base123:head789"
         ));
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 4);
@@ -2311,7 +2357,7 @@ mod tests {
         let pull_request = reference("127.0.0.1");
         let publication = ReviewPublication {
             pull_request: pull_request.clone(),
-            expected_revision: "\"rev-1\":base123:head456".into(),
+            expected_revision: "base123:head456".into(),
             check: CheckRun {
                 pull_request: pull_request.clone(),
                 external_id: "review:sha256:snapshot".into(),
@@ -2350,7 +2396,7 @@ mod tests {
 
     #[test]
     fn github_review_comment_reconciliation_rejects_oversized_page() {
-        let revision = "\"rev-1\":base123:head456";
+        let revision = "base123:head456";
         let oversized_page = " ".repeat(MAX_PUBLICATION_PAGE_RESPONSE_BYTES as usize + 1);
         let (base, server) = fixture_server(vec![
             (
@@ -2409,7 +2455,7 @@ mod tests {
 
     #[test]
     fn github_check_publication_follows_pages_before_creating_or_updating() {
-        let revision = "\"rev-1\":base123:head456";
+        let revision = "base123:head456";
         let first_page = serde_json::json!({
             "check_runs": (0..100)
                 .map(|id| serde_json::json!({ "id": id + 1, "external_id": format!("other:{id}") }))
@@ -2463,7 +2509,7 @@ mod tests {
 
     #[test]
     fn github_review_thread_reconciliation_fails_closed_at_pagination_bound() {
-        let revision = "\"rev-1\":base123:head456";
+        let revision = "base123:head456";
         let full_page = serde_json::json!((0..100)
             .map(|id| serde_json::json!({
                 "id": id + 1,
@@ -2528,7 +2574,7 @@ mod tests {
 
     #[test]
     fn github_graphql_review_thread_reconciliation_has_a_page_bound() {
-        let revision = "\"rev-1\":base123:head456";
+        let revision = "base123:head456";
         let mut responses = vec![
             (
                 200,
@@ -2620,7 +2666,7 @@ mod tests {
             (
                 200,
                 vec![],
-                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_node_1","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"issue\\n\\n<!-- vee:fingerprint:sha256:f1 -->","author":{"login":"vee[bot]"}}]}}],"pageInfo":{"hasNextPage":false}}}}}}"#.into(),
+                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_node_1","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"issue\\n\\n<!-- vee:fingerprint:sha256:f1 -->","author":{"login":"vee"}}]}}],"pageInfo":{"hasNextPage":false}}}}}}"#.into(),
             ),
             (
                 200,
@@ -2635,7 +2681,7 @@ mod tests {
         let pull_request = reference("127.0.0.1");
         let publication = ReviewPublication {
             pull_request: pull_request.clone(),
-            expected_revision: "\"rev-1\":base123:head456".into(),
+            expected_revision: "base123:head456".into(),
             check: CheckRun {
                 pull_request: pull_request.clone(),
                 external_id: "review-2".into(),
@@ -2674,7 +2720,7 @@ mod tests {
     fn github_repeated_review_updates_owned_check_and_comment_without_duplicates() {
         let pr = r#"{"number":9,"title":"Change","body":null,"state":"open","merged":false,"base":{"sha":"base123"},"head":{"sha":"head456"}}"#;
         let owned_comment = r#"[{"id":501,"path":"src/lib.rs","line":17,"side":"RIGHT","body":"updated finding <!-- vee:fingerprint:sha256:f1 -->","user":{"login":"vee[bot]"}}]"#;
-        let owned_thread = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_node_1","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"updated finding\\n\\n<!-- vee:fingerprint:sha256:f1 -->","author":{"login":"vee[bot]"}}]}}],"pageInfo":{"hasNextPage":false}}}}}}"#;
+        let owned_thread = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_node_1","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"updated finding\\n\\n<!-- vee:fingerprint:sha256:f1 -->","author":{"login":"vee"}}]}}],"pageInfo":{"hasNextPage":false}}}}}}"#;
         let (base, server) = fixture_server(vec![
             (200, vec![("ETag".into(), "\"rev-1\"".into())], pr.into()),
             (200, vec![], r#"{"check_runs":[]}"#.into()),
@@ -2706,7 +2752,7 @@ mod tests {
         let pull_request = reference("127.0.0.1");
         let publication = |summary: &str, body: &str| ReviewPublication {
             pull_request: pull_request.clone(),
-            expected_revision: "\"rev-1\":base123:head456".into(),
+            expected_revision: "base123:head456".into(),
             check: CheckRun {
                 pull_request: pull_request.clone(),
                 external_id: "review-2".into(),
@@ -2774,7 +2820,7 @@ mod tests {
             r#"[{{"id":501,"path":"src/lib.rs","line":17,"side":"RIGHT","body":"finding {marker}","user":{{"login":"vee[bot]"}}}}]"#
         );
         let existing_thread = format!(
-            r#"{{"data":{{"repository":{{"pullRequest":{{"reviewThreads":{{"nodes":[{{"id":"PRRT_node_1","isResolved":false,"comments":{{"nodes":[{{"databaseId":501,"body":"finding\\n\\n{marker}","author":{{"login":"vee[bot]"}}}}]}}}}],"pageInfo":{{"hasNextPage":false}}}}}}}}}}}}"#
+            r#"{{"data":{{"repository":{{"pullRequest":{{"reviewThreads":{{"nodes":[{{"id":"PRRT_node_1","isResolved":false,"comments":{{"nodes":[{{"databaseId":501,"body":"finding\\n\\n{marker}","author":{{"login":"vee"}}}}]}}}}],"pageInfo":{{"hasNextPage":false}}}}}}}}}}}}"#
         );
         let (base, server) = fixture_server(vec![
             (200, vec![("ETag".into(), "\"rev-1\"".into())], pr.into()),
@@ -2805,7 +2851,7 @@ mod tests {
         let pull_request = reference("127.0.0.1");
         let publication = || ReviewPublication {
             pull_request: pull_request.clone(),
-            expected_revision: "\"rev-1\":base123:head456".into(),
+            expected_revision: "base123:head456".into(),
             check: CheckRun {
                 pull_request: pull_request.clone(),
                 external_id: "review-1".into(),
@@ -2878,7 +2924,7 @@ mod tests {
             (
                 200,
                 vec![],
-                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_node_1","isResolved":true,"comments":{"nodes":[{"databaseId":501,"body":"old <!-- vee:fingerprint:sha256:f1 -->","author":{"login":"vee[bot]"}}]}}],"pageInfo":{"hasNextPage":false}}}}}}"#.into(),
+                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_node_1","isResolved":true,"comments":{"nodes":[{"databaseId":501,"body":"old <!-- vee:fingerprint:sha256:f1 -->","author":{"login":"vee"}}]}}],"pageInfo":{"hasNextPage":false}}}}}}"#.into(),
             ),
             (
                 200,
@@ -2898,7 +2944,7 @@ mod tests {
         let pull_request = reference("127.0.0.1");
         let publication = ReviewPublication {
             pull_request: pull_request.clone(),
-            expected_revision: "\"rev-1\":base123:head456".into(),
+            expected_revision: "base123:head456".into(),
             check: CheckRun {
                 pull_request: pull_request.clone(),
                 external_id: "review-2".into(),
@@ -2955,7 +3001,7 @@ mod tests {
             (
                 200,
                 vec![],
-                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_node_1","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"old <!-- vee:fingerprint:sha256:f1 -->","author":{"login":"vee[bot]"}}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"cursor-page-2"}}}}}}"#.into(),
+                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_node_1","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"old <!-- vee:fingerprint:sha256:f1 -->","author":{"login":"vee"}}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"cursor-page-2"}}}}}}"#.into(),
             ),
             (
                 200,
@@ -2977,7 +3023,7 @@ mod tests {
         let pull_request = reference("127.0.0.1");
         let publication = ReviewPublication {
             pull_request: pull_request.clone(),
-            expected_revision: "\"rev-1\":base123:head456".into(),
+            expected_revision: "base123:head456".into(),
             check: CheckRun {
                 pull_request: pull_request.clone(),
                 external_id: "review-3".into(),
@@ -3048,7 +3094,7 @@ mod tests {
         adapter
             .publish_review(ReviewPublication {
                 pull_request: pull_request.clone(),
-                expected_revision: "\"rev-1\":base123:head456".into(),
+                expected_revision: "base123:head456".into(),
                 check: CheckRun {
                     pull_request: pull_request.clone(),
                     external_id: "review-3".into(),
@@ -3086,7 +3132,7 @@ mod tests {
             200,
             vec![],
             format!(
-                r#"{{"data":{{"repository":{{"pullRequest":{{"reviewThreads":{{"nodes":[{{"id":"PRRT_{id}","isResolved":false,"comments":{{"nodes":[{{"databaseId":{id},"body":"x","author":{{"login":"vee[bot]"}}}}]}}}}],"pageInfo":{{"hasNextPage":false,"endCursor":"c"}}}}}}}}}}}}"#
+                r#"{{"data":{{"repository":{{"pullRequest":{{"reviewThreads":{{"nodes":[{{"id":"PRRT_{id}","isResolved":false,"comments":{{"nodes":[{{"databaseId":{id},"body":"x","author":{{"login":"vee"}}}}]}}}}],"pageInfo":{{"hasNextPage":false,"endCursor":"c"}}}}}}}}}}}}"#
             ),
         )
     }
@@ -3253,7 +3299,7 @@ mod tests {
             (
                 200,
                 vec![],
-                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_old","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"moved","author":{"login":"vee[bot]"}}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"c"}}}}}}"#.into(),
+                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_old","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"moved","author":{"login":"vee"}}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"c"}}}}}}"#.into(),
             ),
             (
                 200,
@@ -3264,7 +3310,7 @@ mod tests {
             (
                 200,
                 vec![],
-                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_new","isResolved":false,"comments":{"nodes":[{"databaseId":777,"body":"new","author":{"login":"vee[bot]"}}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"c"}}}}}}"#.into(),
+                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_new","isResolved":false,"comments":{"nodes":[{"databaseId":777,"body":"new","author":{"login":"vee"}}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"c"}}}}}}"#.into(),
             ),
             (
                 200,
@@ -3281,7 +3327,7 @@ mod tests {
         let pull_request = reference("127.0.0.1");
         let publication = ReviewPublication {
             pull_request: pull_request.clone(),
-            expected_revision: "\"rev-1\":base123:head456".into(),
+            expected_revision: "base123:head456".into(),
             check: CheckRun {
                 pull_request: pull_request.clone(),
                 external_id: "review-3".into(),

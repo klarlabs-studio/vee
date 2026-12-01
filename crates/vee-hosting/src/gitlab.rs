@@ -78,6 +78,7 @@ pub struct GitLabAdapter {
 impl GitLabAdapter {
     pub fn new(config: GitLabConfig) -> Result<Self, String> {
         let client = Client::builder()
+            .user_agent(crate::USER_AGENT)
             .timeout(config.timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()

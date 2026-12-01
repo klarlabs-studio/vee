@@ -7,6 +7,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Sent on every request to a host. GitHub refuses requests without one.
+pub const USER_AGENT: &str = concat!("vee/", env!("CARGO_PKG_VERSION"));
+
 pub mod azure_devops;
 pub mod bitbucket;
 pub mod bitbucket_data_center;
