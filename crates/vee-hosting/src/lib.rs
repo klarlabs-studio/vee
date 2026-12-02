@@ -7,6 +7,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Sent on every request to a host. GitHub refuses requests without one.
+pub const USER_AGENT: &str = concat!("vee/", env!("CARGO_PKG_VERSION"));
+
 pub mod azure_devops;
 pub mod bitbucket;
 pub mod bitbucket_data_center;
@@ -502,6 +505,11 @@ pub struct PublicationReceipt {
     pub provider_check_id: String,
     /// Map of Vee fingerprint to provider-native review thread ID.
     pub thread_ids: BTreeMap<String, String>,
+    /// Threads the host refused to resolve or reopen for lack of permission,
+    /// by fingerprint. Their comments were still updated. On GitHub, an App
+    /// needs Contents write to resolve a thread.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resolution_refused: BTreeMap<String, String>,
     pub resulting_revision: String,
 }
 

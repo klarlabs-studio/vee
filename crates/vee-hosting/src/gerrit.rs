@@ -85,6 +85,7 @@ impl GerritAdapter {
             ));
         }
         let client = Client::builder()
+            .user_agent(crate::USER_AGENT)
             .timeout(config.timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -814,6 +815,7 @@ impl GitHostingProvider for GerritAdapter {
         Ok(PublicationReceipt {
             provider_check_id: check_id,
             thread_ids,
+            resolution_refused: BTreeMap::new(),
             resulting_revision: after,
         })
     }

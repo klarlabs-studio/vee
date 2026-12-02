@@ -53,6 +53,7 @@ fn checked_api_base(api_base: &str, what: &str) -> Result<Url, String> {
 
 fn client() -> Result<Client, String> {
     Client::builder()
+        .user_agent(crate::USER_AGENT)
         .timeout(Duration::from_secs(30))
         .redirect(reqwest::redirect::Policy::none())
         .build()

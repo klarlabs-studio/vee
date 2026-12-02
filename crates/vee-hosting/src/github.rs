@@ -2,7 +2,8 @@
 //!
 //! Check-run creation is available only to GitHub Apps. Configure `token` as
 //! an app user or installation access token with Checks write and Pull requests
-//! write permissions. This module never logs or serializes credentials.
+//! write permissions. Resolving a review thread also needs Contents write;
+//! without it, a resolution GitHub refuses is reported in the receipt. This module never logs or serializes credentials.
 
 use crate::*;
 use hmac::{Hmac, Mac};
@@ -68,6 +69,13 @@ impl GitHubConfig {
     }
 }
 
+/// A thread synced to the pull request, and whether GitHub applied the
+/// resolution asked for.
+struct SyncedThread {
+    thread_id: String,
+    applied: bool,
+}
+
 pub struct GitHubAdapter {
     config: GitHubConfig,
     client: Client,
@@ -76,6 +84,7 @@ pub struct GitHubAdapter {
 impl GitHubAdapter {
     pub fn new(config: GitHubConfig) -> Result<Self, String> {
         let client = Client::builder()
+            .user_agent(crate::USER_AGENT)
             .timeout(config.timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -268,10 +277,7 @@ impl GitHubAdapter {
             .and_then(|errors| errors.as_array())
             .filter(|errors| !errors.is_empty())
         {
-            return Err(HostingError::InvalidResponse(format!(
-                "GitHub GraphQL returned {} error(s)",
-                errors.len()
-            )));
+            return Err(graphql_error(errors));
         }
         Ok(value)
     }
@@ -280,7 +286,7 @@ impl GitHubAdapter {
         &self,
         snapshot: &PullRequestSnapshot,
         thread: &ReviewThread,
-    ) -> Result<Option<String>, HostingError> {
+    ) -> Result<Option<SyncedThread>, HostingError> {
         if self.config.actor_login.trim().is_empty() {
             return Err(HostingError::InvalidResponse(
                 "GitHub actor_login must be configured before publishing review threads".into(),
@@ -425,9 +431,9 @@ impl GitHubAdapter {
             }
         };
         let should_resolve = thread.resolution == ThreadResolution::Resolved;
-        let thread_id =
-            self.reconcile_resolution(&thread.pull_request, comment_id, should_resolve)?;
-        Ok(Some(thread_id))
+        let (thread_id, applied) =
+            self.reconcile_resolution(&thread.pull_request, comment_id, should_resolve, true)?;
+        Ok(Some(SyncedThread { thread_id, applied }))
     }
 
     /// Replace the body of one of Vee's review comments.
@@ -469,18 +475,22 @@ impl GitHubAdapter {
             thread.path, thread.line, thread.fingerprint
         );
         self.update_comment_body(&thread.pull_request, id, &body)?;
-        self.reconcile_resolution(&thread.pull_request, id, true)?;
+        self.reconcile_resolution(&thread.pull_request, id, true, true)?;
         Ok(())
     }
 
     /// Resolve or reopen the review thread holding Vee's comment `comment_id`,
     /// returning the thread's node ID.
+    /// The comment's thread, resolved or reopened as asked. With
+    /// `tolerate_refusal`, a resolution GitHub refuses for lack of permission
+    /// leaves the thread as it is and is reported as `false`.
     fn reconcile_resolution(
         &self,
         pull_request: &PullRequestRef,
         comment_id: u64,
         should_resolve: bool,
-    ) -> Result<String, HostingError> {
+        tolerate_refusal: bool,
+    ) -> Result<(String, bool), HostingError> {
         let owner = pull_request
             .repository
             .full_name
@@ -535,7 +545,7 @@ impl GitHubAdapter {
                                     .and_then(|v| v.get("login"))
                                     .and_then(|v| v.as_str())
                                     .is_some_and(|login| {
-                                        login.eq_ignore_ascii_case(&self.config.actor_login)
+                                        same_graphql_actor(login, &self.config.actor_login)
                                     })
                         })
                     })
@@ -586,7 +596,12 @@ impl GitHubAdapter {
                 ("unresolveReviewThread", "unresolveReviewThread")
             };
             let query = format!("mutation($threadId:ID!){{{mutation}(input:{{threadId:$threadId}}){{thread{{id isResolved}}}}}}");
-            let result = self.graphql(&query, serde_json::json!({"threadId":thread_id}))?;
+            let result = match self.graphql(&query, serde_json::json!({"threadId":thread_id})) {
+                Err(HostingError::AuthorizationDenied { .. }) if tolerate_refusal => {
+                    return Ok((thread_id, false));
+                }
+                result => result?,
+            };
             if result
                 .pointer(&format!("/data/{operation}/thread/isResolved"))
                 .and_then(|value| value.as_bool())
@@ -597,8 +612,16 @@ impl GitHubAdapter {
                 ));
             }
         }
-        Ok(thread_id)
+        Ok((thread_id, true))
     }
+}
+
+/// Whether a GraphQL comment author is the configured actor. GitHub's REST
+/// API names an App's bot `app[bot]`, its GraphQL API `app`. Used only with
+/// the comment's own ID, since a person may also be named `app`.
+fn same_graphql_actor(login: &str, actor_login: &str) -> bool {
+    let name = |login: &str| login.trim().trim_end_matches("[bot]").to_ascii_lowercase();
+    !actor_login.trim().is_empty() && name(login) == name(actor_login)
 }
 
 fn github_authorization_error(
@@ -626,6 +649,40 @@ fn github_authorization_error(
         detail,
         required_permissions,
     }
+}
+
+/// The first of GitHub's GraphQL errors, as `operation: message`. A
+/// `FORBIDDEN` error is a missing permission.
+fn graphql_error(errors: &[serde_json::Value]) -> HostingError {
+    let first = &errors[0];
+    let operation = first
+        .pointer("/path/0")
+        .and_then(serde_json::Value::as_str)
+        .map(clean_diagnostic);
+    let message = first
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .map(clean_diagnostic)
+        .filter(|message| !message.is_empty());
+    let detail = match (operation, message) {
+        (Some(operation), Some(message)) => Some(format!("{operation}: {message}")),
+        (None, Some(message)) => Some(message),
+        _ => None,
+    };
+    if first.get("type").and_then(serde_json::Value::as_str) == Some("FORBIDDEN") {
+        return HostingError::AuthorizationDenied {
+            provider: "GitHub".into(),
+            detail,
+            required_permissions: None,
+        };
+    }
+    HostingError::InvalidResponse(format!(
+        "GitHub GraphQL returned {} error(s){}",
+        errors.len(),
+        detail
+            .map(|detail| format!(": {detail}"))
+            .unwrap_or_default()
+    ))
 }
 
 fn clean_diagnostic(value: &str) -> String {
@@ -667,12 +724,6 @@ impl GitHostingProvider for GitHubAdapter {
             HostingError::Transport(format!("requesting pull request: {error}"))
         })?;
         let response = self.send(response)?;
-        let revision = response
-            .headers()
-            .get(header::ETAG)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
-        let revision = revision.unwrap_or_else(|| "".into());
         let api: ApiPr = Self::json(response)?;
         if api.number != reference.number {
             return Err(HostingError::InvalidResponse(
@@ -686,7 +737,9 @@ impl GitHostingProvider for GitHubAdapter {
         } else {
             PullRequestState::Closed
         };
-        let computed_revision = format!("{}:{}", api.base.sha, api.head.sha);
+        // The commits alone: GitHub's ETag changes with any field of the pull
+        // request, including ones Vee's own comments update.
+        let revision = format!("{}:{}", api.base.sha, api.head.sha);
         Ok(PullRequestSnapshot {
             pull_request: reference.clone(),
             base_oid: api.base.sha,
@@ -694,11 +747,7 @@ impl GitHostingProvider for GitHubAdapter {
             title: api.title,
             body: api.body,
             state,
-            revision: if revision.is_empty() {
-                computed_revision
-            } else {
-                format!("{revision}:{}", computed_revision)
-            },
+            revision,
         })
     }
 
@@ -886,6 +935,7 @@ impl GitHostingProvider for GitHubAdapter {
         let response = self.send(response)?;
         let check: ApiCheck = Self::json(response)?;
         let mut thread_ids = BTreeMap::new();
+        let mut resolution_refused = BTreeMap::new();
         if !publication.threads.is_empty() {
             let before_threads =
                 GitHostingProvider::get_pull_request(self, &publication.pull_request)?;
@@ -897,8 +947,11 @@ impl GitHostingProvider for GitHubAdapter {
             }
         }
         for thread in &publication.threads {
-            if let Some(thread_id) = self.sync_review_thread(&snapshot, thread)? {
-                thread_ids.insert(thread.fingerprint.clone(), thread_id);
+            if let Some(synced) = self.sync_review_thread(&snapshot, thread)? {
+                if !synced.applied {
+                    resolution_refused.insert(thread.fingerprint.clone(), synced.thread_id.clone());
+                }
+                thread_ids.insert(thread.fingerprint.clone(), synced.thread_id);
             }
         }
         let resulting_snapshot =
@@ -912,6 +965,7 @@ impl GitHostingProvider for GitHubAdapter {
         Ok(PublicationReceipt {
             provider_check_id: check.id.to_string(),
             thread_ids,
+            resolution_refused,
             resulting_revision: publication.expected_revision,
         })
     }
@@ -1700,7 +1754,7 @@ impl PullRequestConversationProvider for GitHubAdapter {
         comment_id: &str,
         resolved: bool,
     ) -> Result<(), HostingError> {
-        self.reconcile_resolution(pull_request, numeric_id(comment_id)?, resolved)?;
+        self.reconcile_resolution(pull_request, numeric_id(comment_id)?, resolved, false)?;
         Ok(())
     }
 
@@ -2035,6 +2089,71 @@ mod tests {
     }
 
     #[test]
+    fn a_forbidden_graphql_error_reports_githubs_message() {
+        let (base, server) = fixture_server(vec![(
+            200,
+            Vec::new(),
+            r#"{"data":{"resolveReviewThread":null},"errors":[{"type":"FORBIDDEN","path":["resolveReviewThread"],"message":"Resource not accessible by integration\u001b[31m"}]}"#.into(),
+        )]);
+        let adapter = adapter(&base);
+
+        let error = adapter
+            .graphql("mutation{x}", serde_json::json!({}))
+            .unwrap_err();
+        server.join().unwrap();
+
+        assert!(matches!(error, HostingError::AuthorizationDenied { .. }));
+        let message = error.to_string();
+        assert!(message.contains("resolveReviewThread: Resource not accessible by integration"));
+        assert!(!message.contains('\u{001b}'));
+    }
+
+    #[test]
+    fn a_graphql_author_matches_the_bot_login_without_its_suffix() {
+        assert!(same_graphql_actor("vee", "vee[bot]"));
+        assert!(same_graphql_actor("Vee[bot]", "vee[bot]"));
+        assert!(!same_graphql_actor("vee-other", "vee[bot]"));
+        assert!(!same_graphql_actor("vee", " "));
+    }
+
+    #[test]
+    fn the_revision_is_the_base_and_head_not_the_responses_etag() {
+        // GitHub's ETag for a pull request changes with any field, such as
+        // `mergeable` or `updated_at`, while the commits stay the same.
+        let pr = r#"{"number":9,"title":"Change","body":null,"state":"open","merged":false,"base":{"sha":"base123"},"head":{"sha":"head456"}}"#;
+        let (base, server) = fixture_server(vec![
+            (200, vec![("ETag".into(), "\"rev-1\"".into())], pr.into()),
+            (200, vec![("ETag".into(), "\"rev-2\"".into())], pr.into()),
+        ]);
+        let adapter = adapter(&base);
+        let pull_request = reference("127.0.0.1");
+
+        let first = adapter.get_pull_request(&pull_request).unwrap();
+        let second = adapter.get_pull_request(&pull_request).unwrap();
+        server.join().unwrap();
+
+        assert_eq!(first.revision, "base123:head456");
+        assert_eq!(second.revision, first.revision);
+    }
+
+    #[test]
+    fn every_request_names_vee_as_its_user_agent() {
+        // GitHub answers a request without a User-Agent with 403.
+        let (base, server) = fixture_server(vec![(200, Vec::new(), "{}".into())]);
+        let adapter = adapter(&base);
+        let response = adapter
+            .request(Method::GET, adapter.config.api_base.clone())
+            .unwrap()
+            .send()
+            .unwrap();
+        adapter.send(response).unwrap();
+        let requests = server.join().unwrap();
+
+        let user_agent = format!("user-agent: vee/{}", env!("CARGO_PKG_VERSION"));
+        assert!(requests[0].to_ascii_lowercase().contains(&user_agent));
+    }
+
+    #[test]
     fn github_authorization_error_reports_required_permissions_and_sanitized_detail() {
         let (base, server) = fixture_server(vec![(
             403,
@@ -2133,7 +2252,7 @@ mod tests {
         let adapter = adapter(&base);
         let reference = reference("127.0.0.1");
         let snapshot = adapter.get_pull_request(&reference).unwrap();
-        assert_eq!(snapshot.revision, "\"rev-1\":base123:head456");
+        assert_eq!(snapshot.revision, "base123:head456");
         assert_eq!(snapshot.state, PullRequestState::Open);
         let files = adapter
             .list_changed_files(&reference, &snapshot.revision)
@@ -2191,7 +2310,7 @@ mod tests {
 
     #[test]
     fn github_check_publication_updates_existing_idempotency_key() {
-        let revision = "\"rev-1\":base123:head456";
+        let revision = "base123:head456";
         let (base, server) = fixture_server(vec![
             (
                 200,
@@ -2264,7 +2383,7 @@ mod tests {
         let pull_request = reference("127.0.0.1");
         let publication = ReviewPublication {
             pull_request: pull_request.clone(),
-            expected_revision: "\"rev-1\":base123:head456".into(),
+            expected_revision: "base123:head456".into(),
             check: CheckRun {
                 pull_request,
                 external_id: "review-1".into(),
@@ -2282,8 +2401,8 @@ mod tests {
         assert!(matches!(
             adapter.publish_review(publication),
             Err(HostingError::StaleRevision { expected, actual })
-                if expected == "\"rev-1\":base123:head456"
-                    && actual == "\"rev-2\":base123:head789"
+                if expected == "base123:head456"
+                    && actual == "base123:head789"
         ));
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 4);
@@ -2311,7 +2430,7 @@ mod tests {
         let pull_request = reference("127.0.0.1");
         let publication = ReviewPublication {
             pull_request: pull_request.clone(),
-            expected_revision: "\"rev-1\":base123:head456".into(),
+            expected_revision: "base123:head456".into(),
             check: CheckRun {
                 pull_request: pull_request.clone(),
                 external_id: "review:sha256:snapshot".into(),
@@ -2350,7 +2469,7 @@ mod tests {
 
     #[test]
     fn github_review_comment_reconciliation_rejects_oversized_page() {
-        let revision = "\"rev-1\":base123:head456";
+        let revision = "base123:head456";
         let oversized_page = " ".repeat(MAX_PUBLICATION_PAGE_RESPONSE_BYTES as usize + 1);
         let (base, server) = fixture_server(vec![
             (
@@ -2409,7 +2528,7 @@ mod tests {
 
     #[test]
     fn github_check_publication_follows_pages_before_creating_or_updating() {
-        let revision = "\"rev-1\":base123:head456";
+        let revision = "base123:head456";
         let first_page = serde_json::json!({
             "check_runs": (0..100)
                 .map(|id| serde_json::json!({ "id": id + 1, "external_id": format!("other:{id}") }))
@@ -2463,7 +2582,7 @@ mod tests {
 
     #[test]
     fn github_review_thread_reconciliation_fails_closed_at_pagination_bound() {
-        let revision = "\"rev-1\":base123:head456";
+        let revision = "base123:head456";
         let full_page = serde_json::json!((0..100)
             .map(|id| serde_json::json!({
                 "id": id + 1,
@@ -2528,7 +2647,7 @@ mod tests {
 
     #[test]
     fn github_graphql_review_thread_reconciliation_has_a_page_bound() {
-        let revision = "\"rev-1\":base123:head456";
+        let revision = "base123:head456";
         let mut responses = vec![
             (
                 200,
@@ -2620,7 +2739,7 @@ mod tests {
             (
                 200,
                 vec![],
-                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_node_1","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"issue\\n\\n<!-- vee:fingerprint:sha256:f1 -->","author":{"login":"vee[bot]"}}]}}],"pageInfo":{"hasNextPage":false}}}}}}"#.into(),
+                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_node_1","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"issue\\n\\n<!-- vee:fingerprint:sha256:f1 -->","author":{"login":"vee"}}]}}],"pageInfo":{"hasNextPage":false}}}}}}"#.into(),
             ),
             (
                 200,
@@ -2635,7 +2754,7 @@ mod tests {
         let pull_request = reference("127.0.0.1");
         let publication = ReviewPublication {
             pull_request: pull_request.clone(),
-            expected_revision: "\"rev-1\":base123:head456".into(),
+            expected_revision: "base123:head456".into(),
             check: CheckRun {
                 pull_request: pull_request.clone(),
                 external_id: "review-2".into(),
@@ -2674,7 +2793,7 @@ mod tests {
     fn github_repeated_review_updates_owned_check_and_comment_without_duplicates() {
         let pr = r#"{"number":9,"title":"Change","body":null,"state":"open","merged":false,"base":{"sha":"base123"},"head":{"sha":"head456"}}"#;
         let owned_comment = r#"[{"id":501,"path":"src/lib.rs","line":17,"side":"RIGHT","body":"updated finding <!-- vee:fingerprint:sha256:f1 -->","user":{"login":"vee[bot]"}}]"#;
-        let owned_thread = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_node_1","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"updated finding\\n\\n<!-- vee:fingerprint:sha256:f1 -->","author":{"login":"vee[bot]"}}]}}],"pageInfo":{"hasNextPage":false}}}}}}"#;
+        let owned_thread = r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_node_1","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"updated finding\\n\\n<!-- vee:fingerprint:sha256:f1 -->","author":{"login":"vee"}}]}}],"pageInfo":{"hasNextPage":false}}}}}}"#;
         let (base, server) = fixture_server(vec![
             (200, vec![("ETag".into(), "\"rev-1\"".into())], pr.into()),
             (200, vec![], r#"{"check_runs":[]}"#.into()),
@@ -2706,7 +2825,7 @@ mod tests {
         let pull_request = reference("127.0.0.1");
         let publication = |summary: &str, body: &str| ReviewPublication {
             pull_request: pull_request.clone(),
-            expected_revision: "\"rev-1\":base123:head456".into(),
+            expected_revision: "base123:head456".into(),
             check: CheckRun {
                 pull_request: pull_request.clone(),
                 external_id: "review-2".into(),
@@ -2774,7 +2893,7 @@ mod tests {
             r#"[{{"id":501,"path":"src/lib.rs","line":17,"side":"RIGHT","body":"finding {marker}","user":{{"login":"vee[bot]"}}}}]"#
         );
         let existing_thread = format!(
-            r#"{{"data":{{"repository":{{"pullRequest":{{"reviewThreads":{{"nodes":[{{"id":"PRRT_node_1","isResolved":false,"comments":{{"nodes":[{{"databaseId":501,"body":"finding\\n\\n{marker}","author":{{"login":"vee[bot]"}}}}]}}}}],"pageInfo":{{"hasNextPage":false}}}}}}}}}}}}"#
+            r#"{{"data":{{"repository":{{"pullRequest":{{"reviewThreads":{{"nodes":[{{"id":"PRRT_node_1","isResolved":false,"comments":{{"nodes":[{{"databaseId":501,"body":"finding\\n\\n{marker}","author":{{"login":"vee"}}}}]}}}}],"pageInfo":{{"hasNextPage":false}}}}}}}}}}}}"#
         );
         let (base, server) = fixture_server(vec![
             (200, vec![("ETag".into(), "\"rev-1\"".into())], pr.into()),
@@ -2805,7 +2924,7 @@ mod tests {
         let pull_request = reference("127.0.0.1");
         let publication = || ReviewPublication {
             pull_request: pull_request.clone(),
-            expected_revision: "\"rev-1\":base123:head456".into(),
+            expected_revision: "base123:head456".into(),
             check: CheckRun {
                 pull_request: pull_request.clone(),
                 external_id: "review-1".into(),
@@ -2878,7 +2997,7 @@ mod tests {
             (
                 200,
                 vec![],
-                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_node_1","isResolved":true,"comments":{"nodes":[{"databaseId":501,"body":"old <!-- vee:fingerprint:sha256:f1 -->","author":{"login":"vee[bot]"}}]}}],"pageInfo":{"hasNextPage":false}}}}}}"#.into(),
+                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_node_1","isResolved":true,"comments":{"nodes":[{"databaseId":501,"body":"old <!-- vee:fingerprint:sha256:f1 -->","author":{"login":"vee"}}]}}],"pageInfo":{"hasNextPage":false}}}}}}"#.into(),
             ),
             (
                 200,
@@ -2898,7 +3017,7 @@ mod tests {
         let pull_request = reference("127.0.0.1");
         let publication = ReviewPublication {
             pull_request: pull_request.clone(),
-            expected_revision: "\"rev-1\":base123:head456".into(),
+            expected_revision: "base123:head456".into(),
             check: CheckRun {
                 pull_request: pull_request.clone(),
                 external_id: "review-2".into(),
@@ -2955,7 +3074,7 @@ mod tests {
             (
                 200,
                 vec![],
-                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_node_1","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"old <!-- vee:fingerprint:sha256:f1 -->","author":{"login":"vee[bot]"}}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"cursor-page-2"}}}}}}"#.into(),
+                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_node_1","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"old <!-- vee:fingerprint:sha256:f1 -->","author":{"login":"vee"}}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"cursor-page-2"}}}}}}"#.into(),
             ),
             (
                 200,
@@ -2977,7 +3096,7 @@ mod tests {
         let pull_request = reference("127.0.0.1");
         let publication = ReviewPublication {
             pull_request: pull_request.clone(),
-            expected_revision: "\"rev-1\":base123:head456".into(),
+            expected_revision: "base123:head456".into(),
             check: CheckRun {
                 pull_request: pull_request.clone(),
                 external_id: "review-3".into(),
@@ -3048,7 +3167,7 @@ mod tests {
         adapter
             .publish_review(ReviewPublication {
                 pull_request: pull_request.clone(),
-                expected_revision: "\"rev-1\":base123:head456".into(),
+                expected_revision: "base123:head456".into(),
                 check: CheckRun {
                     pull_request: pull_request.clone(),
                     external_id: "review-3".into(),
@@ -3086,9 +3205,89 @@ mod tests {
             200,
             vec![],
             format!(
-                r#"{{"data":{{"repository":{{"pullRequest":{{"reviewThreads":{{"nodes":[{{"id":"PRRT_{id}","isResolved":false,"comments":{{"nodes":[{{"databaseId":{id},"body":"x","author":{{"login":"vee[bot]"}}}}]}}}}],"pageInfo":{{"hasNextPage":false,"endCursor":"c"}}}}}}}}}}}}"#
+                r#"{{"data":{{"repository":{{"pullRequest":{{"reviewThreads":{{"nodes":[{{"id":"PRRT_{id}","isResolved":false,"comments":{{"nodes":[{{"databaseId":{id},"body":"x","author":{{"login":"vee"}}}}]}}}}],"pageInfo":{{"hasNextPage":false,"endCursor":"c"}}}}}}}}}}}}"#
             ),
         )
+    }
+
+    #[test]
+    fn a_thread_github_refuses_to_resolve_is_reported_and_publication_completes() {
+        let (base, server) = fixture_server(vec![
+            (
+                200,
+                vec![("ETag".into(), "\"rev-1\"".into())],
+                r#"{"number":9,"title":"Change","body":null,"state":"open","merged":false,"base":{"sha":"base123"},"head":{"sha":"head456"}}"#.into(),
+            ),
+            (200, vec![], r#"{"check_runs":[]}"#.into()),
+            (201, vec![], r#"{"id":321}"#.into()),
+            stable_pr_response(),
+            (
+                200,
+                vec![],
+                r#"[{"id":501,"path":"src/old.rs","line":17,"original_line":17,"side":"RIGHT","body":"old <!-- vee:fingerprint:sha256:f1 -->","user":{"login":"vee[bot]"}}]"#.into(),
+            ),
+            (
+                200,
+                vec![],
+                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"cursor-page-1"}}}}}}"#.into(),
+            ),
+            (
+                200,
+                vec![],
+                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_node_1","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"old <!-- vee:fingerprint:sha256:f1 -->","author":{"login":"vee"}}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"cursor-page-2"}}}}}}"#.into(),
+            ),
+            (
+                200,
+                vec![],
+                r#"{"data":{"resolveReviewThread":null},"errors":[{"type":"FORBIDDEN","path":["resolveReviewThread"],"message":"Resource not accessible by integration"}]}"#.into(),
+            ),
+            (
+                200,
+                vec![("ETag".into(), "\"rev-1\"".into())],
+                r#"{"number":9,"title":"Change","body":null,"state":"open","merged":false,"base":{"sha":"base123"},"head":{"sha":"head456"}}"#.into(),
+            ),
+        ]);
+        let adapter = GitHubAdapter::new(
+            GitHubConfig::new(&base, "test-token".into(), "webhook-secret".into())
+                .unwrap()
+                .with_actor_login("vee[bot]"),
+        )
+        .unwrap();
+        let pull_request = reference("127.0.0.1");
+        let publication = ReviewPublication {
+            pull_request: pull_request.clone(),
+            expected_revision: "base123:head456".into(),
+            check: CheckRun {
+                pull_request: pull_request.clone(),
+                external_id: "review-3".into(),
+                name: "Vee assurance".into(),
+                status: CheckStatus::Completed,
+                conclusion: Some(CheckConclusion::Success),
+                title: "Review passed".into(),
+                summary: "Resolved finding".into(),
+                snapshot_id: "sha256:snapshot".into(),
+                idempotency_key: "review:sha256:snapshot".into(),
+            },
+            threads: vec![ReviewThread {
+                suggestion: None,
+                pull_request,
+                fingerprint: "sha256:f1".into(),
+                path: "src/new.rs".into(),
+                line: 3,
+                side: DiffSide::New,
+                body: "Resolved locally".into(),
+                resolution: ThreadResolution::Resolved,
+                snapshot_id: "sha256:snapshot".into(),
+                idempotency_key: "thread:sha256:f1:resolved".into(),
+            }],
+        };
+        let receipt = adapter.publish_review(publication).unwrap();
+        assert_eq!(receipt.thread_ids.get("sha256:f1").unwrap(), "PRRT_node_1");
+        assert_eq!(
+            receipt.resolution_refused.get("sha256:f1").unwrap(),
+            "PRRT_node_1"
+        );
+        assert_eq!(server.join().unwrap().len(), 9);
     }
 
     #[test]
@@ -3253,7 +3452,7 @@ mod tests {
             (
                 200,
                 vec![],
-                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_old","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"moved","author":{"login":"vee[bot]"}}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"c"}}}}}}"#.into(),
+                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_old","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"moved","author":{"login":"vee"}}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"c"}}}}}}"#.into(),
             ),
             (
                 200,
@@ -3264,7 +3463,7 @@ mod tests {
             (
                 200,
                 vec![],
-                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_new","isResolved":false,"comments":{"nodes":[{"databaseId":777,"body":"new","author":{"login":"vee[bot]"}}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"c"}}}}}}"#.into(),
+                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_new","isResolved":false,"comments":{"nodes":[{"databaseId":777,"body":"new","author":{"login":"vee"}}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"c"}}}}}}"#.into(),
             ),
             (
                 200,
@@ -3281,7 +3480,7 @@ mod tests {
         let pull_request = reference("127.0.0.1");
         let publication = ReviewPublication {
             pull_request: pull_request.clone(),
-            expected_revision: "\"rev-1\":base123:head456".into(),
+            expected_revision: "base123:head456".into(),
             check: CheckRun {
                 pull_request: pull_request.clone(),
                 external_id: "review-3".into(),

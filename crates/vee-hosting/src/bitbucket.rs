@@ -65,6 +65,7 @@ pub struct BitbucketAdapter {
 impl BitbucketAdapter {
     pub fn new(config: BitbucketConfig) -> Result<Self, String> {
         let client = Client::builder()
+            .user_agent(crate::USER_AGENT)
             .timeout(config.timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -774,6 +775,7 @@ impl GitHostingProvider for BitbucketAdapter {
         Ok(PublicationReceipt {
             provider_check_id: check_id,
             thread_ids,
+            resolution_refused: BTreeMap::new(),
             resulting_revision: publication.expected_revision,
         })
     }

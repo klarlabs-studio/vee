@@ -5,7 +5,7 @@ This runbook verifies Vee's GitHub publication behavior against a real GitHub re
 ## Safety and prerequisites
 
 - Use a disposable private repository with no production code, secrets, or required branch protections. Do not use the Vee source repository or a customer repository.
-- Create a short-lived GitHub App for the test. Install it only on the disposable repository. Grant **Checks: read and write** and **Pull requests: read and write**. Configure a webhook only if the webhook case is being tested.
+- Create a short-lived GitHub App for the test. Install it only on the disposable repository. Grant **Checks: read and write** and **Pull requests: read and write**. GitHub resolves review threads only for an App that also has **Contents: read and write**; run step 3 once without it and, if thread resolution is to be qualified, once with it. Configure a webhook only if the webhook case is being tested.
 - Use an installation token in `GH_TOKEN`; do not paste it into commands, shell history, reports, or screenshots. Set `actor_login` to the App bot login in `.vee.yaml`.
 - Install the same Vee build being qualified. Keep `.vee/` and the disposable repository's Git history intact until all evidence is recorded.
 - The PR must point at a committed local branch whose base and head match GitHub. `vee hosting publish` intentionally rejects dirty or staged-only snapshots.
@@ -37,7 +37,7 @@ Run from the disposable checkout. Replace the example values with the actual own
 
 2. **Repeat the same publication.** Run the identical command again. It must succeed with the same check ID and fingerprint-to-thread ID mapping. GitHub must still show one Vee check for the Vee idempotency key and one comment for the finding fingerprint; the existing objects should be updated in place, not duplicated.
 
-3. **Resolve the finding.** Fix the synthetic defect in a new commit, rerun the review, and publish the new review. The prior Vee-owned thread must be resolved or updated according to the provider lifecycle contract. Reviewer-authored comments must remain unchanged. Confirm the new check is bound to the new head and the local saved review remains available.
+3. **Resolve the finding.** Fix the synthetic defect in a new commit, rerun the review, and publish the new review. The prior Vee-owned thread must be resolved or updated according to the provider lifecycle contract: from `vee hosting publish`, a thread is resolved once its finding is marked resolved locally (`vee findings set-status <id> --status resolved`); `vee ci run` reads Vee's threads back from the pull request instead. Without Contents write, the comment is updated, the thread stays open, publication succeeds, and the receipt lists the thread under `resolution_refused`. Reviewer-authored comments must remain unchanged. Confirm the new check is bound to the new head and the local saved review remains available.
 
 4. **Reject a stale review.** Save a review for one head, then advance the PR head on GitHub before publishing that saved review. Publication must fail with a stale-revision error; it must not create an inline comment on the new head or return a successful receipt. If an already-started request races with a head update, any partial provider writes must be documented and a fresh review must be required.
 

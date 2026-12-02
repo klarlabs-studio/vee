@@ -78,6 +78,7 @@ pub struct GitLabAdapter {
 impl GitLabAdapter {
     pub fn new(config: GitLabConfig) -> Result<Self, String> {
         let client = Client::builder()
+            .user_agent(crate::USER_AGENT)
             .timeout(config.timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -716,6 +717,7 @@ impl GitHostingProvider for GitLabAdapter {
         Ok(PublicationReceipt {
             provider_check_id: check_id.to_string(),
             thread_ids,
+            resolution_refused: BTreeMap::new(),
             resulting_revision: publication.expected_revision,
         })
     }

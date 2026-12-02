@@ -222,6 +222,7 @@ struct ActivityComment {
 impl BitbucketDataCenterAdapter {
     pub fn new(config: BitbucketDataCenterConfig) -> Result<Self, String> {
         let client = Client::builder()
+            .user_agent(crate::USER_AGENT)
             .timeout(config.timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -998,6 +999,7 @@ impl GitHostingProvider for BitbucketDataCenterAdapter {
         Ok(PublicationReceipt {
             provider_check_id: key,
             thread_ids,
+            resolution_refused: BTreeMap::new(),
             resulting_revision: publication.expected_revision,
         })
     }

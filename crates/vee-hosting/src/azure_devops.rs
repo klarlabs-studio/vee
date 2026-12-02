@@ -59,6 +59,7 @@ pub struct AzureDevOpsAdapter {
 impl AzureDevOpsAdapter {
     pub fn new(config: AzureDevOpsConfig) -> Result<Self, String> {
         let client = Client::builder()
+            .user_agent(crate::USER_AGENT)
             .timeout(config.timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -1179,6 +1180,7 @@ impl GitHostingProvider for AzureDevOpsAdapter {
         Ok(PublicationReceipt {
             provider_check_id: check_id,
             thread_ids,
+            resolution_refused: BTreeMap::new(),
             resulting_revision: publication.expected_revision,
         })
     }

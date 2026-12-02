@@ -273,6 +273,15 @@ impl ToView for ReviewPublication {
                     .collect(),
             )
         };
+        if !self.resolution_refused.is_empty() {
+            view = view.note(
+                Tone::Warning,
+                format!(
+                    "The host refused to resolve or reopen {} thread(s); their comments were updated. On GitHub, an App needs Contents write to resolve threads.",
+                    self.resolution_refused.len()
+                ),
+            );
+        }
         view
     }
 }
