@@ -21,7 +21,8 @@ local fixtures could not:
 - GitHub resolves a review thread only for a token with Contents write.
   When it refuses, Vee now updates the comment, leaves the thread open,
   finishes the publication and lists the thread under
-  `resolution_refused`, instead of failing.
+  `resolution_refused`, instead of failing. The next publication tries
+  again, so the thread is resolved once the permission is granted.
 - A GraphQL error is reported with GitHub's message instead of a count.
 
 ### A consistency reviewer by default
