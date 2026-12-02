@@ -775,6 +775,7 @@ impl GitHostingProvider for BitbucketAdapter {
         Ok(PublicationReceipt {
             provider_check_id: check_id,
             thread_ids,
+            resolution_refused: BTreeMap::new(),
             resulting_revision: publication.expected_revision,
         })
     }

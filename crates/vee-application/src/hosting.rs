@@ -514,6 +514,11 @@ pub struct ReviewPublication {
     pub provider_check_id: String,
     /// Vee finding fingerprint to provider-native thread ID.
     pub thread_ids: BTreeMap<String, String>,
+    /// Threads the host refused to resolve or reopen for lack of permission,
+    /// by fingerprint; their comments were still updated. On GitHub, an App
+    /// needs Contents write to resolve a thread.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resolution_refused: BTreeMap<String, String>,
     /// The provider's ID of the separate "Vee approval" check, when the
     /// approval verdict was published too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -790,18 +795,19 @@ pub fn publish_review(
         .validate()
         .map_err(|error| usage_failure(format!("invalid pull request: {error}")))?;
     let mut store = workspace.store()?;
-    let (provider_check_id, thread_ids, revision) = if settings.provider_id == "azure-devops" {
-        publish_to_azure_devops(root, &mut *store, &settings, &pull_request, &reviewed)?
-    } else {
-        publish_to_provider(
-            root,
-            &mut *store,
-            settings_provider(&settings)?,
-            &settings,
-            &pull_request,
-            &reviewed,
-        )?
-    };
+    let (provider_check_id, thread_ids, resolution_refused, revision) =
+        if settings.provider_id == "azure-devops" {
+            publish_to_azure_devops(root, &mut *store, &settings, &pull_request, &reviewed)?
+        } else {
+            publish_to_provider(
+                root,
+                &mut *store,
+                settings_provider(&settings)?,
+                &settings,
+                &pull_request,
+                &reviewed,
+            )?
+        };
     // Gerrit has no separate check; its vote and message carry the verdict.
     let approval_check_id = approval
         .as_ref()
@@ -833,6 +839,7 @@ pub fn publish_review(
         snapshot_id: reviewed.snapshot_id,
         provider_check_id,
         thread_ids,
+        resolution_refused,
         approval_check_id,
         approval: own_approval,
         revision,
@@ -975,7 +982,14 @@ fn is_confined_relative_path(path: &str) -> bool {
         })
 }
 
-type PublicationReceipt = (String, BTreeMap<String, String>, String);
+/// The check ID, the thread IDs, the threads the host refused to resolve or
+/// reopen, and the resulting revision.
+type PublicationReceipt = (
+    String,
+    BTreeMap<String, String>,
+    BTreeMap<String, String>,
+    String,
+);
 
 /// Azure DevOps publishes threads and the status separately. Its diff metadata
 /// has no line patches, so finding locations are checked against local Git.
@@ -1049,7 +1063,7 @@ fn publish_to_azure_devops(
         },
     )
     .map_err(anyhow::Error::msg)?;
-    Ok((check_id, thread_ids, remote.revision))
+    Ok((check_id, thread_ids, BTreeMap::new(), remote.revision))
 }
 
 fn azure_devops_adapter(
@@ -1345,6 +1359,7 @@ fn publish_to_provider(
     Ok((
         receipt.provider_check_id,
         receipt.thread_ids,
+        receipt.resolution_refused,
         receipt.resulting_revision,
     ))
 }

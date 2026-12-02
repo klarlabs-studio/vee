@@ -999,6 +999,7 @@ impl GitHostingProvider for BitbucketDataCenterAdapter {
         Ok(PublicationReceipt {
             provider_check_id: key,
             thread_ids,
+            resolution_refused: BTreeMap::new(),
             resulting_revision: publication.expected_revision,
         })
     }

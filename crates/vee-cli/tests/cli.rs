@@ -1192,7 +1192,10 @@ fn change_package_explicitly_refreshes_and_binds_linked_provider_state() {
     assert_eq!(state["state"], "open");
     assert_eq!(state["head_oid"], head);
     assert_eq!(state["local_head_matches"], true);
-    assert!(state["revision"].as_str().unwrap().contains("revision-7"));
+    // The revision is the commits, not the response's ETag.
+    let revision = state["revision"].as_str().unwrap();
+    assert!(revision.ends_with(&format!(":{head}")));
+    assert!(!revision.contains("revision-7"));
 }
 
 #[cfg(unix)]

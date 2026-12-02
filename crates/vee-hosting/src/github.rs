@@ -2,7 +2,8 @@
 //!
 //! Check-run creation is available only to GitHub Apps. Configure `token` as
 //! an app user or installation access token with Checks write and Pull requests
-//! write permissions. This module never logs or serializes credentials.
+//! write permissions. Resolving a review thread also needs Contents write;
+//! without it, a resolution GitHub refuses is reported in the receipt. This module never logs or serializes credentials.
 
 use crate::*;
 use hmac::{Hmac, Mac};
@@ -66,6 +67,13 @@ impl GitHubConfig {
         self.actor_login = actor_login.into();
         self
     }
+}
+
+/// A thread synced to the pull request, and whether GitHub applied the
+/// resolution asked for.
+struct SyncedThread {
+    thread_id: String,
+    applied: bool,
 }
 
 pub struct GitHubAdapter {
@@ -278,7 +286,7 @@ impl GitHubAdapter {
         &self,
         snapshot: &PullRequestSnapshot,
         thread: &ReviewThread,
-    ) -> Result<Option<String>, HostingError> {
+    ) -> Result<Option<SyncedThread>, HostingError> {
         if self.config.actor_login.trim().is_empty() {
             return Err(HostingError::InvalidResponse(
                 "GitHub actor_login must be configured before publishing review threads".into(),
@@ -423,9 +431,9 @@ impl GitHubAdapter {
             }
         };
         let should_resolve = thread.resolution == ThreadResolution::Resolved;
-        let thread_id =
-            self.reconcile_resolution(&thread.pull_request, comment_id, should_resolve)?;
-        Ok(Some(thread_id))
+        let (thread_id, applied) =
+            self.reconcile_resolution(&thread.pull_request, comment_id, should_resolve, true)?;
+        Ok(Some(SyncedThread { thread_id, applied }))
     }
 
     /// Replace the body of one of Vee's review comments.
@@ -467,18 +475,22 @@ impl GitHubAdapter {
             thread.path, thread.line, thread.fingerprint
         );
         self.update_comment_body(&thread.pull_request, id, &body)?;
-        self.reconcile_resolution(&thread.pull_request, id, true)?;
+        self.reconcile_resolution(&thread.pull_request, id, true, true)?;
         Ok(())
     }
 
     /// Resolve or reopen the review thread holding Vee's comment `comment_id`,
     /// returning the thread's node ID.
+    /// The comment's thread, resolved or reopened as asked. With
+    /// `tolerate_refusal`, a resolution GitHub refuses for lack of permission
+    /// leaves the thread as it is and is reported as `false`.
     fn reconcile_resolution(
         &self,
         pull_request: &PullRequestRef,
         comment_id: u64,
         should_resolve: bool,
-    ) -> Result<String, HostingError> {
+        tolerate_refusal: bool,
+    ) -> Result<(String, bool), HostingError> {
         let owner = pull_request
             .repository
             .full_name
@@ -584,7 +596,12 @@ impl GitHubAdapter {
                 ("unresolveReviewThread", "unresolveReviewThread")
             };
             let query = format!("mutation($threadId:ID!){{{mutation}(input:{{threadId:$threadId}}){{thread{{id isResolved}}}}}}");
-            let result = self.graphql(&query, serde_json::json!({"threadId":thread_id}))?;
+            let result = match self.graphql(&query, serde_json::json!({"threadId":thread_id})) {
+                Err(HostingError::AuthorizationDenied { .. }) if tolerate_refusal => {
+                    return Ok((thread_id, false));
+                }
+                result => result?,
+            };
             if result
                 .pointer(&format!("/data/{operation}/thread/isResolved"))
                 .and_then(|value| value.as_bool())
@@ -595,7 +612,7 @@ impl GitHubAdapter {
                 ));
             }
         }
-        Ok(thread_id)
+        Ok((thread_id, true))
     }
 }
 
@@ -918,6 +935,7 @@ impl GitHostingProvider for GitHubAdapter {
         let response = self.send(response)?;
         let check: ApiCheck = Self::json(response)?;
         let mut thread_ids = BTreeMap::new();
+        let mut resolution_refused = BTreeMap::new();
         if !publication.threads.is_empty() {
             let before_threads =
                 GitHostingProvider::get_pull_request(self, &publication.pull_request)?;
@@ -929,8 +947,11 @@ impl GitHostingProvider for GitHubAdapter {
             }
         }
         for thread in &publication.threads {
-            if let Some(thread_id) = self.sync_review_thread(&snapshot, thread)? {
-                thread_ids.insert(thread.fingerprint.clone(), thread_id);
+            if let Some(synced) = self.sync_review_thread(&snapshot, thread)? {
+                if !synced.applied {
+                    resolution_refused.insert(thread.fingerprint.clone(), synced.thread_id.clone());
+                }
+                thread_ids.insert(thread.fingerprint.clone(), synced.thread_id);
             }
         }
         let resulting_snapshot =
@@ -944,6 +965,7 @@ impl GitHostingProvider for GitHubAdapter {
         Ok(PublicationReceipt {
             provider_check_id: check.id.to_string(),
             thread_ids,
+            resolution_refused,
             resulting_revision: publication.expected_revision,
         })
     }
@@ -1732,7 +1754,7 @@ impl PullRequestConversationProvider for GitHubAdapter {
         comment_id: &str,
         resolved: bool,
     ) -> Result<(), HostingError> {
-        self.reconcile_resolution(pull_request, numeric_id(comment_id)?, resolved)?;
+        self.reconcile_resolution(pull_request, numeric_id(comment_id)?, resolved, false)?;
         Ok(())
     }
 
@@ -3186,6 +3208,86 @@ mod tests {
                 r#"{{"data":{{"repository":{{"pullRequest":{{"reviewThreads":{{"nodes":[{{"id":"PRRT_{id}","isResolved":false,"comments":{{"nodes":[{{"databaseId":{id},"body":"x","author":{{"login":"vee"}}}}]}}}}],"pageInfo":{{"hasNextPage":false,"endCursor":"c"}}}}}}}}}}}}"#
             ),
         )
+    }
+
+    #[test]
+    fn a_thread_github_refuses_to_resolve_is_reported_and_publication_completes() {
+        let (base, server) = fixture_server(vec![
+            (
+                200,
+                vec![("ETag".into(), "\"rev-1\"".into())],
+                r#"{"number":9,"title":"Change","body":null,"state":"open","merged":false,"base":{"sha":"base123"},"head":{"sha":"head456"}}"#.into(),
+            ),
+            (200, vec![], r#"{"check_runs":[]}"#.into()),
+            (201, vec![], r#"{"id":321}"#.into()),
+            stable_pr_response(),
+            (
+                200,
+                vec![],
+                r#"[{"id":501,"path":"src/old.rs","line":17,"original_line":17,"side":"RIGHT","body":"old <!-- vee:fingerprint:sha256:f1 -->","user":{"login":"vee[bot]"}}]"#.into(),
+            ),
+            (
+                200,
+                vec![],
+                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":true,"endCursor":"cursor-page-1"}}}}}}"#.into(),
+            ),
+            (
+                200,
+                vec![],
+                r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_node_1","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"old <!-- vee:fingerprint:sha256:f1 -->","author":{"login":"vee"}}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"cursor-page-2"}}}}}}"#.into(),
+            ),
+            (
+                200,
+                vec![],
+                r#"{"data":{"resolveReviewThread":null},"errors":[{"type":"FORBIDDEN","path":["resolveReviewThread"],"message":"Resource not accessible by integration"}]}"#.into(),
+            ),
+            (
+                200,
+                vec![("ETag".into(), "\"rev-1\"".into())],
+                r#"{"number":9,"title":"Change","body":null,"state":"open","merged":false,"base":{"sha":"base123"},"head":{"sha":"head456"}}"#.into(),
+            ),
+        ]);
+        let adapter = GitHubAdapter::new(
+            GitHubConfig::new(&base, "test-token".into(), "webhook-secret".into())
+                .unwrap()
+                .with_actor_login("vee[bot]"),
+        )
+        .unwrap();
+        let pull_request = reference("127.0.0.1");
+        let publication = ReviewPublication {
+            pull_request: pull_request.clone(),
+            expected_revision: "base123:head456".into(),
+            check: CheckRun {
+                pull_request: pull_request.clone(),
+                external_id: "review-3".into(),
+                name: "Vee assurance".into(),
+                status: CheckStatus::Completed,
+                conclusion: Some(CheckConclusion::Success),
+                title: "Review passed".into(),
+                summary: "Resolved finding".into(),
+                snapshot_id: "sha256:snapshot".into(),
+                idempotency_key: "review:sha256:snapshot".into(),
+            },
+            threads: vec![ReviewThread {
+                suggestion: None,
+                pull_request,
+                fingerprint: "sha256:f1".into(),
+                path: "src/new.rs".into(),
+                line: 3,
+                side: DiffSide::New,
+                body: "Resolved locally".into(),
+                resolution: ThreadResolution::Resolved,
+                snapshot_id: "sha256:snapshot".into(),
+                idempotency_key: "thread:sha256:f1:resolved".into(),
+            }],
+        };
+        let receipt = adapter.publish_review(publication).unwrap();
+        assert_eq!(receipt.thread_ids.get("sha256:f1").unwrap(), "PRRT_node_1");
+        assert_eq!(
+            receipt.resolution_refused.get("sha256:f1").unwrap(),
+            "PRRT_node_1"
+        );
+        assert_eq!(server.join().unwrap().len(), 9);
     }
 
     #[test]

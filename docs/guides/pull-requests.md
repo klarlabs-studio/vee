@@ -45,8 +45,11 @@ history and add the action:
     # approval: true               # also publish the approval verdict
 ```
 
-The job needs `checks: write` and `pull-requests: write` permissions. The
-action's outputs are `gate` (`pass`, `block` or `incomplete`) and
+The job needs `checks: write` and `pull-requests: write` permissions.
+GitHub resolves a review thread only for a token that also has
+`contents: write`. Without it, Vee still marks a fixed finding's comment as
+resolved, leaves the thread open, and lists it under `resolution_refused`
+in its output. The action's outputs are `gate` (`pass`, `block` or `incomplete`) and
 `review-id`; it runs on Linux and macOS runners.
 
 The workflow `vee init --ci github` writes also answers commands in pull

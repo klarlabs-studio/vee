@@ -6,6 +6,24 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Publishing to GitHub works against the real API
+
+The first run of the GitHub hosted acceptance runbook found faults the
+local fixtures could not:
+
+- Requests now send a `User-Agent`. GitHub refused every request without
+  one, which Vee reported as an authorization failure.
+- A pull request's revision is its base and head commits. It included
+  GitHub's ETag, which changes with any field of the pull request, so
+  every publication failed as stale.
+- Vee finds the review thread it just created: GitHub's GraphQL API names
+  an App's bot without the `[bot]` its REST API adds.
+- GitHub resolves a review thread only for a token with Contents write.
+  When it refuses, Vee now updates the comment, leaves the thread open,
+  finishes the publication and lists the thread under
+  `resolution_refused`, instead of failing.
+- A GraphQL error is reported with GitHub's message instead of a count.
+
 ### A consistency reviewer by default
 
 - `vee init` adds a blocking `consistency` reviewer that reads the change
