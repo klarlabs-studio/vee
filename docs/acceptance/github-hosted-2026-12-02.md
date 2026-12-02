@@ -49,6 +49,8 @@ The local fixtures had passed; the real host found these:
 ## Not covered
 
 - Thread resolution with Contents: read and write granted.
-- A thread whose resolution was refused is not retried by a later publication
-  once the permission is granted; it has to be resolved by hand.
+- A thread whose resolution was refused was not retried by a later
+  publication. Since fixed: `vee hosting publish` keeps the thread in its
+  ledger and tries again, and `vee ci run` reads Vee's open threads back from
+  the pull request on every run.
 - The webhook case.

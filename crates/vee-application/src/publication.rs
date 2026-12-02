@@ -456,6 +456,27 @@ fn resolve_unreported_pull_request_threads(
         .collect()
 }
 
+/// What a publication reports back to the thread ledger.
+pub trait ThreadPublication {
+    /// Fingerprints of threads the host refused to resolve or reopen. They
+    /// stay in the ledger, so a later publication tries again.
+    fn refused_resolutions(&self) -> BTreeSet<String> {
+        BTreeSet::new()
+    }
+}
+
+impl ThreadPublication for () {}
+
+impl ThreadPublication for usize {}
+
+impl<T, U> ThreadPublication for (T, U) {}
+
+impl ThreadPublication for vee_hosting::PublicationReceipt {
+    fn refused_resolutions(&self) -> BTreeSet<String> {
+        self.resolution_refused.keys().cloned().collect()
+    }
+}
+
 /// Publish `threads`, plus resolutions for previously published findings that
 /// are now resolved, through `publish`, keeping the ledger recoverable: the
 /// intent superset is stored first and the final set only after `publish`
@@ -470,6 +491,7 @@ pub fn publish_with_thread_ledger<S, T>(
 ) -> Result<T, String>
 where
     S: FindingRepository + HostedDeliveryRepository + ?Sized,
+    T: ThreadPublication,
 {
     let active_fingerprints = review
         .findings
@@ -493,6 +515,8 @@ where
     let intent = hosting_thread_intent_fingerprints(&previously_published, &threads);
     store.replace_hosted_finding_threads(&target, &intent)?;
     let receipt = publish(threads)?;
+    let mut published = published;
+    published.extend(receipt.refused_resolutions());
     store.replace_hosted_finding_threads(&target, &published)?;
     Ok(receipt)
 }
@@ -948,6 +972,43 @@ mod tests {
             store.hosted_finding_threads(&target).unwrap(),
             BTreeSet::from(["sha256:new".to_owned(), "sha256:stale".to_owned()])
         );
+    }
+
+    #[test]
+    fn a_thread_the_host_refused_to_resolve_stays_in_the_ledger_for_a_retry() {
+        struct Refused;
+        impl ThreadPublication for Refused {
+            fn refused_resolutions(&self) -> BTreeSet<String> {
+                BTreeSet::from(["sha256:fixed".to_owned()])
+            }
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let mut store =
+            vee_store_sqlite::ReviewStore::open(&directory.path().join("vee.sqlite")).unwrap();
+        let pull_request = pull_request();
+        let target = hosting_thread_target_key("github", &pull_request).unwrap();
+        let previous = BTreeSet::from(["sha256:fixed".to_owned()]);
+        store
+            .replace_hosted_finding_threads(&target, &previous)
+            .unwrap();
+        let review = PublishedReview {
+            review_id: "review-4",
+            snapshot_id: "sha256:snapshot",
+            findings: &[],
+            pull_request_threads: &[],
+        };
+
+        publish_with_thread_ledger(
+            &mut store,
+            "github",
+            &pull_request,
+            &review,
+            vec![thread("sha256:fixed", ThreadResolution::Resolved)],
+            |_| Ok(Refused),
+        )
+        .unwrap();
+
+        assert_eq!(store.hosted_finding_threads(&target).unwrap(), previous);
     }
 
     #[test]
