@@ -1792,6 +1792,7 @@ mod tests {
             work_item: None,
             work_item_token_env: None,
             linked_context: Vec::new(),
+            repository_index_digest: None,
         };
         let saved_payload = serde_json::to_string(&saved_review).unwrap();
         vee_application::deserialize_review_result(&saved_payload).unwrap();
@@ -2150,6 +2151,7 @@ mod tests {
             work_item: None,
             work_item_token_env: None,
             linked_context: Vec::new(),
+            repository_index_digest: None,
         };
         open_store(root)
             .unwrap()
@@ -2333,6 +2335,7 @@ mod tests {
             work_item: None,
             work_item_token_env: None,
             linked_context: Vec::new(),
+            repository_index_digest: None,
         };
         let mut store = open_store(root).unwrap();
         store
@@ -2437,6 +2440,7 @@ mod tests {
             work_item: None,
             work_item_token_env: None,
             linked_context: Vec::new(),
+            repository_index_digest: None,
         };
         let mut store = open_store(root).unwrap();
         store

@@ -6,6 +6,17 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### A local cross-repository index
+
+- `vee repos index --repo <path> …` indexes the public definitions of
+  related local checkouts at their heads into `.vee/repository-index.json`
+  (`repository-index-v1`). `vee repos search <name>` lists where a name is
+  defined and used across them (`repository-search-v1`) and marks
+  checkouts that moved since.
+- While an index exists, reviewers get the other checkouts' uses of the
+  names a change defines or removes, as untrusted context, and the review
+  records `repository_index_digest`. Nothing leaves the machine (ADR 0053).
+
 ### Analytics from pull requests, by repository or author
 
 - `vee analytics pull-requests --repository OWNER/REPO …` reads the last

@@ -293,6 +293,7 @@ fn legacy_review_without_policy_findings_falls_back_to_display_findings() {
         work_item: None,
         work_item_token_env: None,
         linked_context: Vec::new(),
+        repository_index_digest: None,
     };
     let mut payload = serde_json::to_value(review).unwrap();
     payload.as_object_mut().unwrap().remove("policy_findings");

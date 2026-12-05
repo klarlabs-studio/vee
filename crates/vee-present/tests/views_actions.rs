@@ -221,6 +221,7 @@ fn passing_review() -> ReviewResult {
         work_item: None,
         work_item_token_env: None,
         linked_context: Vec::new(),
+        repository_index_digest: None,
     }
 }
 

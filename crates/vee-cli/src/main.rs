@@ -488,6 +488,28 @@ enum SkillsCommand {
 }
 #[derive(Subcommand)]
 enum ReposCommand {
+    /// Index the public definitions of related checkouts at their heads into
+    /// .vee/repository-index.json, for `vee repos search` and for reviewers'
+    /// cross-repository context (ADR 0053). Nothing leaves the machine.
+    Index {
+        /// A checkout to index; repeat for several (include this one to search it too).
+        #[arg(long = "repo", required = true, value_name = "PATH")]
+        repositories: Vec<std::path::PathBuf>,
+        /// Output format.
+        #[arg(long, value_enum, default_value = "text")]
+        output: Output,
+    },
+    /// Find where a name is defined and used across the indexed checkouts.
+    Search {
+        /// The name to look for, such as a function or type.
+        name: String,
+        /// Most references to list.
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u16).range(1..=1000))]
+        max_references: u16,
+        /// Output format.
+        #[arg(long, value_enum, default_value = "text")]
+        output: Output,
+    },
     /// Build a deterministic local manifest dependency map.
     Map {
         /// Local repository checkouts to include.
@@ -3626,56 +3648,97 @@ fn run() -> Result<u8> {
             }
             Ok(0)
         }
-        Command::Repos { command } => match command {
-            ReposCommand::Map {
-                repositories,
-                output,
-            } => {
-                let result = operations::repository_map(&repositories)?;
-                match output {
-                    Output::Json => emit_json(&result)?,
-                    Output::Text => print_view(&result)?,
+        Command::Repos { command } => {
+            match command {
+                ReposCommand::Index {
+                    repositories,
+                    output,
+                } => {
+                    let workspace = operations::Workspace::discover(crate::local_stores())?;
+                    let cwd = std::env::current_dir()?;
+                    let repositories: Vec<std::path::PathBuf> =
+                        repositories.iter().map(|path| cwd.join(path)).collect();
+                    let index = vee_application::repository_index::build(&repositories)
+                        .map_err(usage_failure)?;
+                    vee_application::repository_index::save(workspace.root(), &index)
+                        .map_err(configuration_failure)?;
+                    match output {
+                        Output::Json => emit_json(&index)?,
+                        Output::Text => print_view(&index)?,
+                    }
+                    Ok(0)
                 }
-                Ok(0)
-            }
-            ReposCommand::Package {
-                repositories,
-                pull_requests,
-                discover_linked_prs,
-                refresh_pr_links,
-                base,
-                output,
-            } => {
-                let package = operations::change_package(
-                    operations::ChangePackageRequest {
-                        repositories: &repositories,
-                        pull_request_links: &pull_requests,
-                        discover_linked_prs,
-                        refresh_pr_links,
-                        base: base.as_deref(),
-                    },
-                    &vee_store_sqlite::SqliteRepositoryStores,
-                )?;
-                match output {
-                    Output::Json => emit_json(&package)?,
-                    Output::Text => print_view(&package)?,
+                ReposCommand::Search {
+                    name,
+                    max_references,
+                    output,
+                } => {
+                    let workspace = operations::Workspace::discover(crate::local_stores())?;
+                    let index = vee_application::repository_index::load(workspace.root())
+                    .map_err(configuration_failure)?
+                    .ok_or_else(|| usage_failure("no repository index here; run `vee repos index --repo <path>` first"))?;
+                    let found = vee_application::repository_index::search(
+                        &index,
+                        &name,
+                        usize::from(max_references),
+                    )
+                    .map_err(usage_failure)?;
+                    match output {
+                        Output::Json => emit_json(&found)?,
+                        Output::Text => print_view(&found)?,
+                    }
+                    Ok(0)
                 }
-                Ok(0)
-            }
-            ReposCommand::Impact {
-                producer,
-                consumers,
-                base,
-                output,
-            } => {
-                let result = operations::cross_repository_impact(&producer, &base, &consumers)?;
-                match output {
-                    Output::Json => emit_json(&result)?,
-                    Output::Text => print_view(&result)?,
+                ReposCommand::Map {
+                    repositories,
+                    output,
+                } => {
+                    let result = operations::repository_map(&repositories)?;
+                    match output {
+                        Output::Json => emit_json(&result)?,
+                        Output::Text => print_view(&result)?,
+                    }
+                    Ok(0)
                 }
-                Ok(0)
+                ReposCommand::Package {
+                    repositories,
+                    pull_requests,
+                    discover_linked_prs,
+                    refresh_pr_links,
+                    base,
+                    output,
+                } => {
+                    let package = operations::change_package(
+                        operations::ChangePackageRequest {
+                            repositories: &repositories,
+                            pull_request_links: &pull_requests,
+                            discover_linked_prs,
+                            refresh_pr_links,
+                            base: base.as_deref(),
+                        },
+                        &vee_store_sqlite::SqliteRepositoryStores,
+                    )?;
+                    match output {
+                        Output::Json => emit_json(&package)?,
+                        Output::Text => print_view(&package)?,
+                    }
+                    Ok(0)
+                }
+                ReposCommand::Impact {
+                    producer,
+                    consumers,
+                    base,
+                    output,
+                } => {
+                    let result = operations::cross_repository_impact(&producer, &base, &consumers)?;
+                    match output {
+                        Output::Json => emit_json(&result)?,
+                        Output::Text => print_view(&result)?,
+                    }
+                    Ok(0)
+                }
             }
-        },
+        }
         Command::Hooks { command } => run_hooks(command),
         Command::Steward {
             base,

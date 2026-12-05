@@ -10934,6 +10934,131 @@ fn review_effort_flag_sets_the_runs_per_reviewer_and_is_recorded_in_the_config_d
 
 #[cfg(unix)]
 #[test]
+fn reviewers_see_other_checkouts_that_use_what_the_change_defines() {
+    use std::os::unix::fs::PermissionsExt;
+    let parent = tempfile::tempdir().unwrap();
+    let git = |root: &std::path::Path, args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "user.name=Vee test",
+                "-c",
+                "user.email=vee@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let library = parent.path().join("config");
+    let app = parent.path().join("app");
+    for root in [&library, &app] {
+        fs::create_dir_all(root.join("src")).unwrap();
+        git(root, &["init", "-q"]);
+    }
+    fs::write(
+        library.join(".gitignore"),
+        "/.vee/\n/provider\n/reviewer.md\n/seen.json\n",
+    )
+    .unwrap();
+    fs::write(
+        library.join("src/lib.rs"),
+        "pub fn load_config() -> u32 { 1 }\n",
+    )
+    .unwrap();
+    git(&library, &["add", "."]);
+    git(&library, &["commit", "-qm", "base"]);
+    fs::write(
+        app.join("src/main.rs"),
+        "fn main() {\n    let value = config::load_config();\n}\n",
+    )
+    .unwrap();
+    git(&app, &["add", "."]);
+    git(&app, &["commit", "-qm", "base"]);
+
+    let seen = library.join("seen.json");
+    let provider = library.join("provider");
+    fs::write(
+        &provider,
+        format!(
+            "#!/bin/sh\ninput=$(cat)\nprintf '%s' \"$input\" > '{}'\nprintf '%s' '{{\"schema_version\":1,\"findings\":[]}}'\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(library.join("reviewer.md"), "Review the change.\n").unwrap();
+    fs::write(library.join(".vee.yaml"), format!(
+        "version: 1\nreview:\n  include: ['src/**']\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\n",
+        provider.display()
+    )).unwrap();
+
+    let indexed = vee()
+        .args([
+            "repos", "index", "--repo", ".", "--repo", "../app", "--output", "json",
+        ])
+        .current_dir(&library)
+        .output()
+        .unwrap();
+    assert!(
+        indexed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&indexed.stderr)
+    );
+    let index: serde_json::Value = serde_json::from_slice(&indexed.stdout).unwrap();
+    assert_matches_schema(
+        &index,
+        include_str!("../../../schemas/repository-index-v1.schema.json"),
+        "repository index",
+    );
+
+    let searched = vee()
+        .args(["repos", "search", "load_config", "--output", "json"])
+        .current_dir(&library)
+        .output()
+        .unwrap();
+    let found: serde_json::Value = serde_json::from_slice(&searched.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&searched.stderr)));
+    assert_matches_schema(
+        &found,
+        include_str!("../../../schemas/repository-search-v1.schema.json"),
+        "repository search",
+    );
+    assert_eq!(found["definitions"][0]["repository"], "config");
+
+    fs::write(
+        library.join("src/lib.rs"),
+        "pub fn load_config() -> u32 { 2 }\n",
+    )
+    .unwrap();
+    let output = vee()
+        .args(["review", "--working-tree", "--output", "json"])
+        .current_dir(&library)
+        .output()
+        .unwrap();
+    let review: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+    assert_eq!(review["repository_index_digest"], index["digest"]);
+    let input = fs::read_to_string(&seen).unwrap();
+    assert!(
+        input.contains("untrusted_cross_repository_reference"),
+        "{input}"
+    );
+    assert!(input.contains("config::load_config()"), "{input}");
+    assert!(
+        !input.contains("\"repository\":\"config\""),
+        "only other checkouts: {input}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn a_finding_carries_how_earlier_findings_in_its_category_were_handled() {
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();

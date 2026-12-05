@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vee.klarlabs.de/schemas/repository-index-v1.schema.json",
+  "title": "Vee Repository Index v1",
+  "description": "The public definitions of related local checkouts at their heads (vee repos index, ADR 0053), kept in .vee/repository-index.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "built_at", "repositories", "limitations", "digest"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "built_at": { "type": "string" },
+    "repositories": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "root", "head_oid", "definitions"],
+        "properties": {
+          "id": { "type": "string" },
+          "root": { "type": "string" },
+          "head_oid": { "type": "string", "pattern": "^[0-9a-f]{40,64}$" },
+          "definitions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "kind", "path", "line"],
+              "properties": {
+                "name": { "type": "string" },
+                "kind": { "enum": ["function", "type", "value"] },
+                "path": { "type": "string" },
+                "line": { "type": "integer", "minimum": 1 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "limitations": { "type": "array", "items": { "type": "string" } },
+    "digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+  }
+}

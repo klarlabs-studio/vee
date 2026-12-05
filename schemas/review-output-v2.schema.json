@@ -484,6 +484,10 @@
       "enum": ["low", "medium", "high"],
       "description": "The effort `vee review --effort` applied to every reviewer; a gate check reapplies it."
     },
+    "repository_index_digest": {
+      "type": "string",
+      "description": "Digest of the local repository index whose cross-repository references reviewers received (ADR 0053)."
+    },
     "linked_context": {
       "type": "array",
       "maxItems": 5,

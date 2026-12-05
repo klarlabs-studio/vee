@@ -14,6 +14,7 @@ mod pull_request_analytics;
 mod quorum;
 mod records;
 mod repos;
+mod repository_index;
 pub mod review;
 mod setup;
 mod steward;
