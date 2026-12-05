@@ -830,7 +830,7 @@ fn build_server(workspace: Workspace) -> Result<Server, mcp_rs::RegistrationErro
     viewed_tool!(server, workspace, "rule_effectiveness", "Rule effectiveness", read_only_tool(),
         "rule-effectiveness-v1",
         "Compare explicit category-matched feedback before and after approval activation; observational only. Same document as `vee rules effectiveness --output json`.",
-        |ws, input: RuleEffectivenessInput| operations::rule_effectiveness(&ws, input.approval_id.as_deref()));
+        |ws, input: RuleEffectivenessInput| operations::rule_effectiveness(&ws, input.approval_id.as_deref(), None));
 
     viewed_tool!(server, workspace, "check_setup", "Check setup", read_only_tool(),
         "doctor-report-v1",

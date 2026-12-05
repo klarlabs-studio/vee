@@ -21,7 +21,18 @@
           "source_feedback_ids": { "type": "array", "items": { "type": "string" } },
           "evidence_digest": { "type": "string" },
           "baseline": { "$ref": "#/$defs/window" },
-          "after_activation": { "$ref": "#/$defs/window" }
+          "after_activation": { "$ref": "#/$defs/window" },
+          "pull_requests": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["detected", "fixed_by_merge", "merged_with_open_violation"],
+            "description": "With --pull-requests: Vee's findings in the rule's category on the closed pull requests read.",
+            "properties": {
+              "detected": { "type": "integer", "minimum": 0 },
+              "fixed_by_merge": { "type": "integer", "minimum": 0, "description": "No longer reported by Vee's last review when the pull request merged." },
+              "merged_with_open_violation": { "type": "integer", "minimum": 0, "description": "Still reported by Vee's last review when the pull request merged." }
+            }
+          }
         }
       }
     }

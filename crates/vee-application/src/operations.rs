@@ -1940,10 +1940,10 @@ pub fn rule_candidates_from(
     Ok(report)
 }
 
-fn add_pull_request_candidates(
-    report: &mut crate::rule_candidates::CandidateReport,
+/// What people did with Vee's threads on the source's closed pull requests.
+fn pull_request_feedback(
     source: &PullRequestSource,
-) -> Result<()> {
+) -> Result<crate::pr_feedback::PullRequestFeedback> {
     let api_base = if source.api_base.ends_with('/') {
         source.api_base.clone()
     } else {
@@ -1976,8 +1976,14 @@ fn add_pull_request_candidates(
         host,
         full_name: source.repository.clone(),
     };
-    let feedback =
-        crate::pr_feedback::collect(&*provider, &repository, &actor_login, source.limit)?;
+    crate::pr_feedback::collect(&*provider, &repository, &actor_login, source.limit)
+}
+
+fn add_pull_request_candidates(
+    report: &mut crate::rule_candidates::CandidateReport,
+    source: &PullRequestSource,
+) -> Result<()> {
+    let feedback = pull_request_feedback(source)?;
     let (weak, disputed) = crate::pr_feedback::candidates(&feedback);
     report.weak_candidates = weak;
     report.pull_requests = Some(crate::rule_candidates::PullRequestFeedbackSummary {
@@ -2227,6 +2233,7 @@ pub fn restore_rule(
 pub fn rule_effectiveness(
     workspace: &Workspace,
     approval_id: Option<&str>,
+    pull_requests: Option<&PullRequestSource>,
 ) -> Result<crate::rule_candidates::RuleEffectivenessReport> {
     let Some(store) = workspace.existing_store()? else {
         return Err(configuration_failure(
@@ -2235,8 +2242,31 @@ pub fn rule_effectiveness(
     };
     let external_feedback = crate::imported_history::list_feedback(workspace.root(), None)
         .map_err(configuration_failure)?;
-    crate::rule_candidates::effectiveness(&*store, approval_id, &external_feedback)
-        .map_err(anyhow::Error::msg)
+    let mut report =
+        crate::rule_candidates::effectiveness(&*store, approval_id, &external_feedback)
+            .map_err(anyhow::Error::msg)?;
+    if let Some(source) = pull_requests {
+        let feedback = pull_request_feedback(source)?;
+        let categories: std::collections::BTreeMap<String, String> = store
+            .list_rule_approvals()
+            .map_err(anyhow::Error::msg)?
+            .into_iter()
+            .map(|approval| (approval.approval_id, approval.category))
+            .collect();
+        for rule in &mut report.approvals {
+            if let Some(category) = categories.get(&rule.approval_id) {
+                rule.pull_requests = Some(crate::rule_candidates::rule_pull_request_counts(
+                    category,
+                    &feedback.threads,
+                ));
+            }
+        }
+        report.limitations.push(format!(
+            "Pull request counts cover Vee's threads in each rule's category on the last {} closed pull requests of {}: detected, gone by merge time, and still reported when the pull request merged.",
+            feedback.pull_requests_read, source.repository
+        ));
+    }
+    Ok(report)
 }
 
 // ---------------------------------------------------------------------------

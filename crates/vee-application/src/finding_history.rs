@@ -318,6 +318,7 @@ mod tests {
         };
         let feedback = PullRequestFeedback {
             pull_requests_read: 1,
+            threads: Vec::new(),
             pull_requests: Vec::new(),
             labels: vec![
                 weak("a", Signal::Dismissed, "Style"),

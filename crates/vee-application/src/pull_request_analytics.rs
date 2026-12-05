@@ -238,6 +238,7 @@ mod tests {
                 "acme/api".into(),
                 PullRequestFeedback {
                     pull_requests_read: 3,
+                    threads: Vec::new(),
                     pull_requests: vec![read(1, "ana", 3), read(2, "ben", 1), read(3, "ana", 0)],
                     labels: vec![
                         label("acme/api", 1, "a", Signal::Fixed),
@@ -254,6 +255,7 @@ mod tests {
                 "acme/web".into(),
                 PullRequestFeedback {
                     pull_requests_read: 1,
+                    threads: Vec::new(),
                     pull_requests: vec![read(7, "ana", 2)],
                     labels: vec![label("acme/web", 7, "e", Signal::Fixed)],
                     remembered: vec![],
@@ -308,6 +310,7 @@ mod tests {
             "acme/empty".to_owned(),
             PullRequestFeedback {
                 pull_requests_read: 1,
+                threads: Vec::new(),
                 pull_requests: vec![read(1, "ana", 0)],
                 labels: vec![],
                 remembered: vec![],

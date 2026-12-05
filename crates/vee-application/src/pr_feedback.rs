@@ -106,9 +106,24 @@ pub struct PullRequestRead {
     pub vee_threads: usize,
 }
 
+/// One of Vee's finding threads on a closed pull request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SeenThread {
+    pub category: String,
+    pub fingerprint: String,
+    pub number: u64,
+    pub merged: bool,
+    /// Whether Vee's last review still reported it at merge time; `None`
+    /// when the pull request was not merged or carries no review record.
+    pub reported_at_merge: Option<bool>,
+}
+
 /// The weak labels read from a repository's pull requests.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PullRequestFeedback {
+    /// Every Vee thread with a category on the pull requests read.
+    #[serde(skip)]
+    pub threads: Vec<SeenThread>,
     pub pull_requests_read: usize,
     /// Each closed pull request read, in the host's order.
     #[serde(skip)]
@@ -231,6 +246,20 @@ pub fn collect(
             let Some(category) = thread_category(thread) else {
                 continue;
             };
+            feedback.threads.push(SeenThread {
+                category: category.clone(),
+                fingerprint: thread.fingerprint.clone(),
+                number: pull.number,
+                merged: pull.merged,
+                reported_at_merge: pull
+                    .merged
+                    .then(|| {
+                        reported_at_close
+                            .as_ref()
+                            .map(|reported| reported.contains(&thread.fingerprint))
+                    })
+                    .flatten(),
+            });
             let snapshot_id = between(&thread.body, "snapshot `", "`")
                 .unwrap_or_default()
                 .to_owned();
@@ -471,6 +500,7 @@ mod tests {
             .collect();
         let feedback = PullRequestFeedback {
             pull_requests_read: 2,
+            threads: Vec::new(),
             pull_requests: Vec::new(),
             labels: labels.clone(),
             remembered: Vec::new(),
@@ -483,6 +513,7 @@ mod tests {
         labels.push(weak("f5", Signal::ThumbsUp, "style"));
         let (found, disputed) = candidates(&PullRequestFeedback {
             pull_requests_read: 2,
+            threads: Vec::new(),
             pull_requests: Vec::new(),
             labels,
             remembered: Vec::new(),
@@ -830,6 +861,27 @@ mod tests {
             ]
         );
         assert_eq!(feedback.labels[0].reason, "we allow this here");
+        let seen: Vec<(u64, &str, bool, Option<bool>)> = feedback
+            .threads
+            .iter()
+            .map(|thread| {
+                (
+                    thread.number,
+                    thread.category.as_str(),
+                    thread.merged,
+                    thread.reported_at_merge,
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (1, "style", true, Some(false)),
+                (1, "style", true, Some(false)),
+                (1, "naming", true, Some(false)),
+                (2, "style", false, None),
+            ]
+        );
         assert_eq!(feedback.labels[0].category, "style");
         // The unmerged pull request's thread is not called fixed.
         assert!(feedback

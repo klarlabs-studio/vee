@@ -6,6 +6,13 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Rule analytics from pull requests
+
+- `vee rules effectiveness --pull-requests OWNER/REPO` adds, for each
+  approved rule, Vee's findings in its category on the last closed pull
+  requests: detected, gone by merge time, and merged while still reported
+  (`merged_with_open_violation`).
+
 ### A local cross-repository index
 
 - `vee repos index --repo <path> …` indexes the public definitions of

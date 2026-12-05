@@ -692,6 +692,8 @@ enum RulesCommand {
         /// Limit the report to one approval ID.
         #[arg(long)]
         approval_id: Option<String>,
+        #[command(flatten)]
+        pull_requests: PullRequestFeedbackArgs,
         /// Output format.
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
@@ -2709,11 +2711,13 @@ fn run() -> Result<u8> {
             }
             RulesCommand::Effectiveness {
                 approval_id,
+                pull_requests,
                 output,
             } => {
                 let report = operations::rule_effectiveness(
                     &operations::Workspace::discover(crate::local_stores())?,
                     approval_id.as_deref(),
+                    pull_requests.source().as_ref(),
                 )?;
                 match output {
                     Output::Json => emit_json(&report)?,
