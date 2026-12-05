@@ -484,6 +484,23 @@
       "enum": ["low", "medium", "high"],
       "description": "The effort `vee review --effort` applied to every reviewer; a gate check reapplies it."
     },
+    "linked_context": {
+      "type": "array",
+      "maxItems": 5,
+      "description": "Pull requests and issues the change's description links to, as reviewers received them (`vee ci run --linked-context`, ADR 0050). Context only, never part of the gate.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["reference", "title", "url", "state", "content_digest"],
+        "properties": {
+          "reference": { "type": "string", "description": "OWNER/REPO#NUMBER" },
+          "title": { "type": "string" },
+          "url": { "type": "string" },
+          "state": { "type": "string" },
+          "content_digest": { "type": "string", "description": "Digest of the item as fetched." }
+        }
+      }
+    },
     "finding_history": {
       "type": "object",
       "description": "How earlier findings in each finding's category were handled here and, with `vee ci run --history-pull-requests`, on earlier pull requests; by finding ID. Shown to people, never part of the gate.",

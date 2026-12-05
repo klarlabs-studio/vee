@@ -500,6 +500,7 @@ fn run_review(
             progress,
             carried: None,
             pull_request_history: None,
+            linked_items: Vec::new(),
         },
         Some(cancellation),
     )

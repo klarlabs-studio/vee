@@ -196,6 +196,7 @@ fn try_agent_stop(
             progress: None,
             carried: None,
             pull_request_history: None,
+            linked_items: Vec::new(),
         },
         None,
     );
@@ -503,6 +504,7 @@ pub fn pre_push(workspace: &Workspace, remote: &str, updates: &[PushUpdate]) -> 
                 progress: None,
                 carried: None,
                 pull_request_history: None,
+                linked_items: Vec::new(),
             },
             None,
         );

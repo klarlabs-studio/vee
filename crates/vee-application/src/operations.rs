@@ -261,6 +261,9 @@ pub struct ReviewRequest<'a> {
     /// Outcomes of Vee's threads on earlier pull requests, for each
     /// finding's history; read by `vee ci run --history-pull-requests`.
     pub pull_request_history: Option<crate::finding_history::PullRequestOutcomes>,
+    /// Pull requests and issues the change's description links to, sent to
+    /// reviewers as untrusted context (ADR 0050).
+    pub linked_items: Vec<vee_hosting::WorkItemSnapshot>,
 }
 
 /// Capture the requested scope, run the configured reviewers, and persist the review.
@@ -329,6 +332,7 @@ pub fn review(
             progress: request.progress,
             carried: request.carried,
             pull_request_history: request.pull_request_history.as_ref(),
+            linked_items: request.linked_items,
         },
     )
     .map_err(anyhow::Error::msg)

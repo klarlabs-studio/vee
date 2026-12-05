@@ -22,6 +22,7 @@ mod impact;
 pub mod imported_history;
 pub mod incremental;
 mod learning;
+pub mod linked_context;
 pub mod local_analytics;
 pub mod operations;
 pub mod ownership;

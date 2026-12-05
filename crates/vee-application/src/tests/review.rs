@@ -292,6 +292,7 @@ fn legacy_review_without_policy_findings_falls_back_to_display_findings() {
         finding_history: Default::default(),
         work_item: None,
         work_item_token_env: None,
+        linked_context: Vec::new(),
     };
     let mut payload = serde_json::to_value(review).unwrap();
     payload.as_object_mut().unwrap().remove("policy_findings");
@@ -1288,6 +1289,7 @@ fn work_item_context_reaches_reviewers_and_binds_effective_configuration() {
             progress: None,
             carried: None,
             pull_request_history: None,
+            linked_items: Vec::new(),
         },
     )
     .unwrap();
@@ -1703,6 +1705,7 @@ fn review_progress_reports_each_reviewer_run_as_it_finishes() {
             progress: Some(&*recorder),
             carried: None,
             pull_request_history: None,
+            linked_items: Vec::new(),
         },
     )
     .unwrap();
@@ -1822,6 +1825,7 @@ fn a_provider_usage_limit_skips_its_remaining_runs() {
             progress: None,
             carried: None,
             pull_request_history: None,
+            linked_items: Vec::new(),
         },
     )
     .unwrap();

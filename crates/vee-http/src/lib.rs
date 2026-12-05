@@ -535,6 +535,7 @@ async fn start_review(
                 progress: Some(&reporter),
                 carried: None,
                 pull_request_history: None,
+                linked_items: Vec::new(),
             },
             None,
         )
@@ -1790,6 +1791,7 @@ mod tests {
             finding_history: Default::default(),
             work_item: None,
             work_item_token_env: None,
+            linked_context: Vec::new(),
         };
         let saved_payload = serde_json::to_string(&saved_review).unwrap();
         vee_application::deserialize_review_result(&saved_payload).unwrap();
@@ -2147,6 +2149,7 @@ mod tests {
             finding_history: Default::default(),
             work_item: None,
             work_item_token_env: None,
+            linked_context: Vec::new(),
         };
         open_store(root)
             .unwrap()
@@ -2329,6 +2332,7 @@ mod tests {
             finding_history: Default::default(),
             work_item: None,
             work_item_token_env: None,
+            linked_context: Vec::new(),
         };
         let mut store = open_store(root).unwrap();
         store
@@ -2432,6 +2436,7 @@ mod tests {
             finding_history: Default::default(),
             work_item: None,
             work_item_token_env: None,
+            linked_context: Vec::new(),
         };
         let mut store = open_store(root).unwrap();
         store

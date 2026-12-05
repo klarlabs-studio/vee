@@ -46,6 +46,11 @@ inputs:
       many recently closed pull requests (fixed, dismissed or reacted to),
       from 0 to 50. It never affects the gate.
     default: "0"
+  linked-context:
+    description: >-
+      Give reviewers the pull requests and issues the description links to
+      (up to five), as untrusted background.
+    default: "false"
   describe:
     description: >-
       Add a walkthrough to Vee's summary comment: the risk tier, a graph of
@@ -117,6 +122,7 @@ runs:
         VEE_POLICY_PROFILE: ${{ inputs.policy-profile }}
         VEE_DESCRIBE: ${{ inputs.describe }}
         VEE_HISTORY_PULL_REQUESTS: ${{ inputs.history-pull-requests }}
+        VEE_LINKED_CONTEXT: ${{ inputs.linked-context }}
         VEE_LABELS: ${{ inputs.labels }}
         VEE_APPROVE: ${{ inputs.approve }}
         VEE_API_KEY: ${{ inputs.api-key }}
@@ -141,6 +147,9 @@ runs:
         fi
         if [ "$VEE_FULL_REVIEW" = "true" ] && [ "${args[1]}" = "run" ]; then
           args+=(--full)
+        fi
+        if [ "$VEE_LINKED_CONTEXT" = "true" ] && [ "${args[1]}" = "run" ]; then
+          args+=(--linked-context)
         fi
         if [ "$VEE_HISTORY_PULL_REQUESTS" != "0" ] && [ "${args[1]}" = "run" ]; then
           args+=(--history-pull-requests "$VEE_HISTORY_PULL_REQUESTS")

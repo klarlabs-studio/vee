@@ -1197,15 +1197,18 @@ impl WorkItemProvider for GitHubAdapter {
         let api: ApiIssue = Self::json_limited(self.send(response)?, MAX_WORK_ITEM_RESPONSE_BYTES)?;
         let item_url = Url::parse(&api.html_url)
             .map_err(|error| HostingError::InvalidResponse(error.to_string()))?;
-        let expected_path = format!(
-            "/{}/issues/{}",
-            reference.repository.full_name, reference.number
-        );
+        // The issues API also serves pull requests, whose page is `/pull/N`.
+        let expected_paths = ["issues", "pull"].map(|kind| {
+            format!(
+                "/{}/{kind}/{}",
+                reference.repository.full_name, reference.number
+            )
+        });
         if item_url.scheme() != "https"
             || !item_url
                 .host_str()
                 .is_some_and(|host| host.eq_ignore_ascii_case(&reference.repository.host))
-            || item_url.path() != expected_path
+            || !expected_paths.iter().any(|path| item_url.path() == path)
             || item_url.query().is_some()
             || item_url.fragment().is_some()
         {

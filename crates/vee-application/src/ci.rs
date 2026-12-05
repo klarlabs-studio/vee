@@ -181,6 +181,9 @@ pub struct CiRunOptions {
     /// pull requests, and show each finding how its category fared. Zero
     /// reads none.
     pub history_pull_requests: usize,
+    /// Give reviewers the pull requests and issues the description links
+    /// to, as untrusted context (ADR 0050).
+    pub linked_context: bool,
 }
 
 /// What a summary's walkthrough is made of.
@@ -353,6 +356,15 @@ pub(crate) fn review(
         .ok(),
         _ => None,
     };
+    let linked_items = if options.linked_context {
+        linked_items(pull_request).unwrap_or_else(|error| {
+            // Linked items are background, so the review goes ahead without them.
+            eprintln!("warning: the items the pull request links to could not be read: {error:#}");
+            Vec::new()
+        })
+    } else {
+        Vec::new()
+    };
     run_required_verifications(
         workspace,
         &pull_request.base_oid,
@@ -372,6 +384,7 @@ pub(crate) fn review(
             progress: None,
             carried,
             pull_request_history,
+            linked_items,
         },
         None,
     )?;
@@ -835,6 +848,35 @@ fn pull_request_ref(pull_request: &CiPullRequest) -> vee_hosting::PullRequestRef
         },
         number: pull_request.number,
     }
+}
+
+/// The pull requests and issues the pull request's description links to, on
+/// the same host and read with the same credential (ADR 0050).
+fn linked_items(pull_request: &CiPullRequest) -> Result<Vec<vee_hosting::WorkItemSnapshot>> {
+    let settings = crate::work_items::HostingSettings {
+        provider: pull_request.provider.clone(),
+        host: pull_request.host.clone(),
+        api_base: pull_request.api_base.clone(),
+        token_env: pull_request.token_env.clone(),
+        named_by_user: true,
+    };
+    let own = crate::work_items::fetch_work_item(
+        &settings,
+        &format!("{}#{}", pull_request.repository, pull_request.number),
+    )?;
+    Ok(crate::linked_context::references(
+        own.body.as_deref().unwrap_or_default(),
+        &pull_request.host,
+        &pull_request.repository,
+        pull_request.number,
+    )
+    .iter()
+    .filter_map(|reference| {
+        crate::work_items::fetch_work_item(&settings, reference)
+            .map_err(|error| eprintln!("warning: {reference} could not be read: {error:#}"))
+            .ok()
+    })
+    .collect())
 }
 
 /// The pull request's comments, and the host to answer through.

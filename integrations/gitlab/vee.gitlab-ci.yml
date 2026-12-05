@@ -39,6 +39,8 @@ variables:
   # Show each finding how its category fared on this many closed merge
   # requests (0 to 50). It never affects the gate.
   VEE_HISTORY_PULL_REQUESTS: "0"
+  # Give reviewers the merge requests and issues the description links to.
+  VEE_LINKED_CONTEXT: "false"
 
 .vee-setup: &vee-setup
   - |
@@ -65,6 +67,7 @@ vee-review:
     GIT_DEPTH: "0"
   script:
     - *vee-setup
+    - if [ "$VEE_LINKED_CONTEXT" = "true" ]; then VEE_ARGS="$VEE_ARGS --linked-context"; fi
     - vee ci run $VEE_ARGS --history-pull-requests "$VEE_HISTORY_PULL_REQUESTS"
 
 vee-command:

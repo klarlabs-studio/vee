@@ -220,6 +220,7 @@ fn passing_review() -> ReviewResult {
         finding_history: Default::default(),
         work_item: None,
         work_item_token_env: None,
+        linked_context: Vec::new(),
     }
 }
 

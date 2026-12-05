@@ -1191,6 +1191,10 @@ enum CiCommand {
         /// (GitHub, GitLab; up to 50). It never affects the gate.
         #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=50))]
         history_pull_requests: u8,
+        /// Give reviewers the pull requests and issues the description links
+        /// to (up to five, on the same host), as untrusted context (GitHub, GitLab).
+        #[arg(long)]
+        linked_context: bool,
         /// Output format.
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
@@ -2689,6 +2693,7 @@ fn run() -> Result<u8> {
                         .map(|sink| sink as &dyn vee_application::ReviewProgressSink),
                     carried: None,
                     pull_request_history: None,
+                    linked_items: Vec::new(),
                 },
                 None,
             );
@@ -3624,6 +3629,7 @@ fn run() -> Result<u8> {
                     approve,
                     describe,
                     history_pull_requests,
+                    linked_context,
                     output,
                 },
         } => {
@@ -3643,6 +3649,7 @@ fn run() -> Result<u8> {
                     labels,
                     approve,
                     history_pull_requests: usize::from(history_pull_requests),
+                    linked_context,
                 },
             )?;
             match output {
@@ -3709,6 +3716,7 @@ fn run() -> Result<u8> {
                         labels,
                         approve,
                         history_pull_requests: 0,
+                        linked_context: false,
                     },
                     actor_login,
                 },

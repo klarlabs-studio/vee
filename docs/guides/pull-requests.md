@@ -117,6 +117,14 @@ to the merge request's branch with `GL_TOKEN`.
 7. Exits 0 when the gate passes, 1 when it blocks and 2 when the review is
    incomplete, so the job's status is the gate.
 
+With `--linked-context` (Action input `linked-context`, GitLab
+`VEE_LINKED_CONTEXT`), Vee reads what the pull request's description links
+to: `#12`, `owner/repo#12`, or a pull request, merge request or issue URL on
+the same host, up to five. Reviewers get each one's title and description as
+untrusted background, and the review records its reference and digest under
+`linked_context` ([ADR 0050](../adr/0050-linked-pull-requests-as-review-context.md)).
+It uses the same token as the rest of the run and never affects the gate.
+
 With `--history-pull-requests <N>` (Action input `history-pull-requests`,
 GitLab `VEE_HISTORY_PULL_REQUESTS`), Vee reads what people did with its
 threads on the last N closed pull requests: a fix by merge time or a

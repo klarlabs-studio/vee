@@ -727,6 +727,7 @@ pub fn run_local(workspace: &Workspace, request: StewardRequest<'_>) -> Result<S
                 progress: None,
                 carried: None,
                 pull_request_history: None,
+                linked_items: Vec::new(),
             },
             None,
         )

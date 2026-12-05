@@ -6,6 +6,17 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Linked pull requests and issues as context
+
+- `vee ci run --linked-context` (Action input `linked-context`, GitLab
+  `VEE_LINKED_CONTEXT`) reads the pull requests and issues the
+  description links to (`#12`, `owner/repo#12`, or their URLs on the same
+  host; up to five) and gives them to reviewers as untrusted background.
+  The review records each one's reference, title and digest under
+  `linked_context`. They never affect the gate (ADR 0050).
+- A GitHub work item may be a pull request: `--work-item OWNER/REPO#N`
+  accepts the `/pull/N` page GitHub's issues API returns for one.
+
 ### How earlier findings fared
 
 - Each finding in a review carries `finding_history`: how many earlier

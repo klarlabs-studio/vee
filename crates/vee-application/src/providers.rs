@@ -409,6 +409,9 @@ pub struct ReviewRunOptions<'a> {
     /// Outcomes of Vee's threads on earlier pull requests, for each
     /// finding's history.
     pub pull_request_history: Option<&'a crate::finding_history::PullRequestOutcomes>,
+    /// Pull requests and issues the change's description links to, sent to
+    /// reviewers as untrusted context (ADR 0050).
+    pub linked_items: Vec<vee_hosting::WorkItemSnapshot>,
 }
 
 #[derive(Clone)]
