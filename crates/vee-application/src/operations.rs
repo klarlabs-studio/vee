@@ -1983,7 +1983,7 @@ fn add_pull_request_candidates(
         disputed_findings_excluded: disputed,
     });
     report.limitations.push(
-        "Weak candidates come from pull requests: dismissals, findings no longer reported at merge, and thumbs-up or thumbs-down on Vee's threads. They need five distinct findings, never affect the gate, and need a person's approval like any candidate.".into(),
+        "Weak candidates come from pull requests: dismissals, findings no longer reported at merge, and thumbs-up or thumbs-down on Vee's threads, which need five distinct findings, and `@vee remember` guidance, one candidate each. They never affect the gate and need a person's approval like any candidate.".into(),
     );
     Ok(())
 }

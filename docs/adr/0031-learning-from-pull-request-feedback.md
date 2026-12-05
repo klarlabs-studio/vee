@@ -1,6 +1,6 @@
 # ADR 0031: Learning from pull request feedback
 
-- **Status:** Accepted
+- **Status:** Accepted; `@vee remember` added 2026-12-05 (see the update below)
 - **Date:** 2026-11-26
 
 ## Context
@@ -69,3 +69,14 @@ editors.
 - Since #64 reviewers read `REVIEW.md`, so an exported rule reaches Vee's
   reviewers twice: as active guidance and as repository standards. The two
   say the same thing.
+
+## Update of 2026-12-05: `@vee remember`
+
+A person with write access can comment `@vee remember <guidance>` to state
+a convention directly instead of waiting for signals to add up. Vee
+acknowledges the comment and changes nothing else. `vee rules candidates
+--pull-requests` reads each acknowledged `remember` whose author still has
+write access and lists it as a candidate of its own, `pull_request_remember`,
+with no threshold, because it is a person's explicit statement rather than
+a weak signal. Like every candidate it needs a person's approval with
+written guidance before any reviewer sees it, and it never affects the gate.

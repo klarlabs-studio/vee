@@ -1,5 +1,5 @@
 //! Commands in pull request comments (ADR 0020): `@vee review`, `status`,
-//! `explain`, `ask`, `dismiss`, `waive` and `help`.
+//! `explain`, `ask`, `remember`, `dismiss`, `waive` and `help`.
 //!
 //! The comment is data. It selects one of these operations and nothing else.
 //! Only an `ask` question reaches a model, as untrusted data (ADR 0049). Authority comes from the person who
@@ -33,6 +33,7 @@ pub const HELP: &str = "Vee commands, one per comment, on the first line that st
 - `@vee fix all`: fix up to five open findings in turn, each reviewed on its own; Vee pushes the fixes the reviews accept.\n\
 - `@vee steward`: fix what keeps the pull request from passing: a conflict with the base, failing required checks, blocking findings, and review comments on lines from people with write access. Vee pushes each fix a new review accepts, with how to undo it.\n\
 - `@vee dismiss [finding] <reason>`: record a finding as a false positive. It does not change the gate.\n\
+- `@vee remember [finding] <guidance>`: note guidance for reviews in this repository. It changes no review until a person approves it with `vee rules approve`.\n\
 - `@vee waive [finding] <days>d <reason>`: waive a finding on the current head, for at most 90 days. Needs code ownership of its file.\n\n\
 In a finding's thread, the finding is implied. Elsewhere, name it by its ID, such as `find_0123456789ab`. Commands need write access to the repository.";
 
@@ -61,6 +62,11 @@ pub enum Command {
         finding: Option<String>,
         reason: String,
     },
+    /// Note guidance for a person to approve as a rule (ADR 0031).
+    Remember {
+        finding: Option<String>,
+        guidance: String,
+    },
     Waive {
         finding: Option<String>,
         days: u32,
@@ -79,6 +85,7 @@ impl Command {
             Self::Fix { .. } | Self::FixAll => "fix",
             Self::Steward => "steward",
             Self::Dismiss { .. } => "dismiss",
+            Self::Remember { .. } => "remember",
             Self::Waive { .. } => "waive",
         }
     }
@@ -89,6 +96,7 @@ impl Command {
             | Self::Ask { finding, .. }
             | Self::Fix { finding }
             | Self::Dismiss { finding, .. }
+            | Self::Remember { finding, .. }
             | Self::Waive { finding, .. } => finding.as_deref(),
             _ => None,
         }
@@ -157,6 +165,13 @@ pub fn parse(body: &str) -> Parsed {
                 return Parsed::Invalid("`@vee dismiss` needs a reason.".into());
             }
             Parsed::Command(Command::Dismiss { finding, reason })
+        }
+        "remember" => {
+            let guidance = rest(tokens);
+            if guidance.is_empty() {
+                return Parsed::Invalid("`@vee remember` needs the guidance to remember.".into());
+            }
+            Parsed::Command(Command::Remember { finding, guidance })
         }
         "waive" => {
             let days = tokens
@@ -267,7 +282,7 @@ impl Acknowledgement {
         )
     }
 
-    fn read(body: &str) -> Option<Self> {
+    pub(crate) fn read(body: &str) -> Option<Self> {
         serde_json::from_str(between(body, ACK_MARKER, " -->")?).ok()
     }
 }
@@ -495,6 +510,69 @@ pub fn pull_request_decisions(
         }
     }
     Ok(decisions)
+}
+
+/// Guidance a person asked Vee to remember on the pull request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RememberedGuidance {
+    pub comment_id: String,
+    pub author: String,
+    pub guidance: String,
+    /// Vee's finding thread the guidance was given in or names.
+    pub thread: Option<FindingThread>,
+}
+
+/// The `remember` commands on the pull request that Vee acknowledged in
+/// time, that still read as acknowledged, and whose author has write access
+/// now.
+pub fn remembered_guidance(
+    comments: &[ConversationComment],
+    actor_login: &str,
+    authorizer: &mut Authorizer<'_>,
+) -> Result<Vec<RememberedGuidance>> {
+    let threads = finding_threads(comments, actor_login);
+    let acknowledgements: Vec<Acknowledgement> = comments
+        .iter()
+        .filter(|comment| is_actor(comment, actor_login))
+        .filter_map(|comment| Acknowledgement::read(&comment.body))
+        .filter(|acknowledgement| acknowledgement.command == "remember")
+        .collect();
+    let mut remembered = Vec::new();
+    for comment in comments
+        .iter()
+        .filter(|comment| !comment.author_is_bot && !is_actor(comment, actor_login))
+    {
+        let Parsed::Command(command @ Command::Remember { .. }) = parse(&comment.body) else {
+            continue;
+        };
+        let Some(commanded_at) = unix_time(&comment.created_at) else {
+            continue;
+        };
+        let thread = target(&command, comment, &threads).cloned();
+        let fingerprint = thread
+            .as_ref()
+            .map(|thread| thread.fingerprint.clone())
+            .unwrap_or_default();
+        let acknowledged = acknowledgements.iter().any(|acknowledgement| {
+            acknowledgement.command_id == comment.id
+                && acknowledgement.fingerprint == fingerprint
+                && acknowledgement.created_at_unix >= commanded_at - 60
+                && acknowledgement.created_at_unix <= commanded_at + ACKNOWLEDGEMENT_WINDOW_SECONDS
+        });
+        if !acknowledged || !authorizer.may_write(&comment.author)? {
+            continue;
+        }
+        let Command::Remember { guidance, .. } = command else {
+            continue;
+        };
+        remembered.push(RememberedGuidance {
+            comment_id: comment.id.clone(),
+            author: comment.author.clone(),
+            guidance,
+            thread,
+        });
+    }
+    Ok(remembered)
 }
 
 /// `CODEOWNERS` as the base commit has it. Waivers are authorized against
@@ -935,6 +1013,28 @@ pub fn handle(
             let mut done = outcome(Some(&command), "done", text.clone());
             done.reply_id = Some(reply(host, &pull_request, &comment, &text)?);
             done.run = Some(run);
+            Ok(done)
+        }
+        Command::Remember { ref guidance, .. } => {
+            let acknowledgement = Acknowledgement {
+                command_id: comment.id.clone(),
+                command: "remember".into(),
+                fingerprint: found
+                    .as_ref()
+                    .map(|thread| thread.fingerprint.clone())
+                    .unwrap_or_default(),
+                head_oid: None,
+                created_at_unix: crate::current_unix_time().map_err(anyhow::Error::msg)?,
+                expires_at_unix: None,
+            };
+            let text = format!(
+                "Noted for {}: {}\n\nThis changes no review yet. A person approves it as a rule with `vee rules candidates --pull-requests` and `vee rules approve`.\n\n{}",
+                comment.author,
+                neutralize(guidance),
+                acknowledgement.marker()
+            );
+            let mut done = outcome(Some(&command), "done", "noted the guidance for approval");
+            done.reply_id = Some(reply(host, &pull_request, &comment, &text)?);
             Ok(done)
         }
         Command::Dismiss { ref reason, .. } => {
@@ -2184,6 +2284,14 @@ mod tests {
             }
         );
         assert!(matches!(parse("@vee ask"), Parsed::Invalid(_)));
+        assert_eq!(
+            command("@vee remember we   wrap errors with anyhow here"),
+            Command::Remember {
+                finding: None,
+                guidance: "we wrap errors with anyhow here".into()
+            }
+        );
+        assert!(matches!(parse("@vee remember"), Parsed::Invalid(_)));
         assert_eq!(
             command("@vee explain find_0123456789ab"),
             Command::Explain {

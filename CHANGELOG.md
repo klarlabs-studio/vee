@@ -6,6 +6,15 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Guidance remembered from pull request comments
+
+- `@vee remember <guidance>` from a person with write access notes a
+  convention for this repository's reviews. Vee acknowledges it and changes
+  nothing else. `vee rules candidates --pull-requests` lists it as a
+  `pull_request_remember` candidate, which reviewers see only after a
+  person approves it with `vee rules approve`. In a finding's thread it
+  takes the finding's category (ADR 0031).
+
 ### Effort chosen by the change's risk
 
 - `auto` effort, for this machine (`vee init --effort auto`, the Action's
