@@ -202,7 +202,7 @@ struct ReviewRequest {
     #[serde(default)]
     policy_profile: Option<String>,
     #[serde(default)]
-    effort: Option<vee_core::ReviewEffort>,
+    effort: Option<vee_core::EffortSetting>,
     /// Client-chosen label echoed by `GET /api/reviews/progress`, so a page
     /// can find its own run among reviews started elsewhere.
     #[serde(default)]
@@ -1785,6 +1785,7 @@ mod tests {
             unreviewed_paths: Vec::new(),
             policy_profile: None,
             review_effort: None,
+            effort_routing: None,
             work_item: None,
             work_item_token_env: None,
         };
@@ -2140,6 +2141,7 @@ mod tests {
             unreviewed_paths: Vec::new(),
             policy_profile: None,
             review_effort: None,
+            effort_routing: None,
             work_item: None,
             work_item_token_env: None,
         };
@@ -2320,6 +2322,7 @@ mod tests {
             unreviewed_paths: Vec::new(),
             policy_profile: None,
             review_effort: None,
+            effort_routing: None,
             work_item: None,
             work_item_token_env: None,
         };
@@ -2421,6 +2424,7 @@ mod tests {
             unreviewed_paths: Vec::new(),
             policy_profile: None,
             review_effort: None,
+            effort_routing: None,
             work_item: None,
             work_item_token_env: None,
         };

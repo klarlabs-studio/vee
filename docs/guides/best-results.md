@@ -49,11 +49,18 @@ advisory.
 | `low` | 1 | Iterating on a change; the fastest and cheapest review |
 | `medium` | 3 | Gate reviews. One-off false alarms do not block, at about three times the time and tokens of `low` |
 | `high` | 5 | Changes where missing a defect is expensive. It finds the most, at about five times the cost of `low` |
+| `auto` | 1, 3 or 5 | Spending effort where the risk is: `low`, `medium` or `high` for a change that `vee risk` rates low, elevated or high |
 
 - **This machine:** `vee init --effort medium` sets the effort for every
   reviewer whose repository configuration sets neither `effort` nor
   `samples`.
 - **One review:** `vee review --effort high` overrides it.
+- **By risk:** `auto`, for this machine or one review, measures the change
+  first ([ADR 0014](../adr/0014-change-risk-as-explained-tiers.md)) and
+  reviews a low, elevated or high risk change at `low`, `medium` or `high`.
+  A change whose risk cannot be measured is reviewed at `high`. The review
+  records the tier and the effort under `effort_routing`, and a gate check
+  reapplies the same effort.
 - **A team-wide setting:** set `effort` on the reviewer in `.vee.yaml`.
 - **The consistency reviewer** keeps three runs that must all agree at
   `medium` and `high`, and is skipped at `low` (`min_effort: medium`).

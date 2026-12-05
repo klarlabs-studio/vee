@@ -18,7 +18,7 @@ inputs:
     description: The provider's API key. Pass it from a secret.
     required: true
   effort:
-    description: "Review effort: low runs each reviewer once, medium three times, high five times."
+    description: "Review effort: low runs each reviewer once, medium three times, high five times; auto picks one from the change's risk tier."
     default: medium
   approval:
     description: Also publish whether the change may be approved without a person.

@@ -6,6 +6,16 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Effort chosen by the change's risk
+
+- `auto` effort, for this machine (`vee init --effort auto`, the Action's
+  `effort: auto`) or for one review (`vee review --effort auto`, `vee ci
+  run --effort auto`, MCP and the local UI's API), reviews a change that `vee
+  risk` rates low, elevated or high at `low`, `medium` or `high` effort. A
+  change whose risk cannot be measured is reviewed at `high`. The review
+  records the tier and effort under `effort_routing`, and a gate check
+  reapplies them.
+
 ### Questions in pull request comments
 
 - `@vee ask <question>` answers a question about the pull request from

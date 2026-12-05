@@ -16,8 +16,8 @@
       "additionalProperties": false,
       "properties": {
         "effort": {
-          "enum": ["low", "medium", "high"],
-          "description": "Effort for reviewers whose repository configuration sets neither effort nor samples: low runs once, medium three times, high five times, keeping findings the runs agree on."
+          "enum": ["low", "medium", "high", "auto"],
+          "description": "Effort for reviewers whose repository configuration sets neither effort nor samples: low runs once, medium three times, high five times, keeping findings the runs agree on. auto picks low, medium or high for a low, elevated or high risk change (`vee risk`)."
         }
       }
     },

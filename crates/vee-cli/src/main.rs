@@ -911,14 +911,17 @@ enum EffortArg {
     Low,
     Medium,
     High,
+    /// Low, medium or high effort for a low, elevated or high risk change.
+    Auto,
 }
 
-impl From<EffortArg> for vee_core::ReviewEffort {
+impl From<EffortArg> for vee_core::EffortSetting {
     fn from(effort: EffortArg) -> Self {
         match effort {
             EffortArg::Low => Self::Low,
             EffortArg::Medium => Self::Medium,
             EffortArg::High => Self::High,
+            EffortArg::Auto => Self::Auto,
         }
     }
 }
@@ -2294,7 +2297,7 @@ fn run() -> Result<u8> {
                 },
                 &provider,
                 &model,
-                effort.map_or(vee_core::ReviewEffort::Medium, Into::into),
+                effort.map_or(vee_core::EffortSetting::Medium, Into::into),
             )
             .map_err(usage_failure)?;
             let workspace = operations::Workspace::discover(crate::local_stores())?;
@@ -2328,7 +2331,7 @@ fn run() -> Result<u8> {
             let workspace = operations::Workspace::discover(crate::local_stores())?;
             let mut provider = provider;
             let mut model = model;
-            let mut effort = effort.map(vee_core::ReviewEffort::from);
+            let mut effort = effort.map(vee_core::EffortSetting::from);
             let guided = !no_input
                 && output == Output::Text
                 && provider.is_none()
@@ -2345,7 +2348,7 @@ fn run() -> Result<u8> {
                 )?;
                 provider = choices.provider;
                 model = choices.model;
-                effort = choices.effort;
+                effort = choices.effort.map(Into::into);
             }
             let report =
                 operations::init(&workspace, provider.as_deref(), model.as_deref(), effort)?;

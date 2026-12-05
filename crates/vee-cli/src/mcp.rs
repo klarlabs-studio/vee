@@ -69,21 +69,24 @@ enum ReviewScope {
     Commit,
 }
 
-/// Review effort: low runs each reviewer once, medium three times, high five times.
+/// Review effort: low runs each reviewer once, medium three times, high five
+/// times; auto picks low, medium or high from the change's risk tier.
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum ReviewEffortInput {
     Low,
     Medium,
     High,
+    Auto,
 }
 
-impl From<ReviewEffortInput> for vee_core::ReviewEffort {
+impl From<ReviewEffortInput> for vee_core::EffortSetting {
     fn from(effort: ReviewEffortInput) -> Self {
         match effort {
             ReviewEffortInput::Low => Self::Low,
             ReviewEffortInput::Medium => Self::Medium,
             ReviewEffortInput::High => Self::High,
+            ReviewEffortInput::Auto => Self::Auto,
         }
     }
 }

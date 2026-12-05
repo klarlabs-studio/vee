@@ -10904,6 +10904,122 @@ fn review_effort_flag_sets_the_runs_per_reviewer_and_is_recorded_in_the_config_d
 
 #[cfg(unix)]
 #[test]
+fn automatic_effort_is_chosen_from_the_change_risk_and_replayed_by_the_gate() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    fs::write(
+        root.join(".gitignore"),
+        "/.vee/\n/provider\n/reviewer.md\n/calls/\n/user.yaml\n",
+    )
+    .unwrap();
+    fs::write(root.join("src.rs"), "fn a() {}\n").unwrap();
+    git(&["add", ".gitignore", "src.rs"]);
+    git(&["commit", "-qm", "baseline"]);
+    fs::write(root.join("src.rs"), "fn a() { 1 }\n").unwrap();
+    fs::write(root.join("reviewer.md"), "Review the changed code.\n").unwrap();
+    let calls = root.join("calls");
+    let provider = root.join("provider");
+    fs::write(
+        &provider,
+        format!(
+            "#!/bin/sh\ncat >/dev/null\nmktemp {}/call.XXXXXX >/dev/null\nprintf '%s' '{{\"schema_version\":1,\"findings\":[]}}'\n",
+            calls.display()
+        ),
+    )
+    .unwrap();
+    let mut permissions = fs::metadata(&provider).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&provider, permissions).unwrap();
+    fs::write(root.join(".vee.yaml"), format!(
+        "version: 1\nreview:\n  include: ['*.rs']\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\n  consistency: {{ provider: fake, instructions_file: reviewer.md, samples: 3, sample_quorum: 3, min_effort: medium }}\n",
+        provider.display()
+    )).unwrap();
+    let user = root.join("user.yaml");
+    let review = |machine: &str, args: &[&str]| {
+        fs::write(&user, format!("version: 1\nreview:\n  effort: {machine}\n")).unwrap();
+        if calls.exists() {
+            fs::remove_dir_all(&calls).unwrap();
+        }
+        fs::create_dir(&calls).unwrap();
+        let output = vee()
+            .env("VEE_CONFIG", &user)
+            .args(["review", "--working-tree", "--output", "json"])
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let review: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let checked = vee()
+            .env("VEE_CONFIG", &user)
+            .args([
+                "gate",
+                "check",
+                review["review_id"].as_str().unwrap(),
+                "--output",
+                "json",
+            ])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        let decision = String::from_utf8_lossy(&checked.stdout).into_owned();
+        assert!(!decision.contains("stale"), "gate check: {decision}");
+        (fs::read_dir(&calls).unwrap().count(), review)
+    };
+
+    // Source changed without a test is elevated risk (`vee risk`), so
+    // `--effort auto` reviews at medium effort: three runs of correctness,
+    // and the consistency reviewer, which needs medium, with its own three.
+    let (calls_made, auto) = review("low", &["--effort", "auto"]);
+    assert_eq!(
+        auto["effort_routing"],
+        serde_json::json!({"source": "review", "risk_tier": "elevated", "effort": "medium"})
+    );
+    assert_eq!(auto["review_effort"], "medium");
+    assert_eq!(
+        auto["selected_reviewers"],
+        serde_json::json!(["consistency", "correctness"])
+    );
+    assert_eq!(calls_made, 6);
+
+    // The same from this machine's setting, applied as a machine effort.
+    let (calls_made, machine) = review("auto", &[]);
+    assert_eq!(
+        machine["effort_routing"],
+        serde_json::json!({"source": "machine", "risk_tier": "elevated", "effort": "medium"})
+    );
+    assert!(machine.get("review_effort").is_none(), "{machine:#}");
+    assert_eq!(calls_made, 6);
+
+    // A fixed effort for the review wins over the machine's `auto`.
+    let (calls_made, fixed) = review("auto", &["--effort", "low"]);
+    assert!(fixed.get("effort_routing").is_none(), "{fixed:#}");
+    assert_eq!(calls_made, 1);
+}
+
+#[cfg(unix)]
+#[test]
 fn review_effort_flag_selects_a_reviewer_this_machines_lower_effort_skips() {
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();

@@ -25,7 +25,7 @@ variables:
   VEE_VERSION: latest
   VEE_PROVIDER: anthropic-api
   VEE_MODEL: ""
-  VEE_EFFORT: medium
+  VEE_EFFORT: medium  # low, medium, high, or auto (by the change's risk)
   VEE_APPROVAL: "false"
   # Keep vee:gate:* and vee:risk:* labels on the merge request.
   VEE_LABELS: "false"

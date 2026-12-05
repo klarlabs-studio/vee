@@ -261,11 +261,12 @@ fn security_scanners_cell(report: &InitReport) -> Cell {
     }
 }
 
-fn effort_label(effort: vee_core::ReviewEffort) -> String {
+fn effort_label(effort: vee_core::EffortSetting) -> String {
     let (name, runs) = match effort {
-        vee_core::ReviewEffort::Low => ("low", "one run"),
-        vee_core::ReviewEffort::Medium => ("medium", "three runs"),
-        vee_core::ReviewEffort::High => ("high", "five runs"),
+        vee_core::EffortSetting::Low => ("low", "one run"),
+        vee_core::EffortSetting::Medium => ("medium", "three runs"),
+        vee_core::EffortSetting::High => ("high", "five runs"),
+        vee_core::EffortSetting::Auto => ("auto", "from the change's risk: low, medium or high"),
     };
     format!("{name} ({runs} per reviewer)")
 }

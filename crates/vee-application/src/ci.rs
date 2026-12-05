@@ -163,7 +163,7 @@ fn detect_gitlab(set: &dyn Fn(&str) -> Option<String>) -> Result<CiPullRequest> 
 pub struct CiRunOptions {
     /// Also publish the approval verdict as a separate check.
     pub approval: bool,
-    pub effort: Option<vee_core::ReviewEffort>,
+    pub effort: Option<vee_core::EffortSetting>,
     pub policy_profile: Option<String>,
     /// Overrides the account Vee publishes as.
     pub actor_login: Option<String>,

@@ -83,6 +83,12 @@ impl Workspace {
         if let Some(effort) = review.review_effort {
             config.override_review_effort(effort);
         }
+        if let Some(routing) = &review.effort_routing {
+            if routing.source == vee_core::EffortRoutingSource::Machine {
+                config.apply_machine_effort(routing.effort);
+            }
+            config.effort_routing = Some(routing.clone());
+        }
         Ok(config)
     }
 
@@ -241,8 +247,9 @@ pub struct ReviewRequest<'a> {
     pub scope: ScopeRequest,
     pub reviewer_ids: Option<&'a [String]>,
     pub policy_profile: Option<&'a str>,
-    /// Effort for every reviewer in this review, replacing configured sampling.
-    pub effort: Option<vee_core::ReviewEffort>,
+    /// Effort for every reviewer in this review, replacing configured sampling;
+    /// `auto` picks it from the change's risk tier.
+    pub effort: Option<vee_core::EffortSetting>,
     /// Work item to fetch as `OWNER/REPO#NUMBER`; requires online configuration.
     pub work_item: Option<&'a str>,
     /// Hosting settings for this review; unset values come from `.vee.yaml`.
@@ -264,7 +271,7 @@ pub fn review(
     }
     // Validate configuration before touching local state.
     let mut config = workspace.effective_config(request.policy_profile)?;
-    if let Some(effort) = request.effort {
+    if let Some(effort) = request.effort.and_then(vee_core::EffortSetting::fixed) {
         config.override_review_effort(effort);
     }
     if request.work_item.is_some() && config.offline {
@@ -294,6 +301,16 @@ pub fn review(
     let scope = request.scope.resolve(workspace.root())?;
     let change_set =
         crate::capture_change_set(workspace.root(), scope).map_err(anyhow::Error::msg)?;
+    let routing_source = match request.effort {
+        Some(vee_core::EffortSetting::Auto) => Some(vee_core::EffortRoutingSource::Review),
+        Some(_) => None,
+        None => config
+            .machine_effort_auto
+            .then_some(vee_core::EffortRoutingSource::Machine),
+    };
+    if let Some(source) = routing_source {
+        route_effort(workspace.root(), &change_set, &mut config, source);
+    }
     let mut store = workspace.store()?;
     crate::run_review_with_provider_and_selection_context(
         workspace.root(),
@@ -311,6 +328,42 @@ pub fn review(
         },
     )
     .map_err(anyhow::Error::msg)
+}
+
+/// The effort for a change's risk tier: low, medium or high for a low,
+/// elevated or high risk change.
+pub fn effort_for_risk(tier: crate::RiskTier) -> vee_core::ReviewEffort {
+    match tier {
+        crate::RiskTier::Low => vee_core::ReviewEffort::Low,
+        crate::RiskTier::Elevated => vee_core::ReviewEffort::Medium,
+        crate::RiskTier::High => vee_core::ReviewEffort::High,
+    }
+}
+
+/// Pick an `auto` effort from the change's measured risk (ADR 0014) and
+/// apply it. A change whose risk cannot be measured gets high effort.
+fn route_effort(
+    root: &std::path::Path,
+    change_set: &vee_core::ChangeSet,
+    config: &mut RepositoryConfig,
+    source: vee_core::EffortRoutingSource,
+) {
+    let tier = crate::analyze_impact(root, change_set)
+        .and_then(|impact| crate::assess_change_risk(root, change_set, &impact))
+        .map(|risk| risk.tier);
+    let (risk_tier, effort) = match tier {
+        Ok(tier) => (tier.as_str().to_owned(), effort_for_risk(tier)),
+        Err(_) => ("unassessed".to_owned(), vee_core::ReviewEffort::High),
+    };
+    match source {
+        vee_core::EffortRoutingSource::Review => config.override_review_effort(effort),
+        vee_core::EffortRoutingSource::Machine => config.apply_machine_effort(effort),
+    }
+    config.effort_routing = Some(vee_core::EffortRouting {
+        source,
+        risk_tier,
+        effort,
+    });
 }
 
 pub fn get_review(workspace: &Workspace, review_id: &str) -> Result<ReviewResult> {
@@ -2213,7 +2266,7 @@ pub fn init(
     workspace: &Workspace,
     candidate_id: Option<&str>,
     model: Option<&str>,
-    effort: Option<vee_core::ReviewEffort>,
+    effort: Option<vee_core::EffortSetting>,
 ) -> Result<crate::setup::InitReport> {
     let user_config = user_config_location()?;
     crate::setup::init(
@@ -2864,5 +2917,21 @@ mod repository_path_tests {
         assert!(relative("../sibling").is_ok());
         assert!(relative("docs").is_err());
         assert!(relative("/tmp").is_err());
+    }
+}
+
+#[cfg(test)]
+mod effort_routing_tests {
+    use super::*;
+
+    #[test]
+    fn each_risk_tier_reviews_at_its_own_effort() {
+        use vee_core::ReviewEffort;
+        assert_eq!(effort_for_risk(crate::RiskTier::Low), ReviewEffort::Low);
+        assert_eq!(
+            effort_for_risk(crate::RiskTier::Elevated),
+            ReviewEffort::Medium
+        );
+        assert_eq!(effort_for_risk(crate::RiskTier::High), ReviewEffort::High);
     }
 }

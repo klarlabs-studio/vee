@@ -40,7 +40,7 @@ history and add the action:
   with:
     provider: anthropic-api        # or openai-api, gemini-api
     model: <model>
-    effort: medium                 # low, medium or high
+    effort: medium                 # low, medium, high, or auto (by the change's risk)
     api-key: ${{ secrets.ANTHROPIC_API_KEY }}
     # approval: true               # also publish the approval verdict
 ```

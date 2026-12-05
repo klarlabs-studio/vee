@@ -69,6 +69,7 @@ pub(crate) fn ask(
     let options = &detection.effort_options;
     let default = machine
         .effort
+        .and_then(vee_core::EffortSetting::fixed)
         .and_then(|effort| options.iter().position(|option| option.effort == effort))
         .or_else(|| options.iter().position(|option| option.recommended))
         .unwrap_or(0);
@@ -281,7 +282,7 @@ mod tests {
     fn a_configured_machine_is_only_asked_for_effort_starting_from_its_current_one() {
         let machine = MachineSetup {
             default_provider: Some("claude_cli claude-opus-5-5".into()),
-            effort: Some(ReviewEffort::High),
+            effort: Some(vee_core::EffortSetting::High),
         };
         let (choices, output) = run(machine, "\n");
         assert_eq!(choices.provider, None);

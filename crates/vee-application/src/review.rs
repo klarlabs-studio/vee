@@ -39,6 +39,10 @@ pub struct ReviewResult {
     /// check reapplies it, so the recorded configuration is reproduced.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_effort: Option<vee_core::ReviewEffort>,
+    /// How an `auto` effort was chosen from the change's risk. A gate check
+    /// reapplies the chosen effort the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort_routing: Option<vee_core::EffortRouting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_item: Option<vee_hosting::WorkItemSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1544,6 +1548,7 @@ pub fn run_review_with_provider_and_selection_context(
         unreviewed_paths,
         policy_profile: config.active_policy_profile.clone(),
         review_effort: config.active_review_effort,
+        effort_routing: config.effort_routing.clone(),
         work_item,
         work_item_token_env,
         carried: carried_summary,

@@ -3124,6 +3124,29 @@ policy_profiles:
     }
 
     #[test]
+    fn an_automatic_machine_effort_waits_for_the_change_and_then_applies_like_a_fixed_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let user = dir.path().join("user.yaml");
+        std::fs::write(
+            &file,
+            "version: 1\nproviders:\n  cli: { kind: cli, executable: reviewer, egress: local }\nreviewers:\n  plain: { provider: cli, instructions_file: r.md }\n  fixed: { provider: cli, instructions_file: r.md, samples: 5 }\n  strict: { provider: cli, instructions_file: r.md, samples: 3, sample_quorum: 3, min_effort: medium }\n",
+        )
+        .unwrap();
+        std::fs::write(&user, "version: 1\nreview:\n  effort: auto\n").unwrap();
+        let mut config = RepositoryConfig::load_with_provider_defaults(&file, Some(&user)).unwrap();
+        assert!(config.machine_effort_auto);
+        assert_eq!(config.reviewers["plain"].effort, None);
+        assert!(config.reviewers["strict"].enabled);
+
+        config.apply_machine_effort(ReviewEffort::Low);
+        assert_eq!(config.reviewers["plain"].effort, Some(ReviewEffort::Low));
+        assert_eq!(config.reviewers["fixed"].sample_count(), 5);
+        assert!(!config.reviewers["strict"].enabled);
+        assert_eq!(config.active_review_effort, None, "not a review override");
+    }
+
+    #[test]
     fn a_review_effort_override_decides_eligibility_over_this_machines_effort() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(".vee.yaml");
@@ -3475,6 +3498,14 @@ pub struct RepositoryConfig {
     /// The effort a single review applied to every reviewer, if any.
     #[serde(skip)]
     pub active_review_effort: Option<ReviewEffort>,
+    /// This machine's effort is `auto`: the review picks it from the change's
+    /// risk once the change is captured, then applies it with
+    /// [`RepositoryConfig::apply_machine_effort`].
+    #[serde(skip)]
+    pub machine_effort_auto: bool,
+    /// How an automatic effort was chosen for this review, if one was.
+    #[serde(skip)]
+    pub effort_routing: Option<EffortRouting>,
     /// Policies from pinned packs. They are merged into `policy` and into any
     /// selected policy profile, so a profile cannot drop a pack's baseline.
     #[serde(skip)]
@@ -4193,8 +4224,73 @@ pub struct UserReviewDefaults {
     /// `effort` nor `samples`. Effort trades review time and tokens for
     /// quality, so it is a choice for whoever runs the review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<ReviewEffort>,
+    pub effort: Option<EffortSetting>,
 }
+
+/// An effort level, or `auto` to pick one from the change's risk tier.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EffortSetting {
+    Low,
+    Medium,
+    High,
+    /// Low, medium or high effort for a low, elevated or high risk change.
+    Auto,
+}
+
+impl EffortSetting {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Auto => "auto",
+        }
+    }
+
+    /// The fixed level, or `None` for `auto`.
+    pub fn fixed(self) -> Option<ReviewEffort> {
+        match self {
+            Self::Low => Some(ReviewEffort::Low),
+            Self::Medium => Some(ReviewEffort::Medium),
+            Self::High => Some(ReviewEffort::High),
+            Self::Auto => None,
+        }
+    }
+}
+
+impl From<ReviewEffort> for EffortSetting {
+    fn from(effort: ReviewEffort) -> Self {
+        match effort {
+            ReviewEffort::Low => Self::Low,
+            ReviewEffort::Medium => Self::Medium,
+            ReviewEffort::High => Self::High,
+        }
+    }
+}
+
+/// Where an automatic effort came from.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EffortRoutingSource {
+    /// `vee review --effort auto`: applied to every reviewer, as an override.
+    Review,
+    /// This machine's `review.effort: auto`: applied to reviewers that set
+    /// neither `effort` nor `samples`.
+    Machine,
+}
+
+/// The effort an automatic setting chose, and the risk tier it chose it from.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EffortRouting {
+    pub source: EffortRoutingSource,
+    /// `low`, `elevated` or `high`; `unassessed` when the risk could not be
+    /// measured, in which case the effort is high.
+    pub risk_tier: String,
+    pub effort: ReviewEffort,
+}
+
 /// Credential variables a repository's `hosting` configuration may name, besides
 /// any `VEE_`-prefixed variable. Other variables must come from a command-line flag.
 pub const HOSTING_CREDENTIAL_NAMES: &[&str] = &[
@@ -4349,6 +4445,19 @@ impl RepositoryConfig {
         }
     }
 
+    /// Apply this machine's effort: to reviewers that set neither `effort` nor
+    /// `samples`, and to the eligibility of reviewers with `min_effort`.
+    pub fn apply_machine_effort(&mut self, effort: ReviewEffort) {
+        for reviewer in self.reviewers.values_mut() {
+            if reviewer.effort_applies(effort)
+                && reviewer.effort.is_none()
+                && reviewer.samples.is_none()
+            {
+                reviewer.effort = Some(effort);
+            }
+        }
+    }
+
     /// Merge a pack's policy into the repository policy, and remember it for
     /// any policy profile selected later.
     pub fn add_pack_policy(&mut self, pack: &PolicyConfig) {
@@ -4432,15 +4541,10 @@ impl RepositoryConfig {
             return Err(format!("unsupported config version {}", config.version));
         }
         packs::apply_packs(&mut config, root)?;
-        if let Some(effort) = user_effort {
-            for reviewer in config.reviewers.values_mut() {
-                if reviewer.effort_applies(effort)
-                    && reviewer.effort.is_none()
-                    && reviewer.samples.is_none()
-                {
-                    reviewer.effort = Some(effort);
-                }
-            }
+        match user_effort.map(EffortSetting::fixed) {
+            Some(Some(effort)) => config.apply_machine_effort(effort),
+            Some(None) => config.machine_effort_auto = true,
+            None => {}
         }
         config.offline |= force_offline;
         if !(1..=32).contains(&config.review.max_concurrency) {

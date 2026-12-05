@@ -484,6 +484,23 @@
       "enum": ["low", "medium", "high"],
       "description": "The effort `vee review --effort` applied to every reviewer; a gate check reapplies it."
     },
+    "effort_routing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "risk_tier", "effort"],
+      "description": "How an `auto` effort was chosen from the change's risk tier; a gate check reapplies the chosen effort the same way.",
+      "properties": {
+        "source": {
+          "enum": ["review", "machine"],
+          "description": "`review` for `vee review --effort auto`, applied to every reviewer; `machine` for this machine's `review.effort: auto`, applied to reviewers that set neither effort nor samples."
+        },
+        "risk_tier": {
+          "enum": ["low", "elevated", "high", "unassessed"],
+          "description": "The change's risk tier; `unassessed` when it could not be measured, which reviews at high effort."
+        },
+        "effort": { "enum": ["low", "medium", "high"] }
+      }
+    },
     "work_item": {
       "$ref": "work-item-v1.schema.json"
     },
