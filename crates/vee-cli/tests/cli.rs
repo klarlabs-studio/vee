@@ -10904,6 +10904,115 @@ fn review_effort_flag_sets_the_runs_per_reviewer_and_is_recorded_in_the_config_d
 
 #[cfg(unix)]
 #[test]
+fn review_effort_flag_selects_a_reviewer_this_machines_lower_effort_skips() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    fs::write(
+        root.join(".gitignore"),
+        "/.vee/\n/provider\n/reviewer.md\n/calls/\n/user.yaml\n",
+    )
+    .unwrap();
+    fs::write(root.join("src.rs"), "fn a() {}\n").unwrap();
+    git(&["add", ".gitignore", "src.rs"]);
+    git(&["commit", "-qm", "baseline"]);
+    fs::write(root.join("src.rs"), "fn a() { 1 }\n").unwrap();
+    fs::write(root.join("reviewer.md"), "Review the changed code.\n").unwrap();
+    fs::write(
+        root.join("user.yaml"),
+        "version: 1\nreview:\n  effort: low\n",
+    )
+    .unwrap();
+    let calls = root.join("calls");
+    let provider = root.join("provider");
+    fs::write(
+        &provider,
+        format!(
+            "#!/bin/sh\ncat >/dev/null\nmktemp {}/call.XXXXXX >/dev/null\nprintf '%s' '{{\"schema_version\":1,\"findings\":[]}}'\n",
+            calls.display()
+        ),
+    )
+    .unwrap();
+    let mut permissions = fs::metadata(&provider).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&provider, permissions).unwrap();
+    fs::write(root.join(".vee.yaml"), format!(
+        "version: 1\nreview:\n  include: ['*.rs']\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\n  consistency: {{ provider: fake, instructions_file: reviewer.md, samples: 3, sample_quorum: 3, min_effort: medium }}\n",
+        provider.display()
+    )).unwrap();
+    let review = |effort: Option<&str>| {
+        if calls.exists() {
+            fs::remove_dir_all(&calls).unwrap();
+        }
+        fs::create_dir(&calls).unwrap();
+        let mut args = vec!["review", "--working-tree", "--output", "json"];
+        if let Some(effort) = effort {
+            args.extend(["--effort", effort]);
+        }
+        let output = vee()
+            .env("VEE_CONFIG", root.join("user.yaml"))
+            .args(&args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let review: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        (fs::read_dir(&calls).unwrap().count(), review)
+    };
+
+    // This machine's low effort skips the consistency reviewer.
+    let (low_calls, low) = review(None);
+    assert_eq!(
+        low["selected_reviewers"],
+        serde_json::json!(["correctness"])
+    );
+    assert_eq!(low_calls, 1);
+
+    // Medium for this review runs it with its own three runs, beside correctness's three.
+    let (medium_calls, medium) = review(Some("medium"));
+    assert_eq!(
+        medium["selected_reviewers"],
+        serde_json::json!(["consistency", "correctness"])
+    );
+    assert_eq!(medium_calls, 6);
+
+    let review_id = medium["review_id"].as_str().unwrap();
+    let checked = vee()
+        .env("VEE_CONFIG", root.join("user.yaml"))
+        .args(["gate", "check", review_id, "--output", "json"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let decision: serde_json::Value = serde_json::from_slice(&checked.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&checked.stderr)));
+    assert!(
+        !decision.to_string().contains("stale"),
+        "gate check after --effort: {decision}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn advisory_reviewer_findings_show_but_block_only_when_a_blocking_reviewer_agrees() {
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();

@@ -301,6 +301,7 @@ pub fn apply_packs(config: &mut RepositoryConfig, root: &Path) -> Result<(), Str
                     sample_quorum: None,
                     sample_grouping: None,
                     min_effort: None,
+                    skipped_below_min_effort: false,
                 },
             );
         }

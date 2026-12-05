@@ -3124,6 +3124,39 @@ policy_profiles:
     }
 
     #[test]
+    fn a_review_effort_override_decides_eligibility_over_this_machines_effort() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let user = dir.path().join("user.yaml");
+        std::fs::write(
+            &file,
+            "version: 1\nproviders:\n  cli: { kind: cli, executable: reviewer, egress: local }\nreviewers:\n  plain: { provider: cli, instructions_file: r.md }\n  strict: { provider: cli, instructions_file: r.md, samples: 3, sample_quorum: 3, min_effort: medium }\n  off: { provider: cli, instructions_file: r.md, enabled: false, min_effort: medium }\n",
+        )
+        .unwrap();
+        let load = |machine: &str| {
+            std::fs::write(&user, format!("version: 1\nreview:\n  effort: {machine}\n")).unwrap();
+            RepositoryConfig::load_with_provider_defaults(&file, Some(&user)).unwrap()
+        };
+
+        // A low machine default skips the reviewer; medium for this review brings it back
+        // with its own runs and agreement rule. A reviewer the repository disabled stays off.
+        let mut config = load("low");
+        assert!(!config.reviewers["strict"].enabled);
+        config.override_review_effort(ReviewEffort::Medium);
+        let strict = &config.reviewers["strict"];
+        assert!(strict.enabled);
+        assert_eq!(strict.sample_count(), 3);
+        assert_eq!(strict.effective_sample_quorum(), 3);
+        assert!(!config.reviewers["off"].enabled);
+
+        // The other direction still skips it.
+        let mut config = load("medium");
+        config.override_review_effort(ReviewEffort::Low);
+        assert!(!config.reviewers["strict"].enabled);
+        assert!(!config.reviewers["off"].enabled);
+    }
+
+    #[test]
     fn reviewer_sampling_defaults_to_one_run_and_a_majority_quorum() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(".vee.yaml");
@@ -3947,6 +3980,11 @@ pub struct ReviewerConfig {
     /// reviewer's own `samples` and `sample_quorum` alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_effort: Option<ReviewEffort>,
+    /// Set when an effort below `min_effort` turned the reviewer off, so a
+    /// higher effort chosen later for the same review can turn it back on. A
+    /// reviewer the configuration disabled is never turned on by effort.
+    #[serde(skip)]
+    pub skipped_below_min_effort: bool,
 }
 impl ReviewerConfig {
     /// Apply an effort level chosen for the whole review or for this machine.
@@ -3956,7 +3994,13 @@ impl ReviewerConfig {
         match self.min_effort {
             Some(minimum) => {
                 if effort < minimum {
-                    self.enabled = false;
+                    if self.enabled {
+                        self.enabled = false;
+                        self.skipped_below_min_effort = true;
+                    }
+                } else if self.skipped_below_min_effort {
+                    self.enabled = true;
+                    self.skipped_below_min_effort = false;
                 }
                 false
             }

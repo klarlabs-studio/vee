@@ -140,6 +140,10 @@ local fixtures could not:
 - Bitbucket pull requests report abbreviated commit hashes; Vee now
   resolves them, so publishing to Bitbucket no longer fails because the
   reviewed head never matches.
+- `vee review --effort` now decides which reviewers run. A reviewer that
+  this machine's lower effort skipped for being below its `min_effort`
+  runs again when the review asks for that effort, with its own runs and
+  agreement rule. A reviewer the configuration disabled stays off (#94).
 
 ### Signed and notarized macOS binaries
 
