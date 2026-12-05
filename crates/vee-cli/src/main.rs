@@ -139,6 +139,35 @@ enum Command {
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
     },
+    /// List the open pull requests of one or more repositories as a queue: who
+    /// acts next, priority, and the review SLA (ADR 0051). Read from the host
+    /// with your token; nothing is stored.
+    Triage {
+        /// A repository, as OWNER/REPO (on GitLab, the project path); repeat for several.
+        #[arg(long = "repository", value_name = "OWNER/REPO", required = true)]
+        repositories: Vec<String>,
+        /// Hosting provider: `github` or `gitlab`.
+        #[arg(long, default_value = "github", value_parser = ["github", "gitlab"])]
+        provider: String,
+        /// API base URL, for example https://gitlab.example.com/api/v4/.
+        #[arg(long, default_value = "https://api.github.com/")]
+        api_base: String,
+        /// Environment variable holding the hosting token.
+        #[arg(long, default_value = "GH_TOKEN")]
+        token_env: String,
+        /// Hours a pull request may wait for its first review by a person.
+        #[arg(long, default_value_t = 24)]
+        sla_hours: u64,
+        /// Hours without an update after which a pull request is inactive.
+        #[arg(long, default_value_t = 72)]
+        stale_hours: u64,
+        /// Open pull requests read per repository.
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u16).range(1..=500))]
+        limit: u16,
+        /// Output format.
+        #[arg(long, value_enum, default_value = "text")]
+        output: Output,
+    },
     /// Check whether this repository's reviewers can run on this machine (exit 0 when ready, 2 when not).
     Doctor {
         /// Output format.
@@ -2361,6 +2390,33 @@ fn run() -> Result<u8> {
             }
             let report =
                 operations::init(&workspace, provider.as_deref(), model.as_deref(), effort)?;
+            match output {
+                Output::Json => emit_json(&report)?,
+                Output::Text => print_view(&report)?,
+            }
+            Ok(0)
+        }
+        Command::Triage {
+            repositories,
+            provider,
+            api_base,
+            token_env,
+            sla_hours,
+            stale_hours,
+            limit,
+            output,
+        } => {
+            let report = vee_application::triage::run(vee_application::triage::TriageRequest {
+                provider,
+                api_base,
+                token_env,
+                repositories,
+                limit: usize::from(limit),
+                policy: vee_application::triage::TriagePolicy {
+                    sla_hours,
+                    stale_hours,
+                },
+            })?;
             match output {
                 Output::Json => emit_json(&report)?,
                 Output::Text => print_view(&report)?,

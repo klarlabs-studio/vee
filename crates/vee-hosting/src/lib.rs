@@ -19,9 +19,9 @@ pub mod github;
 pub mod gitlab;
 pub mod trackers;
 pub use conversation::{
-    Approval, ConversationComment, ConversationKind, PullRequestConversationProvider,
-    PullRequestOrigin, PullRequestReview, PullRequestSummary, Reaction, ReplyTarget,
-    RepositoryPermission,
+    Approval, ConversationComment, ConversationKind, OpenPullRequest,
+    PullRequestConversationProvider, PullRequestOrigin, PullRequestReview, PullRequestSummary,
+    Reaction, ReplyTarget, RepositoryPermission,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vee.klarlabs.de/schemas/triage-v1.schema.json",
+  "title": "Vee Triage v1",
+  "description": "Open pull requests across repositories as a queue (vee triage, ADR 0051): who acts next, priority, and the review SLA. Read from the host when it ran; nothing is stored, and it never affects a gate.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "generated_at", "sla_hours", "stale_hours", "repositories", "items", "limitations"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "generated_at": { "type": "string" },
+    "sla_hours": { "type": "integer", "minimum": 0 },
+    "stale_hours": { "type": "integer", "minimum": 0 },
+    "repositories": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+    "items": {
+      "type": "array",
+      "description": "Highest priority first, then breached SLA, then oldest.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["repository", "number", "title", "author", "draft", "age_hours", "idle_hours", "requested_reviewers", "approvals", "changes_requested", "gate", "risk", "next_action", "next_action_text", "priority", "sla_breached", "inactive", "reasons"],
+        "properties": {
+          "repository": { "type": "string" },
+          "number": { "type": "integer", "minimum": 1 },
+          "title": { "type": "string" },
+          "author": { "type": "string" },
+          "draft": { "type": "boolean" },
+          "age_hours": { "type": "integer", "minimum": 0 },
+          "idle_hours": { "type": "integer", "minimum": 0 },
+          "requested_reviewers": { "type": "array", "items": { "type": "string" } },
+          "approvals": { "type": "integer", "minimum": 0, "description": "People whose latest review approves." },
+          "changes_requested": { "type": "integer", "minimum": 0, "description": "People whose latest review asks for changes." },
+          "gate": { "type": ["string", "null"], "description": "pass, block or incomplete, from Vee's vee:gate:* label." },
+          "risk": { "type": ["string", "null"], "description": "low, elevated or high, from Vee's vee:risk:* label." },
+          "next_action": { "enum": ["author_drafting", "author_changes", "rerun_review", "ready_to_merge", "waiting_on_reviewers", "needs_reviewer"] },
+          "next_action_text": { "type": "string" },
+          "priority": { "enum": ["low", "medium", "high"] },
+          "sla_breached": { "type": "boolean", "description": "No review by a person within sla_hours of opening." },
+          "inactive": { "type": "boolean", "description": "No update within stale_hours." },
+          "reasons": { "type": "array", "items": { "type": "string" } }
+        }
+      }
+    },
+    "limitations": { "type": "array", "items": { "type": "string" } }
+  }
+}

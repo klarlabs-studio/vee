@@ -532,6 +532,67 @@ impl PullRequestConversationProvider for GitLabAdapter {
         self.summaries(repository, limit, false)
     }
 
+    fn open_pull_requests(
+        &self,
+        repository: &RepositoryRef,
+        limit: usize,
+    ) -> Result<Vec<crate::OpenPullRequest>, HostingError> {
+        let mut url = self.repository_url(repository, "/merge_requests")?;
+        url.query_pairs_mut()
+            .append_pair("state", "opened")
+            .append_pair("order_by", "updated_at")
+            .append_pair("sort", "desc");
+        let mut open = Vec::new();
+        for request in self.pages(url, PAGE_SIZE * MAX_PAGES, "listing open merge requests")? {
+            let (Some(number), Some(head)) = (
+                request.get("iid").and_then(Value::as_u64),
+                text(&request, "/sha"),
+            ) else {
+                continue;
+            };
+            let strings = |list: &str, field: Option<&str>| -> Vec<String> {
+                request
+                    .get(list)
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| match field {
+                                Some(field) => item.get(field)?.as_str().map(str::to_owned),
+                                None => item.as_str().map(str::to_owned),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            open.push(crate::OpenPullRequest {
+                number,
+                title: text(&request, "/title").unwrap_or_default().to_owned(),
+                author: text(&request, "/author/username")
+                    .unwrap_or_default()
+                    .to_owned(),
+                author_is_bot: request
+                    .pointer("/author/bot")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                draft: request
+                    .get("draft")
+                    .or_else(|| request.get("work_in_progress"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                created_at: text(&request, "/created_at").unwrap_or_default().to_owned(),
+                updated_at: text(&request, "/updated_at").unwrap_or_default().to_owned(),
+                head_oid: head.to_owned(),
+                requested_reviewers: strings("reviewers", Some("username")),
+                labels: strings("labels", None),
+            });
+            if open.len() >= limit {
+                break;
+            }
+        }
+        Ok(open)
+    }
+
     /// GitLab keeps no review objects; its system notes record each
     /// approval, withdrawal and request for changes. Each is tied to the
     /// head of the newest merge request version created before it.

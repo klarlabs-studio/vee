@@ -6,6 +6,15 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Triage across repositories
+
+- `vee triage --repository OWNER/REPO …` lists the open pull requests of
+  one or more GitHub or GitLab repositories as a queue: who acts next,
+  priority (from Vee's gate and risk labels and the review SLA), age,
+  and whether the SLA (`--sla-hours`, default 24) is breached or the pull
+  request is inactive (`--stale-hours`, default 72). It reads the host with
+  your token and stores nothing. JSON follows `triage-v1` (ADR 0051).
+
 ### More standards sources and repository skills
 
 - Reviewers and `vee standards` read `.windsurfrules` and

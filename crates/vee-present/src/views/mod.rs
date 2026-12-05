@@ -17,6 +17,7 @@ pub mod review;
 mod setup;
 mod steward;
 mod team;
+mod triage;
 
 pub use setup::BEST_RESULTS_GUIDE;
 mod tests_gen;

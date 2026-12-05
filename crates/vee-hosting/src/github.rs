@@ -1627,6 +1627,74 @@ impl PullRequestConversationProvider for GitHubAdapter {
         self.pull_request_listing(repository, "all", limit)
     }
 
+    fn open_pull_requests(
+        &self,
+        repository: &crate::RepositoryRef,
+        limit: usize,
+    ) -> Result<Vec<crate::OpenPullRequest>, HostingError> {
+        let reference = PullRequestRef {
+            repository: repository.clone(),
+            number: 1,
+        };
+        let text = |value: &serde_json::Value, pointer: &str| {
+            value
+                .pointer(pointer)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let names = |value: &serde_json::Value, list: &str, field: &str| -> Vec<String> {
+            value
+                .get(list)
+                .and_then(serde_json::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.get(field)?.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut open = Vec::new();
+        for page in 1..=limit.div_ceil(100).max(1) {
+            let mut url = self.repository_path(&reference, "/pulls")?;
+            url.query_pairs_mut()
+                .append_pair("state", "open")
+                .append_pair("sort", "updated")
+                .append_pair("direction", "desc")
+                .append_pair("per_page", "100")
+                .append_pair("page", &page.to_string());
+            let listed = self.get_json(url)?;
+            let listed = listed.as_array().ok_or_else(|| {
+                HostingError::InvalidResponse("GitHub pull request listing is not a list".into())
+            })?;
+            open.extend(listed.iter().filter_map(|pull| {
+                let mut requested = names(pull, "requested_reviewers", "login");
+                requested.extend(names(pull, "requested_teams", "slug"));
+                Some(crate::OpenPullRequest {
+                    number: pull.get("number")?.as_u64()?,
+                    title: text(pull, "/title"),
+                    author: text(pull, "/user/login"),
+                    author_is_bot: text(pull, "/user/type") == "Bot",
+                    draft: pull
+                        .get("draft")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
+                    created_at: text(pull, "/created_at"),
+                    updated_at: text(pull, "/updated_at"),
+                    head_oid: pull.pointer("/head/sha")?.as_str()?.to_owned(),
+                    requested_reviewers: requested,
+                    labels: names(pull, "labels", "name"),
+                })
+            }));
+            if listed.len() < 100 || open.len() >= limit {
+                break;
+            }
+        }
+        open.truncate(limit);
+        Ok(open)
+    }
+
     fn reviews(
         &self,
         pull_request: &PullRequestRef,

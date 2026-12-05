@@ -271,7 +271,13 @@ fn respond(state: &Mutex<State>, line: &str, body: &str, base: &str, head: &str)
                 serde_json::json!([{
                     "number": 9, "merged_at": "2026-11-26T00:00:00Z", "head": {"sha": head},
                     "merge_commit_sha": head, "title": "Change", "body": "",
-                    "updated_at": rfc3339(now()),
+                    "updated_at": rfc3339(now()), "created_at": rfc3339(now() - 30 * 3600),
+                    "user": {"login": "bob", "type": "User"}, "draft": false,
+                    "requested_reviewers": [], "labels": state
+                        .labels
+                        .iter()
+                        .map(|name| serde_json::json!({ "name": name }))
+                        .collect::<Vec<_>>(),
                 }])
             } else {
                 serde_json::json!([])
@@ -370,6 +376,71 @@ fn serve(
             .unwrap();
         }
     })
+}
+
+/// `vee triage` lists open pull requests as a queue from the host (ADR 0051).
+#[test]
+fn triage_lists_open_pull_requests_with_their_next_action_and_sla() {
+    let state = Arc::new(Mutex::new(State {
+        labels: vec!["vee:gate:block".into(), "vee:risk:elevated".into()],
+        ..State::default()
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = serve(
+        listener,
+        stop.clone(),
+        state.clone(),
+        "b".repeat(40),
+        "a".repeat(40),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let output = vee()
+        .args(["triage", "--repository", "team/repo", "--output", "json"])
+        .args(["--api-base", &format!("http://{address}/")])
+        .env("GH_TOKEN", "fixture-token")
+        .current_dir(directory.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../schemas/triage-v1.schema.json")).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(&report)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}\n{report:#}");
+    let item = &report["items"][0];
+    assert_eq!(item["number"], 9);
+    assert_eq!(item["author"], "bob");
+    assert_eq!(item["next_action"], "author_changes");
+    assert_eq!(item["priority"], "high");
+    assert_eq!(item["gate"], "block");
+    assert_eq!(
+        item["sla_breached"], true,
+        "open 30 h with no review: {item:#}"
+    );
+
+    let text = vee()
+        .args(["triage", "--repository", "team/repo"])
+        .args(["--api-base", &format!("http://{address}/")])
+        .env("GH_TOKEN", "fixture-token")
+        .current_dir(directory.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains("team/repo#9"), "{text}");
+    assert!(text.contains("SLA breached"), "{text}");
+
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
 }
 
 /// `--linked-context` gives reviewers the pull requests and issues the

@@ -66,6 +66,23 @@ pub struct PullRequestSummary {
     pub merge_commit: Option<String>,
 }
 
+/// An open pull request, as a triage queue needs it (ADR 0051).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenPullRequest {
+    pub number: u64,
+    pub title: String,
+    pub author: String,
+    pub author_is_bot: bool,
+    pub draft: bool,
+    /// RFC 3339 times.
+    pub created_at: String,
+    pub updated_at: String,
+    pub head_oid: String,
+    /// People asked to review who have not reviewed yet.
+    pub requested_reviewers: Vec<String>,
+    pub labels: Vec<String>,
+}
+
 /// Bytes of a pull request description kept in a [`PullRequestSummary`].
 pub const MAX_SUMMARY_DESCRIPTION_BYTES: usize = 8 * 1024;
 
@@ -196,6 +213,17 @@ pub trait PullRequestConversationProvider: Send + Sync {
         repository: &crate::RepositoryRef,
         limit: usize,
     ) -> Result<Vec<PullRequestSummary>, HostingError>;
+    /// The repository's open pull requests, most recently updated first, at
+    /// most `limit`. Hosts without a triage listing say so.
+    fn open_pull_requests(
+        &self,
+        _repository: &crate::RepositoryRef,
+        _limit: usize,
+    ) -> Result<Vec<OpenPullRequest>, HostingError> {
+        Err(HostingError::InvalidResponse(
+            "this host does not list open pull requests for triage".into(),
+        ))
+    }
     /// The repository's most recently updated pull requests, open or closed,
     /// newest first, at most `limit`.
     fn recent_pull_requests(

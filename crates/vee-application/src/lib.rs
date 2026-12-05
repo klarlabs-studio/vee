@@ -56,6 +56,7 @@ pub mod test_effectiveness;
 pub mod test_generation;
 pub mod test_proposals;
 pub mod test_recommendations;
+pub mod triage;
 mod verification;
 pub mod verification_diagnosis;
 pub mod walkthrough;

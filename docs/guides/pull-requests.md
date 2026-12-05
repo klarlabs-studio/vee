@@ -344,6 +344,29 @@ when you run it in a clone. Use a full clone (`fetch-depth: 0`) in CI so
 the history is there
 ([ADR 0037](../adr/0037-detecting-reverted-merges.md)).
 
+## Triage across repositories
+
+`vee triage` lists the open pull requests of one or more repositories as a
+queue, read from the host with your token; nothing is stored and no service
+runs ([ADR 0051](../adr/0051-pull-request-triage-without-a-server.md)):
+
+```sh
+vee triage --repository acme/api --repository acme/web --sla-hours 24
+```
+
+For each pull request it shows who acts next (the author is drafting, the
+author has changes to make, the review must run again, ready to merge,
+waiting on the reviewers asked, or needs a reviewer), a priority, its age,
+and Vee's gate. A pull request is high priority when Vee's gate blocks or
+its risk is high, and medium when its risk is elevated or it has waited
+longer than `--sla-hours` (default 24) for a review by a person. One with no
+update for `--stale-hours` (default 72) is marked inactive. Gate and risk
+come from the `vee:gate:*` and `vee:risk:*` labels that `vee ci run
+--labels` keeps. On GitLab pass `--provider gitlab --api-base
+https://gitlab.example.com/api/v4/ --token-env GITLAB_TOKEN`. JSON follows
+[triage-v1](../../schemas/triage-v1.schema.json); schedule it in CI to post
+or store the queue.
+
 ## Bitbucket Data Center
 
 Vee talks to a Bitbucket Data Center (or Server) instance as the
