@@ -396,6 +396,7 @@ Write the command on its own line:
 | `@vee review` | Reviews the pull request's head again and publishes the result. |
 | `@vee status` | Replies with its findings on the pull request and the waivers and dismissals in effect. |
 | `@vee explain` | Replies in the finding's thread with an explanation from the configured model. |
+| `@vee ask <question>` | Answers a question about the pull request from the configured model ([ADR 0049](../adr/0049-questions-in-pull-request-comments.md)). In a thread on a line it reads the code there, and the finding in Vee's own threads; elsewhere it reads the pull request's diff, up to 32 KiB. The question goes to the model as untrusted data, the model gets no tools, and the answer never affects the gate. |
 | `@vee fix all` | Fixes up to five open findings in turn, keeps each fix the review accepts, and pushes the kept fixes together ([ADR 0027](../adr/0027-fixing-every-open-finding.md)). |
 | `@vee steward` | Runs the steward on the head ([ADR 0042](../adr/0042-the-steward.md)). It takes on a conflict with the base, failing required verifications, blocking findings, and review comments on lines from people with write access. It keeps each fix a new review accepts and pushes the kept fixes together. A conflict is resolved only when a required verification passes on the result. Each addressed comment gets a reply with the commit and how to undo it; whether the change does what was asked is for the commenter to judge. `steward.max_fixes` (default 5) bounds a run. |
 | `@vee fix` | Asks the configured model for a fix to the finding's file, reviews the result, and pushes it as one commit only if the finding is gone and nothing new blocks ([ADR 0023](../adr/0023-fixes-from-pull-request-comments.md)). |
@@ -416,7 +417,7 @@ What Vee checks:
   owners, give the action a `github-token` that can read the organization's
   teams; the workflow's own token cannot, so Vee treats team owners as
   unconfirmed and refuses.
-- **No forks for `review`, `explain`, `fix` and `waive`.** These load the
+- **No forks for `review`, `explain`, `ask`, `fix` and `waive`.** These load the
   repository's configuration, which names programs Vee runs, so Vee refuses
   them on pull requests from forks. It fetches the head itself, after these
   checks.

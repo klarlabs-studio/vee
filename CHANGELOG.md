@@ -6,6 +6,15 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Questions in pull request comments
+
+- `@vee ask <question>` answers a question about the pull request from
+  the configured model. In a thread on a line it reads the code there
+  (and the finding, in Vee's own threads); elsewhere it reads the pull
+  request's diff, up to 32 KiB. Write access is required, forks are
+  refused, the model gets no tools, and the answer never affects the gate
+  (ADR 0049).
+
 ### Publishing to GitHub works against the real API
 
 The first run of the GitHub hosted acceptance runbook found faults the

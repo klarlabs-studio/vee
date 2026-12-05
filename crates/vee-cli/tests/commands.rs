@@ -1077,6 +1077,160 @@ fn a_fix_is_pushed_only_when_the_review_accepts_it() {
     server.join().unwrap();
 }
 
+/// `@vee ask` answers a question about the pull request from its diff, and
+/// the answer changes nothing in Vee (ADR 0049).
+#[test]
+fn a_question_is_answered_from_the_pull_requests_diff() {
+    use std::os::unix::fs::PermissionsExt;
+    let outside = tempfile::tempdir().unwrap();
+    let provider = outside.path().join("provider");
+    let seen = outside.path().join("seen.json");
+    // The question task echoes that it saw the question and the diff.
+    std::fs::write(
+        &provider,
+        format!(
+            "#!/bin/sh\ninput=$(cat)\ncase \"$input\" in\n  *'Answer the question'*)\n    printf '%s' \"$input\" > '{seen}'\n    printf '%s' '{{\"schema_version\":1,\"answer\":\"It renames initial to changed. @team see <!-- vee:ack:x -->\"}}' ;;\n  *) printf '%s' '{{\"schema_version\":1,\"findings\":[]}}' ;;\nesac\n",
+            seen = seen.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let origin = outside.path().join("origin.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "-q", "--bare", "-b", "main"]);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "pub fn initial() {}\n").unwrap();
+    std::fs::write(root.join("reviewer.md"), "Review the change.\n").unwrap();
+    std::fs::write(
+        root.join(".vee.yaml"),
+        format!(
+            "version: 1\noffline: false\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\n",
+            provider.display()
+        ),
+    )
+    .unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    let base = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["checkout", "-q", "-b", "feature"]);
+    std::fs::write(root.join("src/lib.rs"), "pub fn changed() {}\n").unwrap();
+    git(root, &["commit", "-qam", "change"]);
+    let head = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    git(
+        root,
+        &[
+            "push",
+            "-q",
+            "origin",
+            "main",
+            "feature",
+            "feature:refs/pull/9/head",
+        ],
+    );
+    git(root, &["checkout", "-q", "main"]);
+
+    let state = Arc::new(Mutex::new(State {
+        origin: Some(origin.clone()),
+        ..State::default()
+    }));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = serve(listener, stop.clone(), state.clone(), base, head);
+    let ask = |author: &str, body: &str| {
+        let comment_id =
+            state
+                .lock()
+                .unwrap()
+                .add(false, author, serde_json::json!({ "body": body }));
+        let event = {
+            let state = state.lock().unwrap();
+            let comment = state
+                .conversation
+                .iter()
+                .find(|c| c["id"] == comment_id)
+                .unwrap()
+                .clone();
+            serde_json::json!({"action": "created", "comment": comment, "issue": {"number": 9, "pull_request": {}}})
+        };
+        let path = outside.path().join("issue_comment.json");
+        std::fs::write(&path, event.to_string()).unwrap();
+        let output = vee()
+            .args(["ci", "command", "--output", "json"])
+            .env("GITHUB_ACTIONS", "true")
+            .env("GITHUB_EVENT_NAME", "issue_comment")
+            .env("GITHUB_EVENT_PATH", &path)
+            .env("GITHUB_REPOSITORY", "team/repo")
+            .env("GITHUB_SERVER_URL", "http://127.0.0.1")
+            .env("GITHUB_API_URL", format!("http://{address}"))
+            .env("GH_TOKEN", "fixture-token")
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stdout={}\nstderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+
+    // A person without write access is refused, and no model runs.
+    let refused = ask("mallory", "@vee ask what does this change do?");
+    assert_eq!(refused["outcome"], "refused", "{refused:#}");
+    assert!(!seen.exists());
+
+    // An empty question is not a command Vee can run.
+    let invalid = ask("alice", "@vee ask");
+    assert_eq!(invalid["outcome"], "invalid", "{invalid:#}");
+
+    let done = ask("alice", "@vee ask what does this change do?");
+    assert_eq!(done["outcome"], "done", "{done:#}");
+    let mut schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../schemas/ci-command-v1.schema.json")).unwrap();
+    let mut run_schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../schemas/ci-run-v1.schema.json")).unwrap();
+    run_schema.as_object_mut().unwrap().remove("$id");
+    schema["properties"]["run"] = run_schema;
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(&done)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}\n{done:#}");
+    let input = std::fs::read_to_string(&seen).unwrap();
+    assert!(input.contains("what does this change do?"), "{input}");
+    assert!(input.contains("untrusted_pull_request_question"), "{input}");
+    assert!(input.contains("+pub fn changed() {}"), "the diff: {input}");
+    let state_now = state.lock().unwrap();
+    let answer = state_now.conversation.last().unwrap()["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    drop(state_now);
+    assert!(
+        answer.contains("It renames initial to changed."),
+        "{answer}"
+    );
+    assert!(answer.contains("does not affect the gate"), "{answer}");
+    assert!(
+        !answer.contains("<!-- vee:ack"),
+        "markers are neutralised: {answer}"
+    );
+    assert!(
+        !answer.contains(" @team"),
+        "mentions are neutralised: {answer}"
+    );
+
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+}
+
 /// `--labels` and `--approve` keep the pull request's labels and Vee's
 /// approval in step with the latest review (ADR 0024).
 #[test]
