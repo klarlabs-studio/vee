@@ -534,6 +534,7 @@ async fn start_review(
                 hosting: Default::default(),
                 progress: Some(&reporter),
                 carried: None,
+                pull_request_history: None,
             },
             None,
         )
@@ -1786,6 +1787,7 @@ mod tests {
             policy_profile: None,
             review_effort: None,
             effort_routing: None,
+            finding_history: Default::default(),
             work_item: None,
             work_item_token_env: None,
         };
@@ -2142,6 +2144,7 @@ mod tests {
             policy_profile: None,
             review_effort: None,
             effort_routing: None,
+            finding_history: Default::default(),
             work_item: None,
             work_item_token_env: None,
         };
@@ -2323,6 +2326,7 @@ mod tests {
             policy_profile: None,
             review_effort: None,
             effort_routing: None,
+            finding_history: Default::default(),
             work_item: None,
             work_item_token_env: None,
         };
@@ -2425,6 +2429,7 @@ mod tests {
             policy_profile: None,
             review_effort: None,
             effort_routing: None,
+            finding_history: Default::default(),
             work_item: None,
             work_item_token_env: None,
         };

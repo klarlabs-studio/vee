@@ -195,6 +195,7 @@ fn try_agent_stop(
             hosting: Default::default(),
             progress: None,
             carried: None,
+            pull_request_history: None,
         },
         None,
     );
@@ -501,6 +502,7 @@ pub fn pre_push(workspace: &Workspace, remote: &str, updates: &[PushUpdate]) -> 
                 hosting: Default::default(),
                 progress: None,
                 carried: None,
+                pull_request_history: None,
             },
             None,
         );

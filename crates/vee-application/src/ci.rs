@@ -177,6 +177,10 @@ pub struct CiRunOptions {
     /// Add a walkthrough to the summary: the risk tier, a graph of what the
     /// change reaches, and a drafted description (ADR 0032).
     pub describe: bool,
+    /// Read what people did with Vee's threads on this many recently closed
+    /// pull requests, and show each finding how its category fared. Zero
+    /// reads none.
+    pub history_pull_requests: usize,
 }
 
 /// What a summary's walkthrough is made of.
@@ -332,6 +336,23 @@ pub(crate) fn review(
             .filter(|_| !options.full)
             .map(|record| crate::incremental::CarriedReview { record }),
     };
+    let pull_request_history = match &conversation {
+        Some((host, _)) if options.history_pull_requests > 0 => crate::pr_feedback::collect(
+            &**host,
+            &pull_request_ref(pull_request).repository,
+            actor_login.as_deref().unwrap_or_default(),
+            options.history_pull_requests,
+        )
+        .map(|feedback| crate::finding_history::pull_request_outcomes(&feedback))
+        .map_err(|error| {
+            // History is shown, never gated on, so the review goes ahead.
+            eprintln!(
+                "warning: earlier pull requests could not be read for finding history: {error:#}"
+            );
+        })
+        .ok(),
+        _ => None,
+    };
     run_required_verifications(
         workspace,
         &pull_request.base_oid,
@@ -350,6 +371,7 @@ pub(crate) fn review(
             hosting: Default::default(),
             progress: None,
             carried,
+            pull_request_history,
         },
         None,
     )?;

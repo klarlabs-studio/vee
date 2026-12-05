@@ -12,6 +12,7 @@ pub mod coverage;
 pub mod evidence_bundle;
 pub mod exploration;
 pub mod failure;
+pub mod finding_history;
 pub mod finding_task;
 mod focused_review;
 mod gate;

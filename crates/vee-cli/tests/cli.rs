@@ -10904,6 +10904,92 @@ fn review_effort_flag_sets_the_runs_per_reviewer_and_is_recorded_in_the_config_d
 
 #[cfg(unix)]
 #[test]
+fn a_finding_carries_how_earlier_findings_in_its_category_were_handled() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    fs::write(root.join(".gitignore"), "/.vee/\n/provider\n/reviewer.md\n").unwrap();
+    fs::write(root.join("src.rs"), "fn a() {}\n").unwrap();
+    git(&["add", ".gitignore", "src.rs"]);
+    git(&["commit", "-qm", "baseline"]);
+    fs::write(root.join("src.rs"), "fn a() { 1 }\n").unwrap();
+    fs::write(root.join("reviewer.md"), "Review the changed code.\n").unwrap();
+    let provider = root.join("provider");
+    fs::write(
+        &provider,
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"schema_version\":1,\"findings\":[{\"category\":\"style\",\"severity\":\"low\",\"confidence\":90,\"rationale\":\"Name the value.\",\"path\":\"src.rs\",\"line\":1}]}'\n",
+    )
+    .unwrap();
+    let mut permissions = fs::metadata(&provider).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&provider, permissions).unwrap();
+    fs::write(root.join(".vee.yaml"), format!(
+        "version: 1\nreview:\n  include: ['*.rs']\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\n",
+        provider.display()
+    )).unwrap();
+    let review = || {
+        let output = vee()
+            .args(["review", "--working-tree", "--output", "json"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&output.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
+    };
+
+    let first = review();
+    let finding = first["findings"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        first["finding_history"][&finding],
+        serde_json::json!({"category": "style", "earlier": 0, "accepted": 0, "rejected": 0, "relevance": "unknown"})
+    );
+    let labelled = vee()
+        .args(["findings", "feedback", "set", &finding])
+        .args(["--snapshot", first["snapshot_id"].as_str().unwrap()])
+        .args([
+            "--label",
+            "false-positive",
+            "--reason",
+            "we allow it",
+            "--reviewer",
+            "dev",
+        ])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        labelled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&labelled.stderr)
+    );
+
+    let second = review();
+    assert_eq!(
+        second["finding_history"][&finding],
+        serde_json::json!({"category": "style", "earlier": 1, "accepted": 0, "rejected": 1, "relevance": "unknown"})
+    );
+    // History is shown, never gated on.
+    assert_eq!(first["gate"]["status"], second["gate"]["status"]);
+}
+
+#[cfg(unix)]
+#[test]
 fn automatic_effort_is_chosen_from_the_change_risk_and_replayed_by_the_gate() {
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();

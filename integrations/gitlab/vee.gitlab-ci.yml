@@ -36,6 +36,9 @@ variables:
   VEE_POLICY_PROFILE: ""
   # Add a walkthrough to Vee's summary note (one more model call).
   VEE_DESCRIBE: "false"
+  # Show each finding how its category fared on this many closed merge
+  # requests (0 to 50). It never affects the gate.
+  VEE_HISTORY_PULL_REQUESTS: "0"
 
 .vee-setup: &vee-setup
   - |
@@ -62,7 +65,7 @@ vee-review:
     GIT_DEPTH: "0"
   script:
     - *vee-setup
-    - vee ci run $VEE_ARGS
+    - vee ci run $VEE_ARGS --history-pull-requests "$VEE_HISTORY_PULL_REQUESTS"
 
 vee-command:
   image:

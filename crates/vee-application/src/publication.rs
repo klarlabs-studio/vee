@@ -179,6 +179,25 @@ pub fn finding_thread(
     }
 }
 
+/// Add each finding's history line to its thread, before Vee's trailer.
+/// Findings with nothing handled before keep their thread as it is.
+pub fn add_history_lines(
+    threads: &mut [ReviewThread],
+    findings: &[Finding],
+    history: &std::collections::BTreeMap<String, crate::finding_history::FindingHistory>,
+) {
+    for thread in threads {
+        let line = findings
+            .iter()
+            .find(|finding| finding.fingerprint == thread.fingerprint)
+            .and_then(|finding| history.get(&finding.id))
+            .and_then(crate::finding_history::history_line);
+        if let (Some(line), Some(at)) = (line, thread.body.rfind("\n\nVee finding `")) {
+            thread.body.insert_str(at, &format!("\n\n{line}"));
+        }
+    }
+}
+
 /// Threads for the findings on added lines of the provider's changed files.
 pub fn build_hosting_threads(
     findings: &[Finding],
@@ -810,6 +829,49 @@ mod tests {
         );
         assert_eq!(thread(with(3, "added")).suggestion, None, "changes nothing");
         assert_eq!(thread(finding("f", 3, Severity::High)).suggestion, None);
+    }
+
+    #[test]
+    fn a_thread_says_how_earlier_findings_in_its_category_were_handled() {
+        let changed_files = vec![PullRequestFile {
+            path: "src/lib.rs".into(),
+            change: FileChange::Modified,
+            previous_path: None,
+            patch: Some("@@ -2,2 +2,3 @@\n context\n+added\n more context\n".into()),
+            additions: 1,
+            deletions: 0,
+        }];
+        let finding = finding("f", 3, Severity::High);
+        let mut threads = build_hosting_threads(
+            std::slice::from_ref(&finding),
+            &pull_request(),
+            &changed_files,
+            "sha256:snapshot",
+            "review",
+        );
+        let history = std::collections::BTreeMap::from([(
+            finding.id.clone(),
+            crate::finding_history::FindingHistory {
+                category: finding.category.clone(),
+                earlier: 4,
+                accepted: 3,
+                rejected: 1,
+                relevance: crate::finding_history::Relevance::High,
+            },
+        )]);
+        add_history_lines(&mut threads, std::slice::from_ref(&finding), &history);
+        let body = &threads[0].body;
+        assert!(body.contains("History here: 3 of 4 earlier"), "{body}");
+        // The line sits before Vee's own trailer, which later runs read back.
+        assert!(
+            body.find("History here").unwrap() < body.find("Vee finding `").unwrap(),
+            "{body}"
+        );
+        // Nothing handled yet: no line.
+        let mut unchanged = threads.clone();
+        let empty = std::collections::BTreeMap::new();
+        add_history_lines(&mut unchanged, &[finding], &empty);
+        assert_eq!(unchanged[0].body, threads[0].body);
     }
 
     #[test]

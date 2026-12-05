@@ -406,6 +406,9 @@ pub struct ReviewRunOptions<'a> {
     pub progress: Option<&'a dyn crate::ReviewProgressSink>,
     /// An earlier review of the same change to build on (ADR 0022).
     pub carried: Option<crate::incremental::CarriedReview>,
+    /// Outcomes of Vee's threads on earlier pull requests, for each
+    /// finding's history.
+    pub pull_request_history: Option<&'a crate::finding_history::PullRequestOutcomes>,
 }
 
 #[derive(Clone)]

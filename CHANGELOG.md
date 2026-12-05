@@ -6,6 +6,18 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### How earlier findings fared
+
+- Each finding in a review carries `finding_history`: how many earlier
+  findings in its category people accepted (confirmed, actionable,
+  resolved, fixed) or rejected (false positive, not actionable, refuted,
+  dismissed), and a relevance of high, medium, low or unknown (fewer than
+  three handled). It comes from this checkout's `.vee/` and, with `vee ci
+  run --history-pull-requests <N>` (Action input `history-pull-requests`,
+  GitLab `VEE_HISTORY_PULL_REQUESTS`), from Vee's threads on the last N
+  closed pull requests. Published threads say it in one line. It never
+  affects the gate.
+
 ### Guidance remembered from pull request comments
 
 - `@vee remember <guidance>` from a person with write access notes a

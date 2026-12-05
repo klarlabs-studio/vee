@@ -499,6 +499,7 @@ fn run_review(
             hosting: Default::default(),
             progress,
             carried: None,
+            pull_request_history: None,
         },
         Some(cancellation),
     )

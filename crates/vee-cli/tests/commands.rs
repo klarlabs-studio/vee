@@ -225,6 +225,12 @@ fn respond(state: &Mutex<State>, line: &str, body: &str, base: &str, head: &str)
             }
             json(serde_json::json!({"id": id}))
         }
+        ("GET", route)
+            if route.starts_with("/repos/team/repo/pulls/comments/")
+                && route.ends_with("/reactions") =>
+        {
+            json(serde_json::json!([]))
+        }
         ("PATCH", route) if route.starts_with("/repos/team/repo/pulls/comments/") => {
             let id: u64 = route.rsplit('/').next().unwrap().parse().unwrap();
             if let Some(comment) = state.review.iter_mut().find(|c| c["id"] == id) {
@@ -354,6 +360,142 @@ fn serve(
             .unwrap();
         }
     })
+}
+
+/// `--history-pull-requests` shows each finding how its category fared on
+/// earlier pull requests, read from the pull requests themselves, so a fresh
+/// CI runner without `.vee/` still has it.
+#[test]
+fn a_finding_shows_how_its_category_fared_on_earlier_pull_requests() {
+    use std::os::unix::fs::PermissionsExt;
+    let outside = tempfile::tempdir().unwrap();
+    let provider = outside.path().join("provider");
+    std::fs::write(
+        &provider,
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"schema_version\":1,\"findings\":[{\"category\":\"correctness\",\"severity\":\"high\",\"confidence\":90,\"rationale\":\"changed() drops the result callers rely on.\",\"path\":\"src/lib.rs\",\"line\":1}]}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let origin = outside.path().join("origin.git");
+    std::fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "-q", "--bare", "-b", "main"]);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "pub fn initial() {}\n").unwrap();
+    std::fs::write(root.join("reviewer.md"), "Review the change.\n").unwrap();
+    std::fs::write(
+        root.join(".vee.yaml"),
+        format!(
+            "version: 1\noffline: false\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\n",
+            provider.display()
+        ),
+    )
+    .unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    let base = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["checkout", "-q", "-b", "feature"]);
+    std::fs::write(root.join("src/lib.rs"), "pub fn changed() {}\n").unwrap();
+    git(root, &["commit", "-qam", "change"]);
+    let head = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    git(
+        root,
+        &["push", "-q", "origin", "main", "feature:refs/pull/9/head"],
+    );
+
+    let state = Arc::new(Mutex::new(State::default()));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = serve(
+        listener,
+        stop.clone(),
+        state.clone(),
+        base.clone(),
+        head.clone(),
+    );
+    let github =
+        |command: &mut std::process::Command, event_name: &str, event: &serde_json::Value| {
+            let path = outside.path().join(format!("{event_name}.json"));
+            std::fs::write(&path, event.to_string()).unwrap();
+            command
+                .env("GITHUB_ACTIONS", "true")
+                .env("GITHUB_EVENT_NAME", event_name)
+                .env("GITHUB_EVENT_PATH", &path)
+                .env("GITHUB_REPOSITORY", "team/repo")
+                .env("GITHUB_SERVER_URL", "http://127.0.0.1")
+                .env("GITHUB_API_URL", format!("http://{address}"))
+                .env("GH_TOKEN", "fixture-token")
+                .current_dir(root);
+        };
+    let run_ci = |args: &[&str]| {
+        git(root, &["checkout", "-q", "--force", "feature"]);
+        let mut command = vee();
+        command.args(["ci", "run", "--output", "json"]).args(args);
+        github(
+            &mut command,
+            "pull_request",
+            &serde_json::json!({"pull_request": {"number": 9, "base": {"sha": base}, "head": {"sha": head}}}),
+        );
+        let output = command.output().unwrap();
+        serde_json::from_slice::<serde_json::Value>(&output.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
+    };
+
+    // 1. A finding is published, then dismissed by a person in its thread.
+    run_ci(&[]);
+    let thread_id = state.lock().unwrap().review[0]["id"].as_u64().unwrap();
+    let command_id = state.lock().unwrap().add(
+        true,
+        "alice",
+        serde_json::json!({"body": "@vee dismiss we check this in the caller", "in_reply_to_id": thread_id, "path": "src/lib.rs", "line": 1}),
+    );
+    let event = {
+        let state = state.lock().unwrap();
+        let comment = state
+            .review
+            .iter()
+            .find(|c| c["id"] == command_id)
+            .unwrap()
+            .clone();
+        serde_json::json!({"action": "created", "comment": comment, "pull_request": {"number": 9}})
+    };
+    let mut command = vee();
+    command.args(["ci", "command", "--output", "json"]);
+    github(&mut command, "pull_request_review_comment", &event);
+    assert!(command.output().unwrap().status.success());
+
+    // 2. A fresh runner, with no `.vee/`, reads the closed pull request.
+    std::fs::remove_dir_all(root.join(".vee")).unwrap();
+    let run = run_ci(&["--history-pull-requests", "5", "--full"]);
+    let review_id = run["review_id"].as_str().unwrap();
+    let shown = vee()
+        .args(["reviews", "show", review_id, "--output", "json"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let review: serde_json::Value = serde_json::from_slice(&shown.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&shown.stderr)));
+    let finding = review["findings"][0]["id"].as_str().unwrap();
+    assert_eq!(
+        review["finding_history"][finding],
+        serde_json::json!({"category": "correctness", "earlier": 1, "accepted": 0, "rejected": 1, "relevance": "unknown"}),
+        "{review:#}"
+    );
+    let body = state.lock().unwrap().review[0]["body"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        body.contains("History here: 0 of 1 earlier `correctness` findings"),
+        "{body}"
+    );
+
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
 }
 
 #[test]

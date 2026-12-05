@@ -94,6 +94,7 @@ fn review(findings: Vec<Finding>, blocking: Vec<String>, complete: bool) -> Revi
         policy_profile: None,
         review_effort: None,
         effort_routing: None,
+        finding_history: Default::default(),
         work_item: None,
         work_item_token_env: None,
     }

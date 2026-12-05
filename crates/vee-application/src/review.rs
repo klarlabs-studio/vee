@@ -43,6 +43,10 @@ pub struct ReviewResult {
     /// reapplies the chosen effort the same way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort_routing: Option<vee_core::EffortRouting>,
+    /// How earlier findings in each finding's category were handled here,
+    /// by finding ID. Shown to people; never part of the gate.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub finding_history: std::collections::BTreeMap<String, crate::finding_history::FindingHistory>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_item: Option<vee_hosting::WorkItemSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -245,6 +249,7 @@ pub fn run_review_with_provider_and_selection(
             work_item_token_env: None,
             progress: None,
             carried: None,
+            pull_request_history: None,
         },
     )
 }
@@ -307,6 +312,7 @@ pub fn run_review_selecting_reviewers_with_work_item_and_token_env(
             work_item_token_env,
             progress: None,
             carried: None,
+            pull_request_history: None,
         },
     )
 }
@@ -326,6 +332,7 @@ pub fn run_review_with_provider_and_selection_context(
         work_item_token_env,
         progress,
         carried,
+        pull_request_history,
     } = options;
     let snapshot = change_set.digest.clone();
     if let Some(work_item) = work_item.as_ref() {
@@ -1527,6 +1534,13 @@ pub fn run_review_with_provider_and_selection_context(
         .map_err(|error| error.to_string())?
         .as_nanos();
     let review_id = format!("rev_{}_{}", &snapshot[7..19], now);
+    // Read before this review's findings are saved, so only earlier ones count.
+    let finding_history = crate::finding_history::history_for(
+        &findings,
+        &store.list_findings(None, None, None)?,
+        &store.list_finding_feedback()?,
+        pull_request_history.unwrap_or(&Default::default()),
+    );
     let result = ReviewResult {
         schema_version: 2,
         review_id: review_id.clone(),
@@ -1549,6 +1563,7 @@ pub fn run_review_with_provider_and_selection_context(
         policy_profile: config.active_policy_profile.clone(),
         review_effort: config.active_review_effort,
         effort_routing: config.effort_routing.clone(),
+        finding_history,
         work_item,
         work_item_token_env,
         carried: carried_summary,

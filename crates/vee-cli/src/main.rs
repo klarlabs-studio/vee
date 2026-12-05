@@ -1186,6 +1186,11 @@ enum CiCommand {
         /// without a person, and withdraw Vee's approvals that no longer hold (GitHub, GitLab).
         #[arg(long)]
         approve: bool,
+        /// Show each finding how earlier findings in its category fared on this
+        /// many recently closed pull requests: fixed, dismissed or reacted to
+        /// (GitHub, GitLab; up to 50). It never affects the gate.
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=50))]
+        history_pull_requests: u8,
         /// Output format.
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
@@ -2683,6 +2688,7 @@ fn run() -> Result<u8> {
                         .as_ref()
                         .map(|sink| sink as &dyn vee_application::ReviewProgressSink),
                     carried: None,
+                    pull_request_history: None,
                 },
                 None,
             );
@@ -3617,6 +3623,7 @@ fn run() -> Result<u8> {
                     labels,
                     approve,
                     describe,
+                    history_pull_requests,
                     output,
                 },
         } => {
@@ -3635,6 +3642,7 @@ fn run() -> Result<u8> {
                     full,
                     labels,
                     approve,
+                    history_pull_requests: usize::from(history_pull_requests),
                 },
             )?;
             match output {
@@ -3700,6 +3708,7 @@ fn run() -> Result<u8> {
                         full: false,
                         labels,
                         approve,
+                        history_pull_requests: 0,
                     },
                     actor_login,
                 },

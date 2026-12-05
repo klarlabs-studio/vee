@@ -258,6 +258,9 @@ pub struct ReviewRequest<'a> {
     pub progress: Option<&'a dyn crate::ReviewProgressSink>,
     /// An earlier review of the same change to build on (ADR 0022).
     pub carried: Option<crate::incremental::CarriedReview>,
+    /// Outcomes of Vee's threads on earlier pull requests, for each
+    /// finding's history; read by `vee ci run --history-pull-requests`.
+    pub pull_request_history: Option<crate::finding_history::PullRequestOutcomes>,
 }
 
 /// Capture the requested scope, run the configured reviewers, and persist the review.
@@ -325,6 +328,7 @@ pub fn review(
             work_item_token_env: Some(work_item_token_env),
             progress: request.progress,
             carried: request.carried,
+            pull_request_history: request.pull_request_history.as_ref(),
         },
     )
     .map_err(anyhow::Error::msg)

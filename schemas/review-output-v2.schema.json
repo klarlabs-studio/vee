@@ -484,6 +484,22 @@
       "enum": ["low", "medium", "high"],
       "description": "The effort `vee review --effort` applied to every reviewer; a gate check reapplies it."
     },
+    "finding_history": {
+      "type": "object",
+      "description": "How earlier findings in each finding's category were handled here and, with `vee ci run --history-pull-requests`, on earlier pull requests; by finding ID. Shown to people, never part of the gate.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["category", "earlier", "accepted", "rejected", "relevance"],
+        "properties": {
+          "category": { "type": "string" },
+          "earlier": { "type": "integer", "minimum": 0 },
+          "accepted": { "type": "integer", "minimum": 0, "description": "Confirmed, actionable, resolved, verified, fixed by merge time, or a thumbs-up." },
+          "rejected": { "type": "integer", "minimum": 0, "description": "False positive, not actionable, refuted, dismissed, or a thumbs-down." },
+          "relevance": { "enum": ["high", "medium", "low", "unknown"], "description": "high when at least two thirds of handled findings were accepted, low when at most one third were; unknown below 3 handled." }
+        }
+      }
+    },
     "effort_routing": {
       "type": "object",
       "additionalProperties": false,

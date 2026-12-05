@@ -117,6 +117,17 @@ to the merge request's branch with `GL_TOKEN`.
 7. Exits 0 when the gate passes, 1 when it blocks and 2 when the review is
    incomplete, so the job's status is the gate.
 
+With `--history-pull-requests <N>` (Action input `history-pull-requests`,
+GitLab `VEE_HISTORY_PULL_REQUESTS`), Vee reads what people did with its
+threads on the last N closed pull requests: a fix by merge time or a
+thumbs-up accepts a finding, a dismissal or a thumbs-down rejects it. Each
+new finding's thread then says how earlier findings in its category fared,
+for example "History here: 1 of 4 earlier `style` findings people handled
+were accepted (relevance: low)". The review records the counts under
+`finding_history`. Relevance needs three handled findings, and it never
+affects the gate. It costs a few API calls per closed pull request, so it is
+off by default.
+
 On GitHub and GitLab, a later push is reviewed incrementally
 ([ADR 0022](../adr/0022-incremental-review-after-a-push.md)). The summary
 comment records what the last review covered. A changed file whose change is

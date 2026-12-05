@@ -289,6 +289,7 @@ fn legacy_review_without_policy_findings_falls_back_to_display_findings() {
         policy_profile: None,
         review_effort: None,
         effort_routing: None,
+        finding_history: Default::default(),
         work_item: None,
         work_item_token_env: None,
     };
@@ -1286,6 +1287,7 @@ fn work_item_context_reaches_reviewers_and_binds_effective_configuration() {
             work_item_token_env: Some("CUSTOM_HOSTING_TOKEN".into()),
             progress: None,
             carried: None,
+            pull_request_history: None,
         },
     )
     .unwrap();
@@ -1700,6 +1702,7 @@ fn review_progress_reports_each_reviewer_run_as_it_finishes() {
             work_item_token_env: None,
             progress: Some(&*recorder),
             carried: None,
+            pull_request_history: None,
         },
     )
     .unwrap();
@@ -1818,6 +1821,7 @@ fn a_provider_usage_limit_skips_its_remaining_runs() {
             work_item_token_env: None,
             progress: None,
             carried: None,
+            pull_request_history: None,
         },
     )
     .unwrap();

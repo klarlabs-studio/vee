@@ -217,6 +217,7 @@ fn passing_review() -> ReviewResult {
         policy_profile: None,
         review_effort: None,
         effort_routing: None,
+        finding_history: Default::default(),
         work_item: None,
         work_item_token_env: None,
     }

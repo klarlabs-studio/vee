@@ -1036,6 +1036,11 @@ fn publish_to_azure_devops(
             &reviewed.review_id,
         ));
     }
+    crate::publication::add_history_lines(
+        &mut threads,
+        &reviewed.findings,
+        &reviewed.finding_history,
+    );
     let check = crate::publication::gate_check_run(
         &reviewed.gate,
         pull_request,
@@ -1295,7 +1300,7 @@ fn publish_to_provider(
     // A finding gets an inline thread only on a line the pull request adds;
     // the rest, including findings outside the diff, are carried by the gate
     // check, as for Azure DevOps and the webhook.
-    let threads = if settings.provider_id == "gerrit" {
+    let mut threads = if settings.provider_id == "gerrit" {
         let changed_paths: std::collections::BTreeSet<_> =
             changed.iter().map(|file| file.path.as_str()).collect();
         let mut threads = Vec::new();
@@ -1332,6 +1337,11 @@ fn publish_to_provider(
             &reviewed.review_id,
         )
     };
+    crate::publication::add_history_lines(
+        &mut threads,
+        &reviewed.findings,
+        &reviewed.finding_history,
+    );
     let check = crate::publication::gate_check_run(
         &reviewed.gate,
         pull_request,
