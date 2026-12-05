@@ -6,6 +6,16 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Analytics from pull requests, by repository or author
+
+- `vee analytics pull-requests --repository OWNER/REPO …` reads the last
+  closed pull requests of each repository and counts how people acted on
+  Vee's findings: accepted (fixed by merge time or a thumbs-up), rejected
+  (dismissed or a thumbs-down), and the acted-on and accepted rates with
+  their denominators. Rows are per repository; `--by author` groups them
+  by pull request author, the one opt-in analytics view that names people
+  (ADR 0052). JSON follows `pull-request-analytics-v1`.
+
 ### Triage across repositories
 
 - `vee triage --repository OWNER/REPO …` lists the open pull requests of

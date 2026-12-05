@@ -399,6 +399,7 @@ mod tests {
     ) -> vee_hosting::PullRequestSummary {
         vee_hosting::PullRequestSummary {
             number,
+            author: String::new(),
             merged: merge.is_some(),
             head_oid: format!("h{number}"),
             updated_at: None,

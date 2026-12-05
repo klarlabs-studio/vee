@@ -1132,6 +1132,42 @@ enum AnalyticsCommand {
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
     },
+    /// Count how people acted on Vee's findings on the closed pull requests
+    /// of one or more repositories: accepted (fixed or thumbs-up) and
+    /// rejected (dismissed or thumbs-down), by repository or, with
+    /// `--by author`, by pull request author (ADR 0052).
+    PullRequests {
+        /// A repository, as OWNER/REPO (on GitLab, the project path); repeat for several.
+        #[arg(long = "repository", value_name = "OWNER/REPO", required = true)]
+        repositories: Vec<String>,
+        /// Group rows by repository, or by pull request author (names people).
+        #[arg(long, value_enum, default_value = "repository")]
+        by: GroupingArg,
+        /// Hosting provider: `github` or `gitlab`.
+        #[arg(long, default_value = "github", value_parser = ["github", "gitlab"])]
+        provider: String,
+        /// Closed pull requests to read per repository, newest first.
+        #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u16).range(1..=1000))]
+        limit: u16,
+        /// API base URL, for example https://gitlab.example.com/api/v4/.
+        #[arg(long, default_value = "https://api.github.com/")]
+        api_base: String,
+        /// Environment variable holding the hosting token.
+        #[arg(long, default_value = "GH_TOKEN")]
+        token_env: String,
+        /// The account Vee published as; on GitLab, the token's user when omitted.
+        #[arg(long, default_value = "github-actions[bot]")]
+        actor_login: String,
+        /// Output format.
+        #[arg(long, value_enum, default_value = "text")]
+        output: Output,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum GroupingArg {
+    Repository,
+    Author,
 }
 
 #[derive(Subcommand)]
@@ -3516,6 +3552,50 @@ fn run() -> Result<u8> {
                 std::fs::write(&path, page)
                     .with_context(|| format!("writing {}", path.display()))?;
             }
+            match output {
+                Output::Json => emit_json(&report)?,
+                Output::Text => print_view(&report)?,
+            }
+            Ok(0)
+        }
+        Command::Analytics {
+            command:
+                Some(AnalyticsCommand::PullRequests {
+                    repositories,
+                    by,
+                    provider,
+                    limit,
+                    api_base,
+                    token_env,
+                    actor_login,
+                    output,
+                }),
+            ..
+        } => {
+            let actor_login = if provider == "gitlab" && actor_login == "github-actions[bot]" {
+                vee_application::hosting::token_login(&provider, &api_base, &token_env)?
+                    .unwrap_or_default()
+            } else {
+                actor_login
+            };
+            let report = vee_application::pull_request_analytics::run(
+                vee_application::pull_request_analytics::PullRequestAnalyticsRequest {
+                    provider,
+                    api_base,
+                    token_env,
+                    actor_login,
+                    repositories,
+                    limit: usize::from(limit),
+                    grouping: match by {
+                        GroupingArg::Repository => {
+                            vee_application::pull_request_analytics::Grouping::Repository
+                        }
+                        GroupingArg::Author => {
+                            vee_application::pull_request_analytics::Grouping::Author
+                        }
+                    },
+                },
+            )?;
             match output {
                 Output::Json => emit_json(&report)?,
                 Output::Text => print_view(&report)?,

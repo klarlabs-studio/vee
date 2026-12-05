@@ -687,6 +687,58 @@ fn a_finding_shows_how_its_category_fared_on_earlier_pull_requests() {
         "{body}"
     );
 
+    // 3. The same pull request in analytics, by author (ADR 0052).
+    let analytics = vee()
+        .args([
+            "analytics",
+            "pull-requests",
+            "--repository",
+            "team/repo",
+            "--by",
+            "author",
+        ])
+        .args([
+            "--api-base",
+            &format!("http://{address}/"),
+            "--output",
+            "json",
+        ])
+        .env("GH_TOKEN", "fixture-token")
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&analytics.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&analytics.stderr)));
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/pull-request-analytics-v1.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(&report)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}\n{report:#}");
+    assert_eq!(report["grouping"], "author");
+    let row = &report["rows"][0];
+    assert_eq!(row["group"], "bob", "{report:#}");
+    assert_eq!(
+        (
+            &row["pull_requests"],
+            &row["findings"],
+            &row["accepted"],
+            &row["rejected"]
+        ),
+        (
+            &serde_json::json!(1),
+            &serde_json::json!(1),
+            &serde_json::json!(0),
+            &serde_json::json!(1)
+        ),
+        "{report:#}"
+    );
+    assert_eq!(row["acted_on_rate"], 1.0);
+
     stop.store(true, Ordering::SeqCst);
     server.join().unwrap();
 }

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vee.klarlabs.de/schemas/pull-request-analytics-v1.schema.json",
+  "title": "Vee Pull Request Analytics v1",
+  "description": "How people acted on Vee's findings on closed pull requests (vee analytics pull-requests, ADR 0052), by repository or, when asked, by pull request author. Counts and rates with their denominators; no ranking or score.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "generated_at", "grouping", "repositories", "rows", "total", "limitations"],
+  "$defs": {
+    "row": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["group", "pull_requests", "pull_requests_with_findings", "findings", "accepted", "rejected", "acted_on_rate", "accepted_rate"],
+      "properties": {
+        "group": { "type": "string", "description": "The repository, the author, or `total`." },
+        "pull_requests": { "type": "integer", "minimum": 0 },
+        "pull_requests_with_findings": { "type": "integer", "minimum": 0 },
+        "findings": { "type": "integer", "minimum": 0, "description": "Vee's finding threads." },
+        "accepted": { "type": "integer", "minimum": 0, "description": "Fixed by merge time or a thumbs-up, and not also rejected." },
+        "rejected": { "type": "integer", "minimum": 0, "description": "Dismissed or a thumbs-down, and not also accepted." },
+        "acted_on_rate": { "type": ["number", "null"], "minimum": 0, "maximum": 1, "description": "(accepted + rejected) / findings." },
+        "accepted_rate": { "type": ["number", "null"], "minimum": 0, "maximum": 1, "description": "accepted / (accepted + rejected)." }
+      }
+    }
+  },
+  "properties": {
+    "schema_version": { "const": 1 },
+    "generated_at": { "type": "string" },
+    "grouping": { "enum": ["repository", "author"] },
+    "repositories": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+    "rows": { "type": "array", "items": { "$ref": "#/$defs/row" } },
+    "total": { "$ref": "#/$defs/row" },
+    "limitations": { "type": "array", "items": { "type": "string" } }
+  }
+}

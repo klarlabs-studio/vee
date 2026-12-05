@@ -35,6 +35,7 @@ mod pr_fix;
 pub mod proposals;
 mod providers;
 pub mod publication;
+pub mod pull_request_analytics;
 pub mod quorum;
 pub mod repository_map;
 mod review;

@@ -95,10 +95,24 @@ pub struct Remembered {
     pub snapshot_id: String,
 }
 
+/// One closed pull request as feedback reads it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct PullRequestRead {
+    pub number: u64,
+    /// Empty when the host does not report it.
+    pub author: String,
+    pub merged: bool,
+    /// Vee's finding threads on it.
+    pub vee_threads: usize,
+}
+
 /// The weak labels read from a repository's pull requests.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PullRequestFeedback {
     pub pull_requests_read: usize,
+    /// Each closed pull request read, in the host's order.
+    #[serde(skip)]
+    pub pull_requests: Vec<PullRequestRead>,
     pub labels: Vec<WeakLabel>,
     /// `@vee remember` guidance, each a candidate of its own.
     pub remembered: Vec<Remembered>,
@@ -186,6 +200,12 @@ pub fn collect(
             });
         }
         let threads = finding_threads(&comments, actor_login);
+        feedback.pull_requests.push(PullRequestRead {
+            number: pull.number,
+            author: pull.author.clone(),
+            merged: pull.merged,
+            vee_threads: threads.len(),
+        });
         if threads.is_empty() {
             continue;
         }
@@ -451,6 +471,7 @@ mod tests {
             .collect();
         let feedback = PullRequestFeedback {
             pull_requests_read: 2,
+            pull_requests: Vec::new(),
             labels: labels.clone(),
             remembered: Vec::new(),
         };
@@ -462,6 +483,7 @@ mod tests {
         labels.push(weak("f5", Signal::ThumbsUp, "style"));
         let (found, disputed) = candidates(&PullRequestFeedback {
             pull_requests_read: 2,
+            pull_requests: Vec::new(),
             labels,
             remembered: Vec::new(),
         });
@@ -665,6 +687,7 @@ mod tests {
             Ok(vec![
                 vee_hosting::PullRequestSummary {
                     number: 1,
+                    author: "ana".into(),
                     merged: true,
                     head_oid: "h".into(),
                     updated_at: None,
@@ -674,6 +697,7 @@ mod tests {
                 },
                 vee_hosting::PullRequestSummary {
                     number: 2,
+                    author: String::new(),
                     merged: false,
                     head_oid: "h2".into(),
                     updated_at: None,
@@ -767,6 +791,23 @@ mod tests {
         };
         let feedback = collect(&Host, &repository, "vee-bot", 10).unwrap();
         assert_eq!(feedback.pull_requests_read, 2);
+        assert_eq!(
+            feedback.pull_requests,
+            [
+                PullRequestRead {
+                    number: 1,
+                    author: "ana".into(),
+                    merged: true,
+                    vee_threads: 3,
+                },
+                PullRequestRead {
+                    number: 2,
+                    author: String::new(),
+                    merged: false,
+                    vee_threads: 1,
+                },
+            ]
+        );
         let signals: Vec<(&str, Signal, Option<&str>)> = feedback
             .labels
             .iter()

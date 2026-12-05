@@ -10,6 +10,7 @@ mod hosting;
 mod insights;
 mod lists;
 mod patch;
+mod pull_request_analytics;
 mod quorum;
 mod records;
 mod repos;

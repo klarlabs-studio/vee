@@ -367,6 +367,20 @@ https://gitlab.example.com/api/v4/ --token-env GITLAB_TOKEN`. JSON follows
 [triage-v1](../../schemas/triage-v1.schema.json); schedule it in CI to post
 or store the queue.
 
+## Analytics from pull requests
+
+`vee analytics pull-requests --repository acme/api --repository acme/web`
+reads the last 100 (`--limit`) closed pull requests of each repository and
+counts how people acted on Vee's findings: accepted (fixed by merge time or
+a thumbs-up), rejected (dismissed or a thumbs-down), the acted-on rate and
+the accepted rate, each with its denominator. Rows are per repository;
+`--by author` groups them by pull request author instead
+([ADR 0052](../adr/0052-analytics-by-repository-and-author.md)). It is the
+only analytics view that names people, it is opt-in on each run, and it
+ranks no one: a rate says how Vee's findings fared on those pull requests,
+not how good their author is. JSON follows
+[pull-request-analytics-v1](../../schemas/pull-request-analytics-v1.schema.json).
+
 ## Bitbucket Data Center
 
 Vee talks to a Bitbucket Data Center (or Server) instance as the

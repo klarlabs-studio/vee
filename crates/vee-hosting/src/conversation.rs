@@ -53,6 +53,8 @@ impl RepositoryPermission {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PullRequestSummary {
     pub number: u64,
+    /// The author's login; empty when the host does not say.
+    pub author: String,
     pub merged: bool,
     /// The head, or the head when it was closed.
     pub head_oid: String,

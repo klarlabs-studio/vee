@@ -1308,6 +1308,11 @@ impl GitHubAdapter {
             closed.extend(listed.iter().filter_map(|pull| {
                 Some(PullRequestSummary {
                     number: pull.get("number")?.as_u64()?,
+                    author: pull
+                        .pointer("/user/login")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
                     merged: pull
                         .get("merged_at")
                         .is_some_and(|merged| !merged.is_null()),

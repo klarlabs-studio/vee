@@ -256,6 +256,9 @@ impl GitLabAdapter {
             };
             summaries.push(PullRequestSummary {
                 number,
+                author: text(&request, "/author/username")
+                    .unwrap_or_default()
+                    .to_owned(),
                 merged: state == "merged",
                 head_oid: head.to_owned(),
                 updated_at: text(&request, "/updated_at").map(str::to_owned),
