@@ -5548,6 +5548,24 @@ fn standards_command_resolves_scoped_sources_with_provenance_and_bounds() {
         "Copilot rules\n",
     )
     .unwrap();
+    fs::write(root.join(".windsurfrules"), "Windsurf rules\n").unwrap();
+    fs::create_dir_all(root.join(".github/instructions")).unwrap();
+    fs::write(
+        root.join(".github/instructions/src.instructions.md"),
+        "---\napplyTo: \"src/**\"\n---\nSource instructions\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join(".github/instructions/docs.instructions.md"),
+        "---\napplyTo: \"docs/**\"\n---\nDocs instructions\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join(".claude/skills/deploy")).unwrap();
+    fs::write(
+        root.join(".claude/skills/deploy/SKILL.md"),
+        "Deploy skill\n",
+    )
+    .unwrap();
 
     let output = vee()
         .args([
@@ -5583,6 +5601,18 @@ fn standards_command_resolves_scoped_sources_with_provenance_and_bounds() {
     assert!(paths.contains(&".vee/policy.yaml"));
     assert!(paths.contains(&".vee/reviewers/security.md"));
     assert!(paths.contains(&".github/copilot-instructions.md"));
+    assert!(paths.contains(&".windsurfrules"));
+    assert!(paths.contains(&".github/instructions/src.instructions.md"));
+    assert!(
+        !paths.contains(&".github/instructions/docs.instructions.md"),
+        "its applyTo does not match the target"
+    );
+    assert!(paths.contains(&".claude/skills/deploy/SKILL.md"));
+    let skill = sources
+        .iter()
+        .find(|source| source["path"] == ".claude/skills/deploy/SKILL.md")
+        .unwrap();
+    assert_eq!(skill["kind"], "repository_skill");
     let root_precedence = sources
         .iter()
         .find(|source| source["path"] == "AGENTS.md")

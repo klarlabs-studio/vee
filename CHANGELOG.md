@@ -6,6 +6,16 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### More standards sources and repository skills
+
+- Reviewers and `vee standards` read `.windsurfrules` and
+  `best_practices.md` at the root, `.windsurf/rules/*.md`, and
+  `.github/instructions/*.instructions.md`, which apply only when their
+  `applyTo` globs match a changed path.
+- Repository skills, `.claude/skills/<name>/SKILL.md` and
+  `.agents/skills/<name>/SKILL.md`, are review standards too
+  (`repository_skill` in `vee standards`).
+
 ### Linked pull requests and issues as context
 
 - `vee ci run --linked-context` (Action input `linked-context`, GitLab
