@@ -24,7 +24,7 @@ inputs:
     description: Also publish whether the change may be approved without a person.
     default: "false"
   labels:
-    description: Keep `vee:gate:*` and `vee:risk:*` labels on the pull request.
+    description: Keep `vee:gate:*`, `vee:risk:*` and `vee:topic:*` labels on the pull request.
     default: "false"
   approve:
     description: >-

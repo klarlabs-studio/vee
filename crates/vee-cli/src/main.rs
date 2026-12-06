@@ -1268,7 +1268,7 @@ enum CiCommand {
         /// the change reaches, and a drafted description (one more model call).
         #[arg(long)]
         describe: bool,
-        /// Keep `vee:gate:*` and `vee:risk:*` labels on the pull request (GitHub, GitLab).
+        /// Keep `vee:gate:*`, `vee:risk:*` and `vee:topic:*` labels on the pull request (GitHub, GitLab).
         #[arg(long)]
         labels: bool,
         /// Approve the pull request when the change is eligible for approval
@@ -1334,7 +1334,7 @@ enum CiCommand {
         /// the change reaches, and a drafted description (one more model call).
         #[arg(long)]
         describe: bool,
-        /// Keep `vee:gate:*` and `vee:risk:*` labels on the pull request (GitHub, GitLab).
+        /// Keep `vee:gate:*`, `vee:risk:*` and `vee:topic:*` labels on the pull request (GitHub, GitLab).
         #[arg(long)]
         labels: bool,
         /// Approve the pull request when the change is eligible for approval

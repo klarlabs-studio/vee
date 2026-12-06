@@ -169,7 +169,7 @@ pub struct CiRunOptions {
     pub actor_login: Option<String>,
     /// Review the whole change, ignoring the earlier review's record.
     pub full: bool,
-    /// Keep `vee:gate:*` and `vee:risk:*` labels on the pull request.
+    /// Keep `vee:gate:*`, `vee:risk:*` and `vee:topic:*` labels on the pull request.
     pub labels: bool,
     /// Approve the pull request when the change is eligible, and withdraw
     /// Vee's approvals that no longer hold (ADR 0024).
@@ -659,6 +659,7 @@ fn owner_approvers(
 /// pull requests by them.
 const GATE_LABEL: &str = "vee:gate:";
 const RISK_LABEL: &str = "vee:risk:";
+const TOPIC_LABEL: &str = "vee:topic:";
 
 fn apply_labels(
     workspace: &Workspace,
@@ -675,16 +676,29 @@ fn apply_labels(
             vee_core::GateStatus::Incomplete => "incomplete",
         }
     );
-    let risk = crate::operations::review_detail(workspace, review_id)?
+    let detail = crate::operations::review_detail(workspace, review_id)?;
+    let risk = detail
         .risk
         .map(|risk| format!("{RISK_LABEL}{}", risk.tier.as_str()));
+    let paths: Vec<&str> = detail
+        .impact
+        .changed_paths
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let topics: Vec<String> = crate::walkthrough::topics(&paths)
+        .into_iter()
+        .map(|topic| format!("{TOPIC_LABEL}{topic}"))
+        .collect();
     let host_error = |error: vee_hosting::HostingError| anyhow::anyhow!("{error}");
     host.set_labels(reference, GATE_LABEL, std::slice::from_ref(&gate))
         .map_err(host_error)?;
     let risk: Vec<String> = risk.into_iter().collect();
     host.set_labels(reference, RISK_LABEL, &risk)
         .map_err(host_error)?;
-    Ok(std::iter::once(gate).chain(risk).collect())
+    host.set_labels(reference, TOPIC_LABEL, &topics)
+        .map_err(host_error)?;
+    Ok(std::iter::once(gate).chain(risk).chain(topics).collect())
 }
 
 /// Decide whether `head_oid` may be approved without a person. In

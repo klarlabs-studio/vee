@@ -1806,10 +1806,13 @@ fn labels_and_approval(enforce: bool) {
     // 1. A small, passing change is labelled and approved on its head.
     let run = run_ci(&first);
     assert_eq!(run["gate"], "pass", "{run:#}");
-    assert_eq!(labels(), ["vee:gate:pass", "vee:risk:elevated"]);
+    assert_eq!(
+        labels(),
+        ["vee:gate:pass", "vee:risk:elevated", "vee:topic:source"]
+    );
     assert_eq!(
         run["labels"],
-        serde_json::json!(["vee:gate:pass", "vee:risk:elevated"])
+        serde_json::json!(["vee:gate:pass", "vee:risk:elevated", "vee:topic:source"])
     );
     {
         let state = state.lock().unwrap();

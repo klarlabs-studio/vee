@@ -6,6 +6,14 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Topics and review time
+
+- The walkthrough (`--describe`) names the change's topics from its
+  changed paths (source, tests, docs, dependencies, ci, migrations,
+  configuration) and an estimated review time from the changed lines, at
+  a stated 300 lines an hour.
+- `--labels` also keeps one `vee:topic:*` label per topic.
+
 ### Rule analytics from pull requests
 
 - `vee rules effectiveness --pull-requests OWNER/REPO` adds, for each

@@ -156,6 +156,11 @@ Add `--describe` (Action input `describe`, GitLab `VEE_DESCRIBE`) to add a
 walkthrough to Vee's summary comment
 ([ADR 0032](../adr/0032-pull-request-walkthrough.md)):
 - the change's risk tier and the factors that raised it;
+- its topics, from the changed paths: source, tests, docs, dependencies,
+  ci, migrations and configuration;
+- an estimated review time from the changed lines, at 300 lines an hour
+  (the 200 to 400 lines an hour of the SmartBear/Cisco code review study),
+  rounded to a bucket. A change over an hour suggests splitting it;
 - a Mermaid graph from impact analysis of what the changed files reach.
   Solid edges were measured by parsing or a language server; dotted edges
   are heuristic, from name matches, packages or history;
@@ -175,8 +180,10 @@ On GitHub and GitLab, two more flags put Vee's verdict where the host's own tool
 it ([ADR 0024](../adr/0024-approval-and-risk-on-the-pull-request.md)). Both
 have matching Action inputs, `labels` and `approve`.
 
-- `--labels` keeps a `vee:gate:pass|block|incomplete` label and a
-  `vee:risk:low|elevated|high` label on the pull request.
+- `--labels` keeps a `vee:gate:pass|block|incomplete` label, a
+  `vee:risk:low|elevated|high` label and one `vee:topic:*` label per topic
+  (`source`, `tests`, `docs`, `dependencies`, `ci`, `migrations`,
+  `configuration`) on the pull request.
 - `--approve` decides on every review whether the head is eligible for
   approval without a person, and records the verdict in Vee's summary
   comment.
