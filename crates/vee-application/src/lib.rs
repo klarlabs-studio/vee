@@ -45,6 +45,7 @@ pub mod review_progress;
 mod review_standards;
 mod risk;
 pub mod rule_candidates;
+pub mod rule_mining;
 pub mod sarif;
 pub mod security_presets;
 pub mod session;

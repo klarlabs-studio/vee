@@ -121,6 +121,15 @@
     "hosting": {
       "$ref": "#/$defs/hosting"
     },
+    "rule_mining": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How `vee rules mine` proposes rules from the review comments on merged pull requests (ADR 0057). Proposals take effect only once approved.",
+      "properties": {
+        "instructions": { "type": "string", "maxLength": 4000, "description": "What to look for and what to leave out, for example 'Only error handling and security; ignore naming.'" },
+        "reviewer": { "type": "string", "description": "The reviewer whose provider mines; the first enabled blocking reviewer when unset." }
+      }
+    },
     "documentation": {
       "type": "object",
       "additionalProperties": false,

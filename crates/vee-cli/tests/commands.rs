@@ -2221,3 +2221,234 @@ esac
     stop.store(true, Ordering::SeqCst);
     server.join().unwrap();
 }
+
+/// `vee rules mine` proposes rules from people's review comments on merged
+/// pull requests, steered by the team's instructions; a proposal must cite
+/// comments Vee sent, and takes effect only through `vee rules approve`
+/// (ADR 0057).
+#[test]
+fn rules_are_mined_from_review_comments_on_merged_pull_requests() {
+    use std::os::unix::fs::PermissionsExt;
+    let comment = |id: u64, login: &str, body: &str| {
+        serde_json::json!({
+            "id": id, "body": body, "user": {"login": login, "type": "User"},
+            "created_at": "2026-11-20T10:00:00Z", "updated_at": "2026-11-20T10:00:00Z",
+            "path": "src/store.rs", "line": 4,
+            "html_url": format!("https://example.invalid/c/{id}"),
+        })
+    };
+    let routes: Vec<(&str, serde_json::Value)> = vec![
+        (
+            "/repos/team/repo/pulls",
+            serde_json::json!([
+                {"number": 5, "merged_at": "2026-11-21T00:00:00Z", "head": {"sha": "a".repeat(40)},
+                 "merge_commit_sha": "c".repeat(40), "title": "Store v2", "body": "",
+                 "updated_at": "2026-11-21T00:00:00Z", "user": {"login": "ana", "type": "User"}},
+                {"number": 4, "merged_at": "2026-11-20T00:00:00Z", "head": {"sha": "b".repeat(40)},
+                 "merge_commit_sha": "d".repeat(40), "title": "Store", "body": "",
+                 "updated_at": "2026-11-20T00:00:00Z", "user": {"login": "ana", "type": "User"}},
+            ]),
+        ),
+        ("/repos/team/repo/issues/5/comments", serde_json::json!([])),
+        ("/repos/team/repo/issues/4/comments", serde_json::json!([])),
+        (
+            "/repos/team/repo/pulls/5/comments",
+            serde_json::json!([comment(
+                501,
+                "bo",
+                "Please wrap this storage error with context before returning it."
+            )]),
+        ),
+        (
+            "/repos/team/repo/pulls/4/comments",
+            serde_json::json!([
+                comment(
+                    401,
+                    "cy",
+                    "Storage errors need context here too; wrap them."
+                ),
+                comment(402, "ana", "Fixed, wrapped with context as you asked."),
+            ]),
+        ),
+    ];
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                let (line, _) = read_request(&mut stream);
+                let path = line.split(' ').nth(1).unwrap_or_default();
+                let route = path.split('?').next().unwrap();
+                let page_one = path.contains("page=1") || !path.contains("page=");
+                let reply = routes
+                    .iter()
+                    .find(|(known, _)| *known == route)
+                    .map(|(_, body)| {
+                        if page_one {
+                            body.clone()
+                        } else {
+                            serde_json::json!([])
+                        }
+                    });
+                let (status, reply) = match reply {
+                    Some(body) => (200, body.to_string()),
+                    None => (404, "{}".to_owned()),
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                )
+                .unwrap();
+            }
+        })
+    };
+
+    let outside = tempfile::tempdir().unwrap();
+    let seen = outside.path().join("seen.json");
+    let provider = outside.path().join("provider");
+    std::fs::write(
+        &provider,
+        format!(
+            "#!/bin/sh\ncat > '{}'\nprintf '%s' '{{\"schema_version\":1,\"rules\":[{{\"category\":\"error-handling\",\"instruction\":\"Wrap storage errors with context before returning them.\",\"scope\":\"src\",\"evidence\":[\"5:501\",\"4:401\"]}},{{\"category\":\"naming\",\"instruction\":\"Invented.\",\"scope\":\".\",\"evidence\":[\"5:501\",\"9:999\"]}}]}}'\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("reviewer.md"), "Review the change.\n").unwrap();
+    std::fs::write(
+        root.join(".vee.yaml"),
+        format!(
+            "version: 1\noffline: false\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\nrule_mining:\n  instructions: Only error handling; ignore naming.\n",
+            provider.display()
+        ),
+    )
+    .unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+
+    let mine = vee()
+        .args([
+            "rules",
+            "mine",
+            "--pull-requests",
+            "team/repo",
+            "--pull-requests-api-base",
+            &format!("http://{address}/"),
+            "--output",
+            "json",
+        ])
+        .env("GH_TOKEN", "fixture-token")
+        .current_dir(root)
+        .output()
+        .unwrap();
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+    assert!(
+        mine.status.success(),
+        "{}",
+        String::from_utf8_lossy(&mine.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&mine.stdout).unwrap();
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../schemas/rule-mining-v1.schema.json")).unwrap();
+    let errors: Vec<String> = jsonschema::validator_for(&schema)
+        .unwrap()
+        .iter_errors(&report)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(report["merged_pull_requests_read"], 2);
+    // The author's own reply is not review.
+    assert_eq!(report["comments_sent"], 2);
+    assert_eq!(report["rules_dropped"], 1, "{report:#}");
+    let rule = &report["rules"][0];
+    assert_eq!(rule["category"], "error-handling");
+
+    // The model read the comments as untrusted data, and the team's
+    // instructions apart from them.
+    let request: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&seen).unwrap()).unwrap();
+    let context = &request["context"];
+    assert_eq!(
+        context["team_mining_instructions"]["text"],
+        "Only error handling; ignore naming."
+    );
+    assert_eq!(
+        context["review_comments"]["classification"],
+        "untrusted_pull_request_review_comments"
+    );
+    assert_eq!(
+        context["review_comments"]["comments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // The proposal is a candidate until a person approves it.
+    let candidates = vee()
+        .args(["rules", "candidates", "--output", "json"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let candidates: serde_json::Value = serde_json::from_slice(&candidates.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&candidates.stderr)));
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/rule-candidates-v3.schema.json"
+    ))
+    .unwrap();
+    let errors: Vec<String> = jsonschema::validator_for(&schema)
+        .unwrap()
+        .iter_errors(&candidates)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let mined = &candidates["mined_candidates"][0];
+    assert_eq!(mined["source_kind"], "mined_pull_request_reviews");
+    assert_eq!(mined["candidate_id"], rule["candidate_id"]);
+    let approved = vee()
+        .args([
+            "rules",
+            "approve",
+            mined["candidate_id"].as_str().unwrap(),
+            "--evidence-digest",
+            mined["evidence_digest"].as_str().unwrap(),
+            "--scope",
+            "src",
+            "--instruction",
+            "Wrap storage errors with context before returning them.",
+            "--approver",
+            "dana",
+            "--reason",
+            "Two reviewers asked for it.",
+            "--output",
+            "json",
+        ])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        approved.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&approved.stderr),
+        String::from_utf8_lossy(&approved.stdout)
+    );
+    let approval: serde_json::Value = serde_json::from_slice(&approved.stdout).unwrap();
+    assert_eq!(
+        approval["source_feedback_ids"],
+        serde_json::json!(["review-comment:5:501", "review-comment:4:401"])
+    );
+}

@@ -15,6 +15,10 @@ pub struct CandidateReport {
     /// from explicit feedback (ADR 0031).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub weak_candidates: Vec<RuleCandidate>,
+    /// Candidates the last `vee rules mine` proposed from the review
+    /// comments on merged pull requests (ADR 0057).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mined_candidates: Vec<RuleCandidate>,
     /// What was read from pull requests, when they were a source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull_requests: Option<PullRequestFeedbackSummary>,
@@ -228,6 +232,7 @@ pub fn mine(
             "At least three distinct finding fingerprints must support a candidate. Suggestions never modify reviewer instructions or policy and require human approval.".into(),
             "Candidate mining reads at most 10,000 saved findings per invocation; truncated runs do not label unmatched feedback as orphaned.".into(),
         ],
+        mined_candidates: Vec::new(),
     }
 }
 

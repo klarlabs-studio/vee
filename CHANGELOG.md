@@ -6,6 +6,16 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Rules mined from merged pull requests
+
+- `vee rules mine --pull-requests OWNER/REPO` reads the review comments
+  people wrote on recently merged pull requests and asks a configured
+  reviewer's model for the conventions reviewers keep asking for, steered
+  by `rule_mining.instructions` or `--instructions`. A proposal must cite at
+  least two of the comments Vee sent, on two pull requests; it appears as a
+  `mined_candidates` entry in `vee rules candidates` and takes effect only
+  through `vee rules approve` (ADR 0057, `rule-mining-v1`).
+
 ### Gitea and Forgejo
 
 - `--provider gitea` (Gitea 1.20 or later, and Forgejo) supports

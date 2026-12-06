@@ -148,6 +148,7 @@ fn rule_candidates_view_shows_candidates_full_suggestions_and_approval_step() {
         feedback_without_saved_finding: 2,
         truncated: false,
         limitations: vec![],
+        mined_candidates: Vec::new(),
     };
     let text = text(&report);
     assert!(text.starts_with("Rule candidates (1)\n"), "{text}");
@@ -190,6 +191,7 @@ fn rule_candidates_view_says_when_nothing_qualifies() {
         feedback_without_saved_finding: 0,
         truncated: true,
         limitations: vec![],
+        mined_candidates: Vec::new(),
     };
     let text = text(&report);
     assert!(
@@ -225,6 +227,7 @@ fn rule_candidates_view_shows_pull_request_signals_apart() {
         feedback_without_saved_finding: 0,
         truncated: false,
         limitations: vec![],
+        mined_candidates: Vec::new(),
     };
     let text = text(&report);
     assert!(
@@ -236,6 +239,66 @@ fn rule_candidates_view_shows_pull_request_signals_apart() {
         "{text}"
     );
     assert!(text.contains("6 dismissed, 2 thumbs up"), "{text}");
+}
+
+#[test]
+fn a_mining_report_shows_each_rule_with_its_comments_and_the_approval_step() {
+    use vee_application::rule_mining::{MinedComment, MinedRule, MiningReport};
+    let comment = |key: &str, pull_request: u64, author: &str, text: &str| MinedComment {
+        key: key.into(),
+        pull_request,
+        comment_id: key.split(':').nth(1).unwrap().into(),
+        author: author.into(),
+        path: Some("src/store.rs".into()),
+        line: Some(4),
+        text: text.into(),
+    };
+    let report = MiningReport {
+        schema_version: 1,
+        repository: "acme/app".into(),
+        host: "github.com".into(),
+        provider: "github".into(),
+        pull_requests_read: 50,
+        merged_pull_requests_read: 41,
+        comments_sent: 212,
+        truncated: true,
+        reviewer_id: "correctness".into(),
+        model: Some("sonnet".into()),
+        instructions_digest: Some("sha256:i".into()),
+        rules: vec![MinedRule {
+            candidate_id: "rule-candidate:0123456789abcdef0123456789abcdef".into(),
+            category: "error-handling".into(),
+            instruction: "Wrap storage errors with context.".into(),
+            scope: "src".into(),
+            evidence: vec![
+                comment(
+                    "12:1",
+                    12,
+                    "bo",
+                    "Please wrap this storage error with context.",
+                ),
+                comment("10:8", 10, "cy", "Storage errors need context."),
+            ],
+            evidence_digest: "sha256:e".into(),
+        }],
+        rules_dropped: 2,
+    };
+    assert_round_trip(&report);
+    let text = text(&report);
+    assert!(text.contains("Rules mined from acme/app (1)"), "{text}");
+    assert!(
+        text.contains("50 closed pull requests, 41 merged"),
+        "{text}"
+    );
+    assert!(text.contains("correctness reviewer (sonnet)"), "{text}");
+    assert!(
+        text.contains("Wrap storage errors with context. Suggested scope: `src`."),
+        "{text}"
+    );
+    assert!(text.contains("#12"), "{text}");
+    assert!(text.contains("by bo"), "{text}");
+    assert!(text.contains("never affect the gate"), "{text}");
+    assert!(md(&report).contains("vee rules approve rule-candidate:0123456789abcdef0123456789abcdef --evidence-digest sha256:e"));
 }
 
 fn window(

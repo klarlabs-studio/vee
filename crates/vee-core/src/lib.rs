@@ -2873,6 +2873,36 @@ policy_profiles:
     }
 
     #[test]
+    fn rule_mining_names_a_configured_reviewer_and_bounded_instructions() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("r.md"), "Review.\n").unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let load = |mining: &str| {
+            std::fs::write(
+                &file,
+                format!("version: 1\nproviders:\n  p: {{ kind: cli, executable: provider }}\nreviewers:\n  correctness: {{ provider: p, instructions_file: r.md }}\nrule_mining: {mining}\n"),
+            )
+            .unwrap();
+            RepositoryConfig::load(&file)
+        };
+        let config =
+            load("{ instructions: 'Only error handling.', reviewer: correctness }").unwrap();
+        assert_eq!(
+            config.rule_mining.unwrap().instructions,
+            "Only error handling."
+        );
+        assert!(load("{ reviewer: missing }")
+            .unwrap_err()
+            .contains("not a configured reviewer"));
+        assert!(
+            load(&format!("{{ instructions: '{}' }}", "x".repeat(4_001)))
+                .unwrap_err()
+                .contains("at most")
+        );
+        assert!(load("{ other: 1 }").is_err());
+    }
+
+    #[test]
     fn documentation_names_only_documentation_credentials() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(".vee.yaml");
@@ -3628,6 +3658,9 @@ pub struct RepositoryConfig {
     /// Notion (ADR 0055).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub documentation: Option<DocumentationConfig>,
+    /// How `vee rules mine` mines rules from merged pull requests (ADR 0057).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_mining: Option<RuleMiningConfig>,
     /// Guards on when a passing change is eligible for approval without a
     /// human. Absent when unset, so existing configuration digests stay the same.
     #[serde(default, skip_serializing_if = "ApprovalConfig::is_unset")]
@@ -3906,6 +3939,22 @@ pub struct NotionConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_env: Option<String>,
 }
+
+/// How rules are mined from merged pull requests (ADR 0057).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RuleMiningConfig {
+    /// What to look for and what to leave out, in the team's words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
+    /// The reviewer whose provider mines; the first enabled blocking
+    /// reviewer when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
+}
+
+/// The most characters `rule_mining.instructions` may hold.
+pub const MAX_RULE_MINING_INSTRUCTIONS_CHARS: usize = 4_000;
 
 /// Figma frames readable with a personal access token.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -4967,6 +5016,20 @@ impl RepositoryConfig {
         }
         if let Some(documentation) = &config.documentation {
             validate_documentation(documentation)?;
+        }
+        if let Some(mining) = &config.rule_mining {
+            if mining.instructions.chars().count() > MAX_RULE_MINING_INSTRUCTIONS_CHARS {
+                return Err(format!(
+                    "rule_mining.instructions must be at most {MAX_RULE_MINING_INSTRUCTIONS_CHARS} characters"
+                ));
+            }
+            if let Some(reviewer) = &mining.reviewer {
+                if !config.reviewers.contains_key(reviewer) {
+                    return Err(format!(
+                        "rule_mining.reviewer `{reviewer}` is not a configured reviewer"
+                    ));
+                }
+            }
         }
         validate_approval_conditions(&config.approval)?;
         if let Some(reviewer) = &config.approval.condition_reviewer {

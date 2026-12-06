@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/klarlabs/vee/schemas/rule-mining-v1.schema.json",
+  "title": "Vee rule mining report",
+  "description": "What `vee rules mine` read from merged pull requests and the rules it proposed (ADR 0057). Proposals are candidates until a person approves them; they never affect the gate.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "repository",
+    "host",
+    "provider",
+    "pull_requests_read",
+    "merged_pull_requests_read",
+    "comments_sent",
+    "truncated",
+    "reviewer_id",
+    "rules",
+    "rules_dropped"
+  ],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "repository": { "type": "string", "minLength": 1 },
+    "host": { "type": "string", "minLength": 1 },
+    "provider": { "type": "string", "minLength": 1 },
+    "pull_requests_read": { "type": "integer", "minimum": 0 },
+    "merged_pull_requests_read": { "type": "integer", "minimum": 0 },
+    "comments_sent": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 400,
+      "description": "Review comments sent to the model: people reviewing someone else's change, at least 20 characters, at most 1,000 each."
+    },
+    "truncated": {
+      "type": "boolean",
+      "description": "Whether comments were left out to stay within 400 comments and 128 KiB."
+    },
+    "reviewer_id": { "type": "string", "minLength": 1 },
+    "model": { "type": "string" },
+    "instructions_digest": {
+      "type": "string",
+      "pattern": "^sha256:[a-f0-9]{64}$",
+      "description": "Digest of the team's mining instructions, when there were any."
+    },
+    "rules": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "candidate_id",
+          "category",
+          "instruction",
+          "scope",
+          "evidence",
+          "evidence_digest"
+        ],
+        "properties": {
+          "candidate_id": { "type": "string", "pattern": "^rule-candidate:[0-9a-f]{32}$" },
+          "category": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
+          "instruction": { "type": "string", "minLength": 1, "maxLength": 2000 },
+          "scope": {
+            "type": "string",
+            "minLength": 1,
+            "description": "A repository-relative directory or file; `.` for the whole repository."
+          },
+          "evidence": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 10,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["key", "pull_request", "comment_id", "author", "text"],
+              "properties": {
+                "key": { "type": "string", "pattern": "^[0-9]+:.+$" },
+                "pull_request": { "type": "integer", "minimum": 1 },
+                "comment_id": { "type": "string" },
+                "author": { "type": "string" },
+                "path": { "type": "string" },
+                "line": { "type": "integer", "minimum": 1 },
+                "text": { "type": "string", "maxLength": 4000 }
+              }
+            }
+          },
+          "evidence_digest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
+        }
+      }
+    },
+    "rules_dropped": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Proposed rules dropped for citing fewer than two comments on two pull requests, comments Vee did not send, or an invalid category or scope."
+    }
+  }
+}

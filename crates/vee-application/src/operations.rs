@@ -1899,23 +1899,38 @@ fn mine_candidates(
     let external_feedback = crate::imported_history::list_feedback(workspace.root(), None)
         .map_err(configuration_failure)?;
     let Some(store) = store else {
-        return Ok(crate::rule_candidates::mine_with_external(
-            &[],
-            &[],
-            &external_feedback,
-            false,
-        ));
+        let mut report =
+            crate::rule_candidates::mine_with_external(&[], &[], &external_feedback, false);
+        add_mined_candidates(workspace, &mut report)?;
+        return Ok(report);
     };
     let (records, total) = store
         .list_findings_page(None, None, None, RULE_MINING_FINDING_LIMIT, 0)
         .map_err(anyhow::Error::msg)?;
     let feedback = store.list_finding_feedback().map_err(anyhow::Error::msg)?;
-    Ok(crate::rule_candidates::mine_with_external(
+    let mut report = crate::rule_candidates::mine_with_external(
         &records,
         &feedback,
         &external_feedback,
         total > records.len(),
-    ))
+    );
+    add_mined_candidates(workspace, &mut report)?;
+    Ok(report)
+}
+
+/// The candidates the last `vee rules mine` saved (ADR 0057).
+fn add_mined_candidates(
+    workspace: &Workspace,
+    report: &mut crate::rule_candidates::CandidateReport,
+) -> Result<()> {
+    if let Some(mined) = crate::rule_mining::load(workspace.root())? {
+        report.mined_candidates = mined.candidates();
+        report.limitations.push(format!(
+            "Mined candidates come from a model reading the review comments on {} merged pull requests of {}; each cites at least two comments on two pull requests. They never affect the gate and need a person's approval like any candidate.",
+            mined.merged_pull_requests_read, mined.repository
+        ));
+    }
+    Ok(())
 }
 
 pub fn rule_candidates(workspace: &Workspace) -> Result<crate::rule_candidates::CandidateReport> {
@@ -1951,10 +1966,14 @@ pub fn rule_candidates_from(
     Ok(report)
 }
 
-/// What people did with Vee's threads on the source's closed pull requests.
-fn pull_request_feedback(
+/// The conversation reader for `source`, its repository and Vee's login.
+fn pull_request_conversations(
     source: &PullRequestSource,
-) -> Result<crate::pr_feedback::PullRequestFeedback> {
+) -> Result<(
+    Box<dyn vee_hosting::PullRequestConversationProvider>,
+    vee_hosting::RepositoryRef,
+    String,
+)> {
     let api_base = if source.api_base.ends_with('/') {
         source.api_base.clone()
     } else {
@@ -1987,7 +2006,79 @@ fn pull_request_feedback(
         host,
         full_name: source.repository.clone(),
     };
+    Ok((provider, repository, actor_login))
+}
+
+/// What people did with Vee's threads on the source's closed pull requests.
+fn pull_request_feedback(
+    source: &PullRequestSource,
+) -> Result<crate::pr_feedback::PullRequestFeedback> {
+    let (provider, repository, actor_login) = pull_request_conversations(source)?;
     crate::pr_feedback::collect(&*provider, &repository, &actor_login, source.limit)
+}
+
+/// Propose rules from the review comments on the source's merged pull
+/// requests, with the team's mining instructions, and save them as
+/// candidates (ADR 0057). `instructions` replaces
+/// `rule_mining.instructions` for one run.
+pub fn mine_rules(
+    workspace: &Workspace,
+    source: &PullRequestSource,
+    instructions: Option<&str>,
+) -> Result<crate::rule_mining::MiningReport> {
+    let config = workspace.effective_config(None)?;
+    if config.offline {
+        return Err(configuration_failure(
+            "offline mode prevents reading pull requests to mine rules",
+        ));
+    }
+    let mining = config.rule_mining.clone().unwrap_or_default();
+    let instructions = crate::rule_mining::team_instructions(&mining.instructions, instructions)
+        .map_err(|error| usage_failure(error.to_string()))?;
+    let reviewer_id = match &mining.reviewer {
+        Some(reviewer) => reviewer.clone(),
+        None => crate::pr_commands::task_reviewer(&config)?,
+    };
+    let (provider, repository, actor_login) = pull_request_conversations(source)?;
+    let corpus = crate::rule_mining::collect(&*provider, &repository, &actor_login, source.limit)?;
+    let (rules, rules_dropped, model) = if corpus.comments.is_empty() {
+        (Vec::new(), 0, None)
+    } else {
+        let snapshot_id = vee_core::digest(&serde_json::to_vec(&corpus)?);
+        let result = crate::run_provider_task(
+            crate::ProviderTaskRequest {
+                root: workspace.root(),
+                snapshot_id: &snapshot_id,
+                config: &config,
+                reviewer_id: &reviewer_id,
+                task_instructions: crate::rule_mining::MINING_INSTRUCTIONS,
+                context: crate::rule_mining::context(&repository.full_name, &corpus, &instructions),
+                output_schema: crate::rule_mining::output_schema(),
+            },
+            &crate::CliReviewProvider,
+        )
+        .map_err(anyhow::Error::msg)?;
+        let (rules, dropped) = crate::rule_mining::checked_rules(&corpus, &result.output);
+        (rules, dropped, result.model)
+    };
+    let report = crate::rule_mining::MiningReport {
+        schema_version: 1,
+        repository: repository.full_name.clone(),
+        host: repository.host.clone(),
+        provider: source.provider.clone(),
+        pull_requests_read: corpus.pull_requests_read,
+        merged_pull_requests_read: corpus.merged_pull_requests_read,
+        comments_sent: corpus.comments.len(),
+        truncated: corpus.truncated,
+        reviewer_id,
+        model,
+        instructions_digest: (!instructions.is_empty())
+            .then(|| vee_core::digest(instructions.as_bytes())),
+        rules,
+        rules_dropped,
+    };
+    crate::rule_mining::save(workspace.root(), &report)?;
+    Ok(report)
 }
 
 fn add_pull_request_candidates(
@@ -2060,6 +2151,7 @@ pub fn approve_rule(
         .candidates
         .iter()
         .chain(&report.weak_candidates)
+        .chain(&report.mined_candidates)
         .find(|candidate| candidate.candidate_id == request.candidate_id)
         .ok_or_else(|| {
             usage_failure(

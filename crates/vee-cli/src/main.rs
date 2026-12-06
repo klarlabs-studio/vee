@@ -611,6 +611,20 @@ impl PullRequestFeedbackArgs {
 
 #[derive(Subcommand)]
 enum RulesCommand {
+    /// Propose rules from the review comments people wrote on merged pull
+    /// requests, with the configured reviewer's model (ADR 0057). The
+    /// proposals are saved as candidates and need `vee rules approve`.
+    Mine {
+        #[command(flatten)]
+        pull_requests: PullRequestFeedbackArgs,
+        /// What to look for and what to leave out, for this run only;
+        /// replaces `rule_mining.instructions` in .vee.yaml.
+        #[arg(long)]
+        instructions: Option<String>,
+        /// Output format.
+        #[arg(long, value_enum, default_value = "text")]
+        output: Output,
+    },
     /// List rule candidates mined from repeated human feedback, and with
     /// --pull-requests, weak candidates from what people did on pull requests.
     Candidates {
@@ -2645,6 +2659,25 @@ fn run() -> Result<u8> {
             Ok(0)
         }
         Command::Rules { command } => match command {
+            RulesCommand::Mine {
+                pull_requests,
+                instructions,
+                output,
+            } => {
+                let source = pull_requests.source().ok_or_else(|| {
+                    usage_failure("vee rules mine needs --pull-requests OWNER/REPO")
+                })?;
+                let report = operations::mine_rules(
+                    &operations::Workspace::discover(crate::local_stores())?,
+                    &source,
+                    instructions.as_deref(),
+                )?;
+                match output {
+                    Output::Json => emit_json(&report)?,
+                    Output::Text => print_view(&report)?,
+                }
+                Ok(0)
+            }
             RulesCommand::Candidates {
                 pull_requests,
                 output,
