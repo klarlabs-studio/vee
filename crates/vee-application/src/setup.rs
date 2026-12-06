@@ -360,9 +360,9 @@ name: Vee review
 on:
   pull_request:
   # `@vee review`, `status`, `explain`, `dismiss`, `waive` and `help` in
-  # pull request comments.
+  # pull request comments; `edited` for the author's self-review box.
   issue_comment:
-    types: [created]
+    types: [created, edited]
   pull_request_review_comment:
     types: [created]
 permissions:
@@ -395,8 +395,11 @@ jobs:
     if: >-
       github.event_name != 'pull_request'
       && (github.event.issue.pull_request || github.event.pull_request)
-      && contains(github.event.comment.body, '@vee')
-      && github.event.comment.user.type != 'Bot'
+      && ((github.event.action == 'created'
+           && contains(github.event.comment.body, '@vee')
+           && github.event.comment.user.type != 'Bot')
+          || (github.event.action == 'edited'
+           && contains(github.event.comment.body, 'vee:self-review')))
     concurrency:
       group: vee-command-${{{{ github.event.issue.number || github.event.pull_request.number }}}}
       cancel-in-progress: false

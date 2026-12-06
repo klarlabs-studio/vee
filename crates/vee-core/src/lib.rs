@@ -2873,6 +2873,21 @@ policy_profiles:
     }
 
     #[test]
+    fn requiring_self_review_needs_the_checkbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let load = |yaml: &str| {
+            std::fs::write(&file, format!("version: 1\n{yaml}")).unwrap();
+            RepositoryConfig::load(&file)
+        };
+        let config = load("self_review: true\napproval:\n  require_self_review: true\n").unwrap();
+        assert!(config.self_review && config.approval.require_self_review);
+        assert!(load("approval:\n  require_self_review: true\n")
+            .unwrap_err()
+            .contains("self_review: true"));
+    }
+
+    #[test]
     fn approval_seats_name_paths_a_count_and_who_counts() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(".vee.yaml");
@@ -3694,6 +3709,10 @@ pub struct RepositoryConfig {
     /// How `vee rules mine` mines rules from merged pull requests (ADR 0057).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule_mining: Option<RuleMiningConfig>,
+    /// On GitHub, ask the pull request's author to confirm, with a checkbox
+    /// in Vee's summary, that they read the findings (ADR 0059).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub self_review: bool,
     /// Guards on when a passing change is eligible for approval without a
     /// human. Absent when unset, so existing configuration digests stay the same.
     #[serde(default, skip_serializing_if = "ApprovalConfig::is_unset")]
@@ -3811,6 +3830,10 @@ pub struct ApprovalConfig {
     /// that many people approve the current head (ADR 0058).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub seats: Vec<ApprovalSeat>,
+    /// Approve only once the pull request's author confirmed they read the
+    /// findings for the current head; needs `self_review: true` (ADR 0059).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_self_review: bool,
     /// Natural-language conditions a reviewer's model checks; a change for
     /// which one holds needs a person (ADR 0035). Never part of the gate.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -5135,6 +5158,12 @@ impl RepositoryConfig {
         }
         validate_approval_conditions(&config.approval)?;
         validate_approval_seats(&config.approval.seats)?;
+        if config.approval.require_self_review && !config.self_review {
+            return Err(
+                "approval.require_self_review needs self_review: true, so the author has a box to tick"
+                    .into(),
+            );
+        }
         if let Some(reviewer) = &config.approval.condition_reviewer {
             if !config.reviewers.contains_key(reviewer) {
                 return Err(format!(

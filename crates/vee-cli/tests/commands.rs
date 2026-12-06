@@ -91,6 +91,8 @@ struct State {
     reviews: Vec<serde_json::Value>,
     /// The pull request's files, when a test needs another diff.
     files: Option<serde_json::Value>,
+    /// Every check run created: its name, and its conclusion or status.
+    named_checks: Vec<(String, String)>,
 }
 
 impl State {
@@ -324,6 +326,14 @@ fn respond(state: &Mutex<State>, line: &str, body: &str, base: &str, head: &str)
             state
                 .checks
                 .push(request["conclusion"].as_str().unwrap_or("").to_owned());
+            state.named_checks.push((
+                request["name"].as_str().unwrap_or("").to_owned(),
+                request["conclusion"]
+                    .as_str()
+                    .or(request["status"].as_str())
+                    .unwrap_or("")
+                    .to_owned(),
+            ));
             json(serde_json::json!({"id": 1234}))
         }
         ("POST", "/graphql") | ("POST", "/api/graphql") => {
@@ -2574,6 +2584,180 @@ fn approval_waits_until_the_seats_for_changed_paths_are_filled() {
         .collect();
     assert_eq!(approvals.len(), 1);
     assert_eq!(approvals[0]["commit_id"], head.as_str());
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+}
+
+/// With `self_review: true`, Vee's summary carries a box only the pull
+/// request's author may tick; the "Vee self-review" check and the
+/// `self_review` approval stage follow it (ADR 0059).
+#[test]
+fn the_author_confirms_reading_the_findings_and_only_the_author_can() {
+    use std::os::unix::fs::PermissionsExt;
+    let outside = tempfile::tempdir().unwrap();
+    let provider = outside.path().join("provider");
+    std::fs::write(
+        &provider,
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"schema_version\":1,\"findings\":[]}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "pub fn initial() {}\n").unwrap();
+    std::fs::write(root.join("reviewer.md"), "Review the change.\n").unwrap();
+    std::fs::write(
+        root.join(".vee.yaml"),
+        format!(
+            "version: 1\noffline: false\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\nself_review: true\napproval:\n  max_risk: elevated\n  mode: enforce\n  require_self_review: true\n",
+            provider.display()
+        ),
+    )
+    .unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    let base = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["checkout", "-q", "-b", "feature"]);
+    std::fs::write(root.join("src/lib.rs"), "pub fn changed() {}\n").unwrap();
+    git(root, &["commit", "-qam", "change"]);
+    let head = git(root, &["rev-parse", "HEAD"]);
+
+    let state = Arc::new(Mutex::new(State::default()));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = serve(
+        listener,
+        stop.clone(),
+        state.clone(),
+        base.clone(),
+        head.clone(),
+    );
+    let github =
+        |command: &mut std::process::Command, event_name: &str, event: &serde_json::Value| {
+            let path = outside.path().join(format!("{event_name}.json"));
+            std::fs::write(&path, event.to_string()).unwrap();
+            command
+                .env("GITHUB_ACTIONS", "true")
+                .env("GITHUB_EVENT_NAME", event_name)
+                .env("GITHUB_EVENT_PATH", &path)
+                .env("GITHUB_REPOSITORY", "team/repo")
+                .env("GITHUB_SERVER_URL", "http://127.0.0.1")
+                .env("GITHUB_API_URL", format!("http://{address}"))
+                .env("GH_TOKEN", "fixture-token")
+                .current_dir(root);
+        };
+    let run_ci = || {
+        let mut command = vee();
+        command.args(["ci", "run", "--approve", "--output", "json"]);
+        github(
+            &mut command,
+            "pull_request",
+            &serde_json::json!({"pull_request": {"number": 9, "user": {"login": "ana"}, "base": {"sha": base}, "head": {"sha": head}}}),
+        );
+        let output = command.output().unwrap();
+        assert!(
+            output.status.code().is_some_and(|code| code <= 1),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let summary = || {
+        state
+            .lock()
+            .unwrap()
+            .conversation
+            .iter()
+            .find(|c| c["body"].as_str().unwrap().contains("<!-- vee:summary -->"))
+            .cloned()
+            .unwrap()
+    };
+    let self_review_checks = || {
+        state
+            .lock()
+            .unwrap()
+            .named_checks
+            .iter()
+            .filter(|(name, _)| name == "Vee self-review")
+            .map(|(_, state)| state.clone())
+            .collect::<Vec<_>>()
+    };
+    // Someone ticks the box: GitHub edits Vee's comment and names the editor.
+    let tick = |sender: &str, ticked: bool| {
+        let comment = summary();
+        let body = comment["body"].as_str().unwrap();
+        let body = if ticked {
+            body.replacen("- [ ] @ana", "- [x] @ana", 1)
+        } else {
+            body.replacen("- [x] @ana", "- [ ] @ana", 1)
+        };
+        for stored in state.lock().unwrap().conversation.iter_mut() {
+            if stored["id"] == comment["id"] {
+                stored["body"] = body.clone().into();
+            }
+        }
+        let mut command = vee();
+        command.args(["ci", "command", "--output", "json"]);
+        let mut edited = comment.clone();
+        edited["body"] = body.into();
+        github(
+            &mut command,
+            "issue_comment",
+            &serde_json::json!({
+                "action": "edited",
+                "issue": {"number": 9, "user": {"login": "ana"}, "pull_request": {}},
+                "comment": edited,
+                "sender": {"login": sender, "type": "User"},
+            }),
+        );
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+
+    // 1. The review asks the author; Vee waits for them before approving.
+    let run = run_ci();
+    assert_eq!(run["gate"], "pass", "{run:#}");
+    assert_eq!(run.get("approval_review_id"), None, "{run:#}");
+    let body = summary()["body"].as_str().unwrap().to_owned();
+    assert!(
+        body.contains("- [ ] @ana: I read Vee's findings for"),
+        "{body}"
+    );
+    assert_eq!(self_review_checks(), ["in_progress"]);
+
+    // 2. Someone else's tick is put back, and nothing is recorded.
+    let refused = tick("mallory", true);
+    assert_eq!(refused["self_review"]["outcome"], "restored", "{refused:#}");
+    assert!(summary()["body"].as_str().unwrap().contains("- [ ] @ana"));
+    assert_eq!(self_review_checks(), ["in_progress"]);
+
+    // 3. The author's tick is recorded and turns the check green.
+    let confirmed = tick("ana", true);
+    assert_eq!(
+        confirmed["self_review"]["outcome"], "confirmed",
+        "{confirmed:#}"
+    );
+    let record = vee_application::incremental::decode(summary()["body"].as_str().unwrap()).unwrap();
+    assert_eq!(record.self_review.unwrap().author, "ana");
+    assert_eq!(self_review_checks(), ["in_progress", "success"]);
+
+    // 4. The next review keeps the confirmation for this head, and Vee approves.
+    let run = run_ci();
+    assert!(run.get("approval_review_id").is_some(), "{run:#}");
+    assert!(summary()["body"].as_str().unwrap().contains("- [x] @ana"));
+    assert_eq!(
+        self_review_checks().last().map(String::as_str),
+        Some("success")
+    );
     stop.store(true, Ordering::SeqCst);
     server.join().unwrap();
 }

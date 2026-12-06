@@ -97,6 +97,13 @@ pub fn evaluate_approval(
     stages.push(owners_stage(root, guards, &review.change_set));
     stages.extend(owner_approvals_pending(guards));
     stages.extend(approval_seats_pending(guards));
+    stages.extend(guards.require_self_review.then(|| {
+        stage(
+            SELF_REVIEW_STAGE,
+            false,
+            "approval.require_self_review is set; the author's confirmation is read from the pull request by `vee ci run`.",
+        )
+    }));
     stages.push(if policy.allows_automatic_approval() {
         stage("policy", true, "The policy allows approval without a person.")
     } else {
@@ -369,6 +376,30 @@ pub fn owner_approvals_stage(
 }
 
 pub const APPROVAL_SEATS_STAGE: &str = "approval_seats";
+pub const SELF_REVIEW_STAGE: &str = "self_review";
+
+/// Whether the pull request's author confirmed, for `head_oid`, that they
+/// read Vee's findings (ADR 0059).
+pub fn self_review_stage(
+    confirmation: Option<&crate::incremental::SelfReview>,
+    head_oid: &str,
+) -> ApprovalStage {
+    match confirmation.filter(|confirmation| confirmation.head_oid == head_oid) {
+        Some(confirmation) => stage(
+            SELF_REVIEW_STAGE,
+            true,
+            format!(
+                "@{} confirmed they read the findings for this head.",
+                confirmation.author
+            ),
+        ),
+        None => stage(
+            SELF_REVIEW_STAGE,
+            false,
+            "Waiting for the author to tick the self-review box in Vee's summary for this head.",
+        ),
+    }
+}
 
 /// Until the host says who approved, seats cannot pass; `vee ci run`
 /// replaces this stage with [`approval_seats_stage`].

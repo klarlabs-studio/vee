@@ -638,6 +638,7 @@ mod tests {
                 files: Default::default(),
                 findings: vec![],
                 approvals: vec![],
+                self_review: None,
             };
             Ok(vec![
                 thread("1", "find_000000000001", "style"),

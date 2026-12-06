@@ -232,6 +232,7 @@ pub(crate) fn verify_shared(
         findings: serde_json::from_value(predicate["findings"].clone())
             .map_err(|error| format!("the signed review's findings do not read: {error}"))?,
         approvals: Vec::new(),
+        self_review: None,
     };
     Ok((signer, record))
 }

@@ -500,6 +500,27 @@ Vee reviews an opened pull request, a push to its source branch, and a
 change of its target branch. It acknowledges other events without
 reviewing.
 
+## Author self-review
+
+With `self_review: true` in `.vee.yaml`, Vee's summary on a GitHub pull
+request ends with a box for the pull request's author
+([ADR 0059](../adr/0059-author-self-review.md)):
+
+> - [ ] @ana: I read Vee's findings for `abc1234`.
+
+- Ticking it edits Vee's comment. The `vee-command` job (`issue_comment`
+  with `types: [created, edited]`, as `vee init --ci github` writes it)
+  checks that GitHub names the pull request's author as the editor, records
+  the confirmation for that head, and turns the **Vee self-review** check
+  green. Anyone else's tick is put back.
+- A push asks again: the confirmation is for the head it was given on.
+- Make **Vee self-review** a required check in branch protection to require
+  it before merging.
+- `approval.require_self_review: true` also makes Vee's own approval wait
+  for it.
+
+Self-review never changes the gate.
+
 ## Gitea and Forgejo
 
 Vee talks to a Gitea (1.20 or later) or Forgejo server as the `gitea`

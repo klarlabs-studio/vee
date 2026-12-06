@@ -3972,6 +3972,43 @@ fn run() -> Result<u8> {
                     output,
                 },
         } => {
+            // The author ticking or clearing the self-review box in Vee's
+            // summary (ADR 0059).
+            if let Some(edit) =
+                vee_application::self_review::detect_edit(&|name| std::env::var(name).ok())?
+            {
+                let actor = actor_login
+                    .clone()
+                    .unwrap_or_else(|| "github-actions[bot]".to_owned());
+                let host = vee_application::hosting::conversation_provider(
+                    "github",
+                    &edit.api_base,
+                    &edit.token_env,
+                    &actor,
+                )?;
+                let handled =
+                    vee_application::self_review::handle_edit(&*host, &edit, &actor, &|check| {
+                        vee_application::self_review::publish_github_check(
+                            &edit.api_base,
+                            &edit.token_env,
+                            check,
+                        )
+                    })?;
+                let value = serde_json::json!({ "self_review": handled });
+                match output {
+                    Output::Json => emit_json(&value)?,
+                    Output::Text => match &handled {
+                        Some(result) => println!(
+                            "Self-review box for {}: {:?} (edited by {})",
+                            &result.head_oid[..result.head_oid.len().min(7)],
+                            result.outcome,
+                            result.sender
+                        ),
+                        None => println!("The edited comment is not Vee's summary."),
+                    },
+                }
+                return Ok(0);
+            }
             let Some(event) =
                 vee_application::pr_commands::detect_comment(&|name| std::env::var(name).ok())?
             else {

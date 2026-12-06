@@ -36,6 +36,9 @@ pub struct CiPullRequest {
     pub token_env: String,
     /// The account Vee publishes as, when the CI system determines it.
     pub actor_login: Option<String>,
+    /// The pull request's author, when the CI system reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
 }
 
 /// Detect the pull request this CI job runs for. `env` reads one environment
@@ -126,6 +129,10 @@ fn detect_github(set: &dyn Fn(&str) -> Option<String>) -> Result<CiPullRequest> 
         },
         // The workflow's GITHUB_TOKEN acts as this bot account.
         actor_login: Some("github-actions[bot]".into()),
+        author: event
+            .pointer("/pull_request/user/login")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
     })
 }
 
@@ -155,6 +162,7 @@ fn detect_gitlab(set: &dyn Fn(&str) -> Option<String>) -> Result<CiPullRequest> 
         head_oid,
         token_env: "GL_TOKEN".into(),
         actor_login: None,
+        author: None,
     })
 }
 
@@ -524,6 +532,14 @@ pub(crate) fn publish(
         },
     )?;
     let gate = publication.gate.unwrap_or(review.gate.status);
+    // The author's confirmation that they read the findings, kept only for
+    // the head it was given for (ADR 0059).
+    let self_review_on =
+        pull_request.provider == "github" && workspace.effective_config(None)?.self_review;
+    let confirmed = earlier_record
+        .as_ref()
+        .and_then(|record| record.self_review.clone())
+        .filter(|confirmation| self_review_on && confirmation.head_oid == pull_request.head_oid);
     let mut labels = Vec::new();
     let mut approval_review_id = None;
     let mut verdict = None;
@@ -553,7 +569,10 @@ pub(crate) fn publish(
                 &review,
                 &pull_request.head_oid,
                 actor_login.as_deref().unwrap_or_default(),
-                earlier_verdicts,
+                EarlierOnPullRequest {
+                    verdicts: earlier_verdicts,
+                    self_review: confirmed.as_ref(),
+                },
             ) {
                 Ok((approved, given)) => {
                     approval_review_id = given;
@@ -590,10 +609,26 @@ pub(crate) fn publish(
                 approvals,
                 existing: summary.as_ref(),
                 walkthrough: walkthrough.as_ref(),
+                self_review: self_review_on
+                    .then(|| (pull_request.author.clone(), confirmed.clone())),
             },
         ) {
             // The next review is then a full one.
             eprintln!("warning: Vee's summary comment was not updated: {error:#}");
+        }
+        if self_review_on {
+            let check = crate::self_review::check_run(
+                &reference,
+                &pull_request.head_oid,
+                confirmed.as_ref(),
+            );
+            if let Err(error) = crate::self_review::publish_github_check(
+                &pull_request.api_base,
+                &pull_request.token_env,
+                check,
+            ) {
+                eprintln!("warning: the self-review check was not published: {error:#}");
+            }
         }
     } else if options.labels || options.approve {
         eprintln!(
@@ -702,6 +737,14 @@ fn apply_labels(
     Ok(std::iter::once(gate).chain(risk).chain(topics).collect())
 }
 
+/// What Vee's summary on the pull request recorded before this run.
+struct EarlierOnPullRequest<'a> {
+    /// Vee's approval verdicts, oldest first.
+    verdicts: &'a [crate::incremental::ApprovalVerdict],
+    /// The author's self-review confirmation for the current head.
+    self_review: Option<&'a crate::incremental::SelfReview>,
+}
+
 /// Decide whether `head_oid` may be approved without a person. In
 /// `approval.mode: enforce`, approve it when it may, and withdraw Vee's
 /// approvals of other heads, or of this one when it may not. In observe
@@ -713,8 +756,12 @@ fn apply_approval(
     review: &crate::ReviewResult,
     head_oid: &str,
     actor_login: &str,
-    earlier: &[crate::incremental::ApprovalVerdict],
+    earlier: EarlierOnPullRequest<'_>,
 ) -> Result<(crate::incremental::ApprovalVerdict, Option<String>)> {
+    let EarlierOnPullRequest {
+        verdicts: earlier,
+        self_review,
+    } = earlier;
     let review_id = review.review_id.as_str();
     let guards = workspace.effective_config(None)?.approval;
     let mut classification = None;
@@ -763,6 +810,14 @@ fn apply_approval(
                 &is_member,
             ));
         }
+        eligibility.eligible = eligibility.stages.iter().all(|stage| stage.passed);
+    }
+    if guards.require_self_review {
+        let stage = crate::approval::self_review_stage(self_review, head_oid);
+        eligibility
+            .stages
+            .retain(|existing| existing.id != stage.id);
+        eligibility.stages.push(stage);
         eligibility.eligible = eligibility.stages.iter().all(|stage| stage.passed);
     }
     let enforce = guards.enforces();
@@ -962,6 +1017,9 @@ struct SummaryUpdate<'a> {
     approvals: Vec<crate::incremental::ApprovalVerdict>,
     existing: Option<&'a vee_hosting::ConversationComment>,
     walkthrough: Option<&'a WalkthroughInputs>,
+    /// With `self_review: true`: the pull request's author and their
+    /// confirmation for this head, if given (ADR 0059).
+    self_review: Option<(Option<String>, Option<crate::incremental::SelfReview>)>,
 }
 
 fn publish_summary(
@@ -976,7 +1034,15 @@ fn publish_summary(
         approvals,
         existing,
         walkthrough,
+        self_review,
     } = update;
+    let self_review_section = self_review.as_ref().map(|(author, confirmed)| {
+        crate::self_review::section(
+            author.as_deref(),
+            &pull_request.head_oid,
+            confirmed.is_some(),
+        )
+    });
     let record = crate::incremental::ReviewRecord {
         schema_version: 1,
         repository: pull_request.repository.clone(),
@@ -992,6 +1058,7 @@ fn publish_summary(
             .clone()
             .unwrap_or_else(|| review.findings.clone()),
         approvals,
+        self_review: self_review.and_then(|(_, confirmed)| confirmed),
     };
     let approval = record
         .approvals
@@ -1005,6 +1072,7 @@ fn publish_summary(
         approval,
         encoded.clone(),
         None,
+        self_review_section.as_deref(),
     );
     let walkthrough = walkthrough.and_then(|inputs| {
         let budget = MAX_SUMMARY_CHARS.saturating_sub(without.chars().count() + 4);
@@ -1027,6 +1095,7 @@ fn publish_summary(
             approval,
             encoded,
             Some(&section),
+            self_review_section.as_deref(),
         ),
         None => without,
     };
@@ -1049,6 +1118,7 @@ fn summary_text(
     approval: Option<&crate::incremental::ApprovalVerdict>,
     record: Option<String>,
     walkthrough: Option<&str>,
+    self_review: Option<&str>,
 ) -> String {
     let short = |oid: &str| oid.chars().take(7).collect::<String>();
     let verdict = match gate {
@@ -1089,6 +1159,10 @@ fn summary_text(
     if let Some(walkthrough) = walkthrough {
         text.push_str("\n\n");
         text.push_str(walkthrough);
+    }
+    if let Some(self_review) = self_review {
+        text.push_str("\n\n");
+        text.push_str(self_review);
     }
     text.push_str(
         "\n\n<sub>Vee updates this comment after each review. Comment `@vee review` to review the whole change again.</sub>\n\n",
@@ -1254,6 +1328,7 @@ mod tests {
                 head_oid: "b".repeat(40),
                 token_env: "GH_TOKEN".into(),
                 actor_login: Some("github-actions[bot]".into()),
+                author: None,
             }
         );
 

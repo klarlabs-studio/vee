@@ -48,6 +48,7 @@ pub mod rule_candidates;
 pub mod rule_mining;
 pub mod sarif;
 pub mod security_presets;
+pub mod self_review;
 pub mod session;
 pub mod setup;
 pub mod shared_review;

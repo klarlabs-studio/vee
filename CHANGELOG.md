@@ -6,6 +6,16 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Author self-review on GitHub
+
+- `self_review: true` adds a box to Vee's summary that the pull request's
+  author ticks to confirm they read the findings. Only the author's tick
+  counts (GitHub names the editor); anyone else's is put back. A
+  "Vee self-review" check turns green on the author's confirmation for the
+  current head, and `approval.require_self_review` makes Vee's approval
+  wait for it. `vee init --ci github` now listens for edited comments
+  (ADR 0059).
+
 ### ast-grep preset
 
 - `vee init` sets up ast-grep as a trusted analyzer for a repository with

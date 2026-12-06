@@ -206,6 +206,18 @@ pub struct ReviewRecord {
     /// `--approve` (ADR 0025).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approvals: Vec<ApprovalVerdict>,
+    /// The author's confirmation that they read the findings, for one head
+    /// (ADR 0059).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub self_review: Option<SelfReview>,
+}
+
+/// The pull request's author confirmed, by ticking the box in Vee's
+/// summary, that they read Vee's findings for `head_oid` (ADR 0059).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelfReview {
+    pub head_oid: String,
+    pub author: String,
 }
 
 /// Verdicts kept in a record; older ones are dropped first.
@@ -413,6 +425,19 @@ fn encode_exactly(record: &ReviewRecord) -> Option<String> {
     (encoded.len() <= MAX_RECORD_CHARS).then(|| format!("{RECORD_MARKER}{encoded} -->"))
 }
 
+/// `body` with its record replaced by `record`, or `None` when the body
+/// has no record or the new one does not fit.
+pub fn replace(body: &str, record: &ReviewRecord) -> Option<String> {
+    let start = body.find(RECORD_MARKER)?;
+    let end = start + body[start..].find(" -->")? + " -->".len();
+    Some(format!(
+        "{}{}{}",
+        &body[..start],
+        encode(record)?,
+        &body[end..]
+    ))
+}
+
 /// The record in a comment's body, if it has a valid one.
 pub fn decode(body: &str) -> Option<ReviewRecord> {
     let start = body.find(RECORD_MARKER)? + RECORD_MARKER.len();
@@ -473,6 +498,7 @@ mod tests {
                 ]),
                 findings,
                 approvals: vec![],
+                self_review: None,
             },
         }
     }

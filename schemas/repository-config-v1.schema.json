@@ -121,6 +121,11 @@
     "hosting": {
       "$ref": "#/$defs/hosting"
     },
+    "self_review": {
+      "type": "boolean",
+      "default": false,
+      "description": "On GitHub, add a box to Vee's summary that the pull request's author ticks to confirm they read the findings, and a 'Vee self-review' check that turns green when they do. Only the author's tick counts (ADR 0059)."
+    },
     "rule_mining": {
       "type": "object",
       "additionalProperties": false,
@@ -230,6 +235,7 @@
           }
         },
         "condition_reviewer": { "type": "string", "minLength": 1, "description": "The reviewer whose model classifies the conditions; the review's first reviewer when unset." },
+        "require_self_review": { "type": "boolean", "default": false, "description": "Approve only once the pull request's author ticked the self-review box in Vee's summary for the current head; needs self_review: true (ADR 0059)." },
         "require_owner_approval": { "type": "boolean", "default": false, "description": "Approve only once, for every changed file CODEOWNERS on the base assigns, one of its owners has approved the current head; owners that are teams are checked for membership, and email owners cannot be matched (ADR 0034)." },
         "seats": {
           "type": "array",
