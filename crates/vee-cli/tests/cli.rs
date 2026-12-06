@@ -11131,6 +11131,22 @@ fn a_review_reads_a_confluence_page_as_untrusted_context() {
     fs::write(root.join("retry.rs"), "pub fn tries() -> u32 { 9 }\n").unwrap();
 
     let page = "https://acme.atlassian.net/wiki/spaces/ENG/pages/123/Retry+policy";
+    // A site named only by the shared repository configuration gets no token.
+    let untrusted = vee()
+        .args(["review", "--working-tree", "--context-page", page])
+        .env("CONFLUENCE_API_TOKEN", "secret")
+        .env_remove("VEE_HOSTING_HOSTS")
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(!untrusted.status.success());
+    assert!(
+        String::from_utf8_lossy(&untrusted.stderr).contains("VEE_HOSTING_HOSTS"),
+        "{}",
+        String::from_utf8_lossy(&untrusted.stderr)
+    );
+    assert!(requests.lock().unwrap().is_empty());
+
     let output = vee()
         .args([
             "review",
@@ -11142,6 +11158,7 @@ fn a_review_reads_a_confluence_page_as_untrusted_context() {
         ])
         .env("CONFLUENCE_API_TOKEN", "secret")
         .env("CONFLUENCE_EMAIL", "ana@example.com")
+        .env("VEE_HOSTING_HOSTS", "acme.atlassian.net,127.0.0.1")
         .current_dir(root)
         .output()
         .unwrap();
@@ -11172,6 +11189,10 @@ fn a_review_reads_a_confluence_page_as_untrusted_context() {
         .args(["review", "--working-tree", "--context-page"])
         .arg("https://other.atlassian.net/wiki/spaces/ENG/pages/123/x")
         .env("CONFLUENCE_API_TOKEN", "secret")
+        .env(
+            "VEE_HOSTING_HOSTS",
+            "acme.atlassian.net,other.atlassian.net,127.0.0.1",
+        )
         .current_dir(root)
         .output()
         .unwrap();

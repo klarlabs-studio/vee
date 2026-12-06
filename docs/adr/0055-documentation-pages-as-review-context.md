@@ -27,9 +27,14 @@ search a space.
 - `notion`: the variable holding an integration token (`NOTION_TOKEN`).
   Vee reads the page and its first 100 blocks from `api.notion.com`.
 
-A Confluence URL on any other host is refused before a request is made, so
-a token only goes to the site it belongs to. Offline mode refuses
-`--context-page`.
+**Credentials stay where they belong.** `.vee.yaml` is shared, so it may
+only name allowlisted variables (`CONFLUENCE_API_TOKEN`,
+`CONFLUENCE_EMAIL`, `NOTION_TOKEN` or a `VEE_` variable). A Confluence URL
+on any other host than the configured site is refused before a request is
+made. Anyone can create an Atlassian site, so, as for Jira (ADR 0033),
+Vee sends a Confluence token only once the person running Vee lists the
+site, and any other API host, in `VEE_HOSTING_HOSTS`. Notion's token only
+goes to `https://api.notion.com/`. Offline mode refuses `--context-page`.
 
 **Untrusted and bounded.** Page text is kept as plain text, at most 64 KiB
 per page and 16 KiB per page in a reviewer request, marked

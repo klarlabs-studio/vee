@@ -20,6 +20,9 @@ change configuration and output contracts.
   and sends its text to reviewers as untrusted context. Pages on other
   hosts are refused before any request; the review records each page's
   URL, title and digest under `documentation_context` (ADR 0055).
+- `.vee.yaml`'s `documentation` may only name allowlisted credential
+  variables, and a Confluence token is sent only once the person running
+  Vee lists the site in `VEE_HOSTING_HOSTS`, as for Jira.
 
 ### Web search during review, opt-in and cited
 

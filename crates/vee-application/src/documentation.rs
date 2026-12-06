@@ -36,6 +36,8 @@ impl From<&DocumentPage> for DocumentationReference {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PageSource {
     pub provider: &'static str,
+    /// The site the page is on.
+    pub host: String,
     pub api_base: String,
     pub token_env: String,
     /// Confluence Cloud's email variable.
@@ -63,6 +65,7 @@ pub fn page_source(config: Option<&DocumentationConfig>, url: &str) -> Result<Pa
             }
             Ok(PageSource {
                 provider: "confluence",
+                host: confluence.host.to_ascii_lowercase(),
                 api_base: confluence
                     .api_base
                     .clone()
@@ -83,6 +86,7 @@ pub fn page_source(config: Option<&DocumentationConfig>, url: &str) -> Result<Pa
                 })?;
             Ok(PageSource {
                 provider: "notion",
+                host: "www.notion.so".into(),
                 api_base: NOTION_API.into(),
                 token_env: notion
                     .token_env
@@ -93,6 +97,33 @@ pub fn page_source(config: Option<&DocumentationConfig>, url: &str) -> Result<Pa
             })
         }
     }
+}
+
+/// Whether the token for `source` may be sent. Notion's goes only to its
+/// public API. A Confluence site is named by the shared repository
+/// configuration, and anyone can create one, so its host and API host must
+/// be listed in `VEE_HOSTING_HOSTS` by the person running Vee, as for Jira.
+pub fn check_destination(source: &PageSource, trusted: &[String]) -> Result<(), String> {
+    if source.provider == "notion" {
+        return if source.api_base == NOTION_API {
+            Ok(())
+        } else {
+            Err("a Notion token is only sent to https://api.notion.com/".into())
+        };
+    }
+    let api_host = url::Url::parse(&source.api_base)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_ascii_lowercase))
+        .ok_or_else(|| format!("the Confluence API base {} has no host", source.api_base))?;
+    for destination in [source.host.to_ascii_lowercase(), api_host] {
+        if !trusted.contains(&destination) {
+            return Err(format!(
+                "the repository configuration would send a Confluence token to {destination}; add that host to {} to allow it",
+                crate::work_items::TRUSTED_HOSTS_ENV
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn variable(name: &str) -> Result<String, String> {
@@ -116,6 +147,7 @@ pub fn fetch_pages(
     urls.iter()
         .map(|url| {
             let source = page_source(config, url)?;
+            check_destination(&source, &crate::work_items::trusted_hosts_from_env())?;
             let token = variable(&source.token_env)?;
             let read = |error: vee_hosting::HostingError| format!("reading {url}: {error}");
             match source.provider {
@@ -162,6 +194,7 @@ mod tests {
             confluence,
             PageSource {
                 provider: "confluence",
+                host: "acme.atlassian.net".into(),
                 api_base: "https://acme.atlassian.net/".into(),
                 token_env: "CONFLUENCE_API_TOKEN".into(),
                 user_env: Some("CONFLUENCE_EMAIL".into()),
@@ -201,6 +234,31 @@ mod tests {
             "{unconfigured}"
         );
         assert!(page_source(Some(&config), "https://example.com/page").is_err());
+    }
+
+    #[test]
+    fn a_confluence_token_goes_only_to_a_site_the_user_trusts() {
+        let config = config();
+        let source = page_source(
+            Some(&config),
+            "https://acme.atlassian.net/wiki/spaces/ENG/pages/123/Retry",
+        )
+        .unwrap();
+        // Named only by the shared repository configuration: refused.
+        let refused = check_destination(&source, &[]).unwrap_err();
+        assert!(refused.contains("VEE_HOSTING_HOSTS"), "{refused}");
+        assert!(check_destination(&source, &["acme.atlassian.net".into()]).is_ok());
+        // An API base elsewhere needs its own host trusted too.
+        let mut elsewhere = source.clone();
+        elsewhere.api_base = "https://collector.example/".into();
+        assert!(check_destination(&elsewhere, &["acme.atlassian.net".into()]).is_err());
+        // Notion's token only ever goes to Notion's API.
+        let notion = page_source(
+            Some(&config),
+            "https://www.notion.so/acme/Retry-0123456789abcdef0123456789abcdef",
+        )
+        .unwrap();
+        assert!(check_destination(&notion, &[]).is_ok());
     }
 
     #[test]

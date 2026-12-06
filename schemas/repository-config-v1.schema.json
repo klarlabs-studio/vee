@@ -124,7 +124,7 @@
     "documentation": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Where `vee review --context-page URL` reads documentation pages (ADR 0055). Page URLs must be on the named Confluence site or on Notion.",
+      "description": "Where `vee review --context-page URL` reads documentation pages (ADR 0055). Page URLs must be on the named Confluence site or on Notion. A Confluence token is sent only once the site is listed in VEE_HOSTING_HOSTS.",
       "properties": {
         "confluence": {
           "type": "object",

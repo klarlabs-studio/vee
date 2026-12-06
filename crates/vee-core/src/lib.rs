@@ -2842,6 +2842,47 @@ policy_profiles:
     }
 
     #[test]
+    fn documentation_names_only_documentation_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let load = |documentation: &str| {
+            std::fs::write(
+                &file,
+                format!("version: 1\ndocumentation: {documentation}\n"),
+            )
+            .unwrap();
+            RepositoryConfig::load(&file)
+        };
+        assert!(load(
+            "{ confluence: { host: acme.atlassian.net, user_env: CONFLUENCE_EMAIL }, notion: {} }"
+        )
+        .is_ok());
+        assert!(load("{ notion: { token_env: VEE_NOTION } }").is_ok());
+        for (documentation, expected) in [
+            (
+                "{ confluence: { host: acme.atlassian.net, token_env: AWS_SECRET_ACCESS_KEY } }",
+                "documentation credential",
+            ),
+            (
+                "{ confluence: { host: acme.atlassian.net, user_env: HOME } }",
+                "documentation credential",
+            ),
+            (
+                "{ notion: { token_env: GH_TOKEN } }",
+                "documentation credential",
+            ),
+            ("{ confluence: { host: \"evil/x\" } }", "host name"),
+            (
+                "{ confluence: { host: a.example, api_base: \"http://a.example/\" } }",
+                "HTTPS",
+            ),
+        ] {
+            let error = load(documentation).unwrap_err();
+            assert!(error.contains(expected), "{documentation}: {error}");
+        }
+    }
+
+    #[test]
     fn work_items_name_a_tracker_and_only_tracker_credentials() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(".vee.yaml");
@@ -4427,6 +4468,66 @@ pub fn is_hosting_credential_name(name: &str) -> bool {
     HOSTING_CREDENTIAL_NAMES.contains(&name) || name.starts_with("VEE_")
 }
 
+/// Credentials `documentation` may name (ADR 0055).
+pub const DOCUMENTATION_CREDENTIAL_NAMES: &[&str] =
+    &["CONFLUENCE_API_TOKEN", "CONFLUENCE_EMAIL", "NOTION_TOKEN"];
+
+fn validate_documentation(documentation: &DocumentationConfig) -> Result<(), String> {
+    let credential = |field: &str, value: Option<&str>| -> Result<(), String> {
+        match value {
+            Some(name)
+                if !(DOCUMENTATION_CREDENTIAL_NAMES.contains(&name) || name.starts_with("VEE_")) =>
+            {
+                Err(format!(
+                    "{field} must name a documentation credential (CONFLUENCE_API_TOKEN, CONFLUENCE_EMAIL, NOTION_TOKEN or a VEE_ variable)"
+                ))
+            }
+            _ => Ok(()),
+        }
+    };
+    if let Some(confluence) = &documentation.confluence {
+        let host = &confluence.host;
+        let valid = !host.is_empty()
+            && host.len() <= 253
+            && host
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b".-:".contains(&byte));
+        if !valid {
+            return Err("documentation.confluence.host must be a host name".into());
+        }
+        if let Some(api_base) = &confluence.api_base {
+            let url = url::Url::parse(api_base).map_err(|_| {
+                "documentation.confluence.api_base must be an absolute HTTPS URL".to_string()
+            })?;
+            let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+            if !(url.scheme() == "https" || url.scheme() == "http" && loopback)
+                || url.host().is_none()
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+            {
+                return Err("documentation.confluence.api_base must be an HTTPS URL without credentials, a query or a fragment".into());
+            }
+        }
+        credential(
+            "documentation.confluence.token_env",
+            confluence.token_env.as_deref(),
+        )?;
+        credential(
+            "documentation.confluence.user_env",
+            confluence.user_env.as_deref(),
+        )?;
+    }
+    if let Some(notion) = &documentation.notion {
+        credential(
+            "documentation.notion.token_env",
+            notion.token_env.as_deref(),
+        )?;
+    }
+    Ok(())
+}
+
 fn validate_work_items(tracker: &WorkItemsConfig) -> Result<(), String> {
     if !matches!(tracker.provider.as_str(), "jira" | "linear" | "monday") {
         return Err("work_items.provider must be jira, linear or monday".into());
@@ -4806,6 +4907,9 @@ impl RepositoryConfig {
         }
         if let Some(tracker) = &config.work_items {
             validate_work_items(tracker)?;
+        }
+        if let Some(documentation) = &config.documentation {
+            validate_documentation(documentation)?;
         }
         validate_approval_conditions(&config.approval)?;
         if let Some(reviewer) = &config.approval.condition_reviewer {
