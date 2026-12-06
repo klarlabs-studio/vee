@@ -351,6 +351,42 @@ when you run it in a clone. Use a full clone (`fetch-depth: 0`) in CI so
 the history is there
 ([ADR 0037](../adr/0037-detecting-reverted-merges.md)).
 
+## Pull requests with screenshots
+
+Vee reviews text. A changed image inside the review scope cannot be read,
+so it is listed in `unreviewed_paths`, and the gate is `incomplete`
+([ADR 0010](../adr/0010-unreviewed-changes-leave-the-gate-incomplete.md)).
+That is deliberate: Vee does not pass what it did not see.
+
+When a team attaches screenshots as evidence for UI or release work, keep
+them out of the code review scope, as narrowly as possible:
+
+```yaml
+review:
+  include: ["**"]
+  # One directory that holds only screenshots.
+  exclude: ["docs/assets/screenshots/**"]
+```
+
+or, for a single file:
+
+```yaml
+review:
+  exclude: ["docs/assets/copy-full-sha.jpg"]
+```
+
+- Name a directory that holds only images, or the exact files. A broad
+  pattern such as `docs/**` or `**/*.png` also drops files reviewers
+  should read, such as an SVG with script or a generated document.
+- Source in the same pull request is still in scope, so a reviewer that
+  cannot finish still leaves the gate `incomplete`.
+- The screenshots stay in the pull request for people to look at; Vee
+  only stops treating them as code it failed to read.
+
+The test `a_screenshot_bearing_change_completes_with_a_narrow_exclude` in
+`crates/vee-cli/tests/cli.rs` covers both cases: a source change with a
+screenshot is `incomplete` by default, and passes with the narrow exclude.
+
 ## Triage across repositories
 
 `vee triage` lists the open pull requests of one or more repositories as a

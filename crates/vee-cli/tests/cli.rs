@@ -10932,6 +10932,103 @@ fn review_effort_flag_sets_the_runs_per_reviewer_and_is_recorded_in_the_config_d
     assert!(!rejected.status.success());
 }
 
+/// Issue #95: a change with source and a screenshot fails closed under the
+/// default scope, and completes when the screenshot directory is excluded.
+#[cfg(unix)]
+#[test]
+fn a_screenshot_bearing_change_completes_with_a_narrow_exclude() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "user.name=Vee test",
+                "-c",
+                "user.email=vee@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("docs/assets")).unwrap();
+    let provider = root.join("provider");
+    fs::write(
+        &provider,
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"schema_version\":1,\"findings\":[]}'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(root.join("reviewer.md"), "Review the change.\n").unwrap();
+    fs::write(root.join(".gitignore"), "/.vee/\n/provider\n/reviewer.md\n").unwrap();
+    let config = |exclude: &str| {
+        format!(
+            "version: 1\nreview:\n{exclude}providers:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\n",
+            provider.display()
+        )
+    };
+    fs::write(root.join(".vee.yaml"), config("  include: ['**']\n")).unwrap();
+    fs::write(root.join("src/lib.rs"), "pub fn copy() {}\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+
+    // The pull request: a source change and the screenshot that shows it.
+    fs::write(root.join("src/lib.rs"), "pub fn copy_full_sha() {}\n").unwrap();
+    fs::write(
+        root.join("docs/assets/copy-full-sha.jpg"),
+        [
+            0xff, 0xd8, 0xff, 0xe0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1, 0xff, 0xd9,
+        ],
+    )
+    .unwrap();
+    let review = || {
+        let output = vee()
+            .args(["review", "--working-tree", "--output", "json"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        let review: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+        (output.status.code(), review)
+    };
+    let (_, default) = review();
+    assert_eq!(default["gate"]["status"], "incomplete", "{default:#}");
+    assert!(
+        default["unreviewed_paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|path| path == "docs/assets/copy-full-sha.jpg"),
+        "{default:#}"
+    );
+
+    // The guide's narrow scope: exclude the screenshot directory only.
+    fs::write(
+        root.join(".vee.yaml"),
+        config("  include: ['**']\n  exclude: ['docs/assets/**']\n"),
+    )
+    .unwrap();
+    let (code, narrow) = review();
+    assert_eq!(code, Some(0), "{narrow:#}");
+    assert_eq!(narrow["gate"]["status"], "pass", "{narrow:#}");
+    assert!(
+        narrow["unreviewed_paths"]
+            .as_array()
+            .is_none_or(|paths| paths.is_empty()),
+        "{narrow:#}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn reviewers_see_other_checkouts_that_use_what_the_change_defines() {

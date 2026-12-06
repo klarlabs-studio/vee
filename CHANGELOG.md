@@ -6,6 +6,13 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Pull requests with screenshots
+
+- The pull request guide shows how to keep screenshot evidence out of the
+  review scope with a narrow `review.exclude`, so a change with source and
+  screenshots completes while source stays in scope (#95). A test covers a
+  mixed change, `incomplete` by default and passing with the exclude.
+
 ### Goal presets in `vee init`
 
 - `vee init --goal velocity|precision|recall|balanced` sets the review
