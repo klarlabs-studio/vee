@@ -65,9 +65,10 @@
       "enum": [
         "low",
         "medium",
-        "high"
+        "high",
+        "auto"
       ],
-      "description": "This machine's review effort after init, when one is set."
+      "description": "This machine's review effort after init, when one is set; auto picks it from each change's risk tier."
     },
     "detection": {
       "$ref": "provider-detection-v1.schema.json"

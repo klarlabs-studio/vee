@@ -88,7 +88,8 @@ The installers check each archive against the checksum built into them. `VEE_DOW
 - **Do not advertise a registry package or an installer for Windows** until it is configured and tested.
 - **macOS:** the binaries are signed with a Developer ID and notarized, so Gatekeeper accepts them when they were downloaded in a browser. Windows binaries are not code-signed, so SmartScreen may warn about them.
 - **Signatures:** a release is signed with a maintainer key once `sha256.sum.sig` is attached to it. Until a maintainer signs it, its integrity rests on GitHub's provenance attestations and the published checksums. The installers check checksums, not the signature.
-- **Hosted acceptance is still open.** Hosted CI runs on Linux, macOS and Windows; the GitHub lifecycle acceptance runbook has not yet been run against a real repository.
+- **Hosted acceptance covers GitHub only.** Hosted CI runs on Linux, macOS and Windows. The GitHub lifecycle acceptance runbook passed against a real repository on 2026-12-02 ([record](acceptance/github-hosted-2026-12-02.md)). The other hosts (GitLab, Bitbucket Cloud and Data Center, Azure DevOps, Gerrit, Gitea and Forgejo) and the documentation, design and work-item connectors are tested against HTTP fixtures only; real-account acceptance for them is still open.
+- **0.2.0-alpha.1 is an alpha.** Its new features are tested against fixtures and fake providers, not yet against real accounts or models; configuration and JSON contracts may still change before 0.2.0.
 
 ## Latest clean-source acceptance
 

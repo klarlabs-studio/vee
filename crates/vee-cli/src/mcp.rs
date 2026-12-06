@@ -69,21 +69,24 @@ enum ReviewScope {
     Commit,
 }
 
-/// Review effort: low runs each reviewer once, medium three times, high five times.
+/// Review effort: low runs each reviewer once, medium three times, high five
+/// times; auto picks low, medium or high from the change's risk tier.
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum ReviewEffortInput {
     Low,
     Medium,
     High,
+    Auto,
 }
 
-impl From<ReviewEffortInput> for vee_core::ReviewEffort {
+impl From<ReviewEffortInput> for vee_core::EffortSetting {
     fn from(effort: ReviewEffortInput) -> Self {
         match effort {
             ReviewEffortInput::Low => Self::Low,
             ReviewEffortInput::Medium => Self::Medium,
             ReviewEffortInput::High => Self::High,
+            ReviewEffortInput::Auto => Self::Auto,
         }
     }
 }
@@ -496,6 +499,9 @@ fn run_review(
             hosting: Default::default(),
             progress,
             carried: None,
+            pull_request_history: None,
+            linked_items: Vec::new(),
+            context_pages: Vec::new(),
         },
         Some(cancellation),
     )
@@ -825,7 +831,7 @@ fn build_server(workspace: Workspace) -> Result<Server, mcp_rs::RegistrationErro
     viewed_tool!(server, workspace, "rule_effectiveness", "Rule effectiveness", read_only_tool(),
         "rule-effectiveness-v1",
         "Compare explicit category-matched feedback before and after approval activation; observational only. Same document as `vee rules effectiveness --output json`.",
-        |ws, input: RuleEffectivenessInput| operations::rule_effectiveness(&ws, input.approval_id.as_deref()));
+        |ws, input: RuleEffectivenessInput| operations::rule_effectiveness(&ws, input.approval_id.as_deref(), None));
 
     viewed_tool!(server, workspace, "check_setup", "Check setup", read_only_tool(),
         "doctor-report-v1",

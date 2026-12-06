@@ -18,13 +18,13 @@ inputs:
     description: The provider's API key. Pass it from a secret.
     required: true
   effort:
-    description: "Review effort: low runs each reviewer once, medium three times, high five times."
+    description: "Review effort: low runs each reviewer once, medium three times, high five times; auto picks one from the change's risk tier."
     default: medium
   approval:
     description: Also publish whether the change may be approved without a person.
     default: "false"
   labels:
-    description: Keep `vee:gate:*` and `vee:risk:*` labels on the pull request.
+    description: Keep `vee:gate:*`, `vee:risk:*` and `vee:topic:*` labels on the pull request.
     default: "false"
   approve:
     description: >-
@@ -39,6 +39,17 @@ inputs:
       Review the whole change on every push. By default, files whose change
       the last review covered are not reviewed again, and their findings are
       carried over.
+    default: "false"
+  history-pull-requests:
+    description: >-
+      Show each finding how earlier findings in its category fared on this
+      many recently closed pull requests (fixed, dismissed or reacted to),
+      from 0 to 50. It never affects the gate.
+    default: "0"
+  linked-context:
+    description: >-
+      Give reviewers the pull requests and issues the description links to
+      (up to five), as untrusted background.
     default: "false"
   describe:
     description: >-
@@ -110,6 +121,8 @@ runs:
         VEE_FULL_REVIEW: ${{ inputs.full-review }}
         VEE_POLICY_PROFILE: ${{ inputs.policy-profile }}
         VEE_DESCRIBE: ${{ inputs.describe }}
+        VEE_HISTORY_PULL_REQUESTS: ${{ inputs.history-pull-requests }}
+        VEE_LINKED_CONTEXT: ${{ inputs.linked-context }}
         VEE_LABELS: ${{ inputs.labels }}
         VEE_APPROVE: ${{ inputs.approve }}
         VEE_API_KEY: ${{ inputs.api-key }}
@@ -134,6 +147,12 @@ runs:
         fi
         if [ "$VEE_FULL_REVIEW" = "true" ] && [ "${args[1]}" = "run" ]; then
           args+=(--full)
+        fi
+        if [ "$VEE_LINKED_CONTEXT" = "true" ] && [ "${args[1]}" = "run" ]; then
+          args+=(--linked-context)
+        fi
+        if [ "$VEE_HISTORY_PULL_REQUESTS" != "0" ] && [ "${args[1]}" = "run" ]; then
+          args+=(--history-pull-requests "$VEE_HISTORY_PULL_REQUESTS")
         fi
         if [ "$VEE_DESCRIBE" = "true" ]; then
           args+=(--describe)

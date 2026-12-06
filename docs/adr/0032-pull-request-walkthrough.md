@@ -46,3 +46,14 @@ comment.
 - GitHub and GitLab both render Mermaid in comments.
 - The graph is as good as impact analysis: dynamic dispatch and runtime
   coupling are not drawn. The walkthrough says when coverage is incomplete.
+
+## Update: topics and review time
+
+The walkthrough also names the change's topics, from its changed paths
+(source, tests, docs, dependencies, ci, migrations, configuration), and an
+estimated review time from the changed lines at 300 lines an hour, the
+middle of the 200 to 400 lines an hour the SmartBear/Cisco study found
+reviewers keep up without losing defects. The rate is stated with the
+estimate, since it is an assumption and not a measurement of the team.
+With `--labels`, each topic is also a `vee:topic:*` label. Neither affects
+the gate.

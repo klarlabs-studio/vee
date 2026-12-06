@@ -25,7 +25,7 @@ variables:
   VEE_VERSION: latest
   VEE_PROVIDER: anthropic-api
   VEE_MODEL: ""
-  VEE_EFFORT: medium
+  VEE_EFFORT: medium  # low, medium, high, or auto (by the change's risk)
   VEE_APPROVAL: "false"
   # Keep vee:gate:* and vee:risk:* labels on the merge request.
   VEE_LABELS: "false"
@@ -36,6 +36,11 @@ variables:
   VEE_POLICY_PROFILE: ""
   # Add a walkthrough to Vee's summary note (one more model call).
   VEE_DESCRIBE: "false"
+  # Show each finding how its category fared on this many closed merge
+  # requests (0 to 50). It never affects the gate.
+  VEE_HISTORY_PULL_REQUESTS: "0"
+  # Give reviewers the merge requests and issues the description links to.
+  VEE_LINKED_CONTEXT: "false"
 
 .vee-setup: &vee-setup
   - |
@@ -62,7 +67,8 @@ vee-review:
     GIT_DEPTH: "0"
   script:
     - *vee-setup
-    - vee ci run $VEE_ARGS
+    - if [ "$VEE_LINKED_CONTEXT" = "true" ]; then VEE_ARGS="$VEE_ARGS --linked-context"; fi
+    - vee ci run $VEE_ARGS --history-pull-requests "$VEE_HISTORY_PULL_REQUESTS"
 
 vee-command:
   image:

@@ -96,6 +96,14 @@ pub fn evaluate_approval(
     stages.push(authors_stage(root, guards, &review.change_set));
     stages.push(owners_stage(root, guards, &review.change_set));
     stages.extend(owner_approvals_pending(guards));
+    stages.extend(approval_seats_pending(guards));
+    stages.extend(guards.require_self_review.then(|| {
+        stage(
+            SELF_REVIEW_STAGE,
+            false,
+            "approval.require_self_review is set; the author's confirmation is read from the pull request by `vee ci run`.",
+        )
+    }));
     stages.push(if policy.allows_automatic_approval() {
         stage("policy", true, "The policy allows approval without a person.")
     } else {
@@ -363,6 +371,117 @@ pub fn owner_approvals_stage(
                 "Waiting for an owner's approval of: {}.",
                 waiting.join(", ")
             ),
+        ),
+    }
+}
+
+pub const APPROVAL_SEATS_STAGE: &str = "approval_seats";
+pub const SELF_REVIEW_STAGE: &str = "self_review";
+
+/// Whether the pull request's author confirmed, for `head_oid`, that they
+/// read Vee's findings (ADR 0059).
+pub fn self_review_stage(
+    confirmation: Option<&crate::incremental::SelfReview>,
+    head_oid: &str,
+) -> ApprovalStage {
+    match confirmation.filter(|confirmation| confirmation.head_oid == head_oid) {
+        Some(confirmation) => stage(
+            SELF_REVIEW_STAGE,
+            true,
+            format!(
+                "@{} confirmed they read the findings for this head.",
+                confirmation.author
+            ),
+        ),
+        None => stage(
+            SELF_REVIEW_STAGE,
+            false,
+            "Waiting for the author to tick the self-review box in Vee's summary for this head.",
+        ),
+    }
+}
+
+/// Until the host says who approved, seats cannot pass; `vee ci run`
+/// replaces this stage with [`approval_seats_stage`].
+fn approval_seats_pending(guards: &vee_core::ApprovalConfig) -> Option<ApprovalStage> {
+    (!guards.seats.is_empty()).then(|| {
+        stage(
+            APPROVAL_SEATS_STAGE,
+            false,
+            "approval.seats is set; approvals are read from the pull request by `vee ci run`.",
+        )
+    })
+}
+
+/// Whether, for every seat rule a changed file matches, at least its
+/// number of `approvers` count: people whose approval of the current head
+/// stands, limited to the rule's `from` when it names any. `@user` matches
+/// a login, `@org/team` a member as `is_member` reports (ADR 0058).
+pub fn approval_seats_stage(
+    change_set: &ChangeSet,
+    seats: &[vee_core::ApprovalSeat],
+    approvers: &[String],
+    is_member: &dyn Fn(&str, &str) -> bool,
+) -> ApprovalStage {
+    let counts = |seat: &vee_core::ApprovalSeat, login: &str| {
+        seat.from.is_empty()
+            || seat.from.iter().any(|who| {
+                let name = who.trim_start_matches('@');
+                match name.split_once('/') {
+                    Some(_) => is_member(name, login),
+                    None => login.eq_ignore_ascii_case(name),
+                }
+            })
+    };
+    let mut waiting = Vec::new();
+    let mut applied = 0;
+    for seat in seats {
+        let matched = change_set.files.iter().any(|file| {
+            seat.paths
+                .iter()
+                .any(|pattern| crate::review::glob_matches(pattern, &file.path))
+        });
+        if !matched {
+            continue;
+        }
+        applied += 1;
+        let mut people: Vec<String> = approvers
+            .iter()
+            .filter(|login| counts(seat, login))
+            .map(|login| login.to_ascii_lowercase())
+            .collect();
+        people.sort();
+        people.dedup();
+        if people.len() < seat.approvals as usize {
+            let plural = if seat.approvals == 1 { "" } else { "s" };
+            let from = if seat.from.is_empty() {
+                String::new()
+            } else {
+                format!(" from {}", seat.from.join(", "))
+            };
+            waiting.push(format!(
+                "{} needs {} approval{plural}{from}; has {}",
+                seat.paths.join(", "),
+                seat.approvals,
+                people.len()
+            ));
+        }
+    }
+    match (applied, waiting.is_empty()) {
+        (0, _) => stage(
+            APPROVAL_SEATS_STAGE,
+            true,
+            "No approval seat applies to the changed files.",
+        ),
+        (_, true) => stage(
+            APPROVAL_SEATS_STAGE,
+            true,
+            "Every approval seat for the changed files is filled.",
+        ),
+        (_, false) => stage(
+            APPROVAL_SEATS_STAGE,
+            false,
+            format!("Waiting for approvals: {}.", waiting.join("; ")),
         ),
     }
 }

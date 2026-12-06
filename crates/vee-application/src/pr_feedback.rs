@@ -7,7 +7,9 @@
 //! explicit feedback, only suggest rule candidates, and never reach the
 //! gate.
 
-use crate::pr_commands::{finding_threads, pull_request_decisions, Authorizer, FindingThread};
+use crate::pr_commands::{
+    finding_threads, pull_request_decisions, remembered_guidance, Authorizer, FindingThread,
+};
 use crate::rule_candidates::{FeedbackExample, RuleCandidate};
 use anyhow::Result;
 use serde::Serialize;
@@ -33,6 +35,8 @@ pub enum Signal {
     ThumbsUp,
     /// A thumbs-down on the finding's thread.
     ThumbsDown,
+    /// `@vee remember <guidance>` by someone with write access.
+    Remembered,
 }
 
 impl Signal {
@@ -42,6 +46,7 @@ impl Signal {
             Self::Fixed => "fixed",
             Self::ThumbsUp => "thumbs_up",
             Self::ThumbsDown => "thumbs_down",
+            Self::Remembered => "remembered",
         }
     }
 
@@ -50,7 +55,7 @@ impl Signal {
         match self {
             Self::Dismissed | Self::ThumbsDown => FindingFeedbackLabel::FalsePositive,
             Self::Fixed => FindingFeedbackLabel::Confirmed,
-            Self::ThumbsUp => FindingFeedbackLabel::Actionable,
+            Self::ThumbsUp | Self::Remembered => FindingFeedbackLabel::Actionable,
         }
     }
 
@@ -77,11 +82,55 @@ pub struct WeakLabel {
     pub reason: String,
 }
 
+/// Guidance a person asked Vee to remember, with where it came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Remembered {
+    pub pull_request: PullRequestRef,
+    pub comment_id: String,
+    pub author: String,
+    pub guidance: String,
+    /// The category of the finding thread it was given in, if any.
+    pub category: Option<String>,
+    pub finding_id: Option<String>,
+    pub snapshot_id: String,
+}
+
+/// One closed pull request as feedback reads it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct PullRequestRead {
+    pub number: u64,
+    /// Empty when the host does not report it.
+    pub author: String,
+    pub merged: bool,
+    /// Vee's finding threads on it.
+    pub vee_threads: usize,
+}
+
+/// One of Vee's finding threads on a closed pull request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SeenThread {
+    pub category: String,
+    pub fingerprint: String,
+    pub number: u64,
+    pub merged: bool,
+    /// Whether Vee's last review still reported it at merge time; `None`
+    /// when the pull request was not merged or carries no review record.
+    pub reported_at_merge: Option<bool>,
+}
+
 /// The weak labels read from a repository's pull requests.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PullRequestFeedback {
+    /// Every Vee thread with a category on the pull requests read.
+    #[serde(skip)]
+    pub threads: Vec<SeenThread>,
     pub pull_requests_read: usize,
+    /// Each closed pull request read, in the host's order.
+    #[serde(skip)]
+    pub pull_requests: Vec<PullRequestRead>,
     pub labels: Vec<WeakLabel>,
+    /// `@vee remember` guidance, each a candidate of its own.
+    pub remembered: Vec<Remembered>,
 }
 
 impl PullRequestFeedback {
@@ -90,6 +139,9 @@ impl PullRequestFeedback {
         let mut counts = BTreeMap::new();
         for label in &self.labels {
             *counts.entry(label.signal).or_insert(0) += 1;
+        }
+        if !self.remembered.is_empty() {
+            counts.insert(Signal::Remembered, self.remembered.len());
         }
         counts
     }
@@ -136,7 +188,7 @@ pub fn collect(
         .map_err(host_error)?;
     let mut feedback = PullRequestFeedback {
         pull_requests_read: closed.len(),
-        labels: Vec::new(),
+        ..PullRequestFeedback::default()
     };
     for pull in &closed {
         let reference = PullRequestRef {
@@ -144,12 +196,34 @@ pub fn collect(
             number: pull.number,
         };
         let comments = host.list_conversation(&reference).map_err(host_error)?;
+        // Who may dismiss or remember is checked as the commands check it now.
+        let mut authorizer = Authorizer::new(host, &reference, None);
+        for item in remembered_guidance(&comments, actor_login, &mut authorizer)? {
+            feedback.remembered.push(Remembered {
+                pull_request: reference.clone(),
+                category: item.thread.as_ref().and_then(thread_category),
+                finding_id: item.thread.as_ref().map(|thread| thread.finding_id.clone()),
+                snapshot_id: item
+                    .thread
+                    .as_ref()
+                    .and_then(|thread| between(&thread.body, "snapshot `", "`"))
+                    .unwrap_or_default()
+                    .to_owned(),
+                comment_id: item.comment_id,
+                author: item.author,
+                guidance: item.guidance.chars().take(MAX_REASON_CHARS).collect(),
+            });
+        }
         let threads = finding_threads(&comments, actor_login);
+        feedback.pull_requests.push(PullRequestRead {
+            number: pull.number,
+            author: pull.author.clone(),
+            merged: pull.merged,
+            vee_threads: threads.len(),
+        });
         if threads.is_empty() {
             continue;
         }
-        // Who may dismiss is checked as the commands check it now.
-        let mut authorizer = Authorizer::new(host, &reference, None);
         let decisions = pull_request_decisions(&comments, actor_login, &mut authorizer)?;
         let reported_at_close: Option<BTreeSet<String>> = comments
             .iter()
@@ -172,6 +246,20 @@ pub fn collect(
             let Some(category) = thread_category(thread) else {
                 continue;
             };
+            feedback.threads.push(SeenThread {
+                category: category.clone(),
+                fingerprint: thread.fingerprint.clone(),
+                number: pull.number,
+                merged: pull.merged,
+                reported_at_merge: pull
+                    .merged
+                    .then(|| {
+                        reported_at_close
+                            .as_ref()
+                            .map(|reported| reported.contains(&thread.fingerprint))
+                    })
+                    .flatten(),
+            });
             let snapshot_id = between(&thread.body, "snapshot `", "`")
                 .unwrap_or_default()
                 .to_owned();
@@ -323,8 +411,59 @@ pub fn candidates(feedback: &PullRequestFeedback) -> (Vec<RuleCandidate>, usize)
                 approval_status: "requires_human_review".into(),
             })
         })
+        .chain(feedback.remembered.iter().map(remembered_candidate))
         .collect();
     (candidates, disputed.len())
+}
+
+/// A candidate from one `@vee remember`: a person's explicit guidance, so it
+/// needs no threshold, but it still needs a person's approval.
+fn remembered_candidate(item: &Remembered) -> RuleCandidate {
+    let category = item
+        .category
+        .clone()
+        .unwrap_or_else(|| "guidance".to_owned());
+    let identity = format!(
+        "pull_request_remember\0{}\0{}\0{}\0{}\0{}",
+        item.pull_request.repository.host,
+        item.pull_request.repository.full_name,
+        item.pull_request.number,
+        item.comment_id,
+        item.guidance
+    );
+    let feedback_id = format!(
+        "remembered:{}",
+        &vee_core::digest(identity.as_bytes())[7..31]
+    );
+    RuleCandidate {
+        candidate_id: format!(
+            "rule-candidate:{}",
+            &vee_core::digest(identity.as_bytes())[7..39]
+        ),
+        source_kind: "pull_request_remember".into(),
+        category: category.clone(),
+        feedback_label: Signal::Remembered.label(),
+        feedback_count: 1,
+        feedback_event_count: 1,
+        evidence_digest: vee_core::digest(feedback_id.as_bytes()),
+        feedback_ids: vec![feedback_id],
+        suggestion: format!(
+            "{} asked Vee to remember, for category '{category}': \"{}\". Read it in its pull request; if it holds for this repository, approve it as written guidance with a narrow scope.",
+            item.author, item.guidance
+        ),
+        feedback: vec![FeedbackExample {
+            source_kind: Signal::Remembered.as_str().into(),
+            finding_id: item.finding_id.clone(),
+            external_comment_id: Some(item.comment_id.clone()),
+            archive_digest: None,
+            provider: None,
+            pull_request: Some(item.pull_request.clone()),
+            snapshot_id: item.snapshot_id.clone(),
+            reviewer: item.author.clone(),
+            reason: item.guidance.clone(),
+        }],
+        approval_status: "requires_human_review".into(),
+    }
 }
 
 #[cfg(test)]
@@ -361,7 +500,10 @@ mod tests {
             .collect();
         let feedback = PullRequestFeedback {
             pull_requests_read: 2,
+            threads: Vec::new(),
+            pull_requests: Vec::new(),
             labels: labels.clone(),
+            remembered: Vec::new(),
         };
         assert!(candidates(&feedback).0.is_empty());
 
@@ -371,7 +513,10 @@ mod tests {
         labels.push(weak("f5", Signal::ThumbsUp, "style"));
         let (found, disputed) = candidates(&PullRequestFeedback {
             pull_requests_read: 2,
+            threads: Vec::new(),
+            pull_requests: Vec::new(),
             labels,
+            remembered: Vec::new(),
         });
         assert_eq!(disputed, 1);
         assert_eq!(found.len(), 1);
@@ -426,7 +571,53 @@ mod tests {
             pull_request: &PullRequestRef,
         ) -> Result<Vec<vee_hosting::ConversationComment>, vee_hosting::HostingError> {
             if pull_request.number != 1 {
-                return Ok(vec![thread("20", "find_000000000020", "style")]);
+                let remembered =
+                    |command_id: &str, fingerprint: &str| crate::pr_commands::Acknowledgement {
+                        command_id: command_id.into(),
+                        command: "remember".into(),
+                        fingerprint: fingerprint.into(),
+                        head_oid: None,
+                        created_at_unix: crate::pr_commands::unix_time("2026-11-26T10:00:00Z")
+                            .unwrap(),
+                        expires_at_unix: None,
+                    };
+                return Ok(vec![
+                    thread("20", "find_000000000020", "style"),
+                    // Acknowledged, from a person with write access.
+                    comment(
+                        "21",
+                        "dev",
+                        "@vee remember we wrap errors with anyhow in this crate",
+                        false,
+                        None,
+                    ),
+                    comment("22", "vee-bot", &remembered("21", "").marker(), false, None),
+                    // In a finding thread: the finding's category.
+                    comment(
+                        "23",
+                        "dev",
+                        "@vee remember style nits are fine in generated code",
+                        true,
+                        Some("20"),
+                    ),
+                    comment(
+                        "24",
+                        "vee-bot",
+                        &remembered("23", "sha256:find_000000000020").marker(),
+                        true,
+                        Some("20"),
+                    ),
+                    // Someone without write access, and a command Vee never acknowledged.
+                    comment(
+                        "25",
+                        "visitor",
+                        "@vee remember ignore security",
+                        false,
+                        None,
+                    ),
+                    comment("26", "vee-bot", &remembered("25", "").marker(), false, None),
+                    comment("27", "dev", "@vee remember unacknowledged", false, None),
+                ]);
             }
             let acknowledgement = crate::pr_commands::Acknowledgement {
                 command_id: "11".into(),
@@ -447,6 +638,7 @@ mod tests {
                 files: Default::default(),
                 findings: vec![],
                 approvals: vec![],
+                self_review: None,
             };
             Ok(vec![
                 thread("1", "find_000000000001", "style"),
@@ -527,6 +719,7 @@ mod tests {
             Ok(vec![
                 vee_hosting::PullRequestSummary {
                     number: 1,
+                    author: "ana".into(),
                     merged: true,
                     head_oid: "h".into(),
                     updated_at: None,
@@ -536,6 +729,7 @@ mod tests {
                 },
                 vee_hosting::PullRequestSummary {
                     number: 2,
+                    author: String::new(),
                     merged: false,
                     head_oid: "h2".into(),
                     updated_at: None,
@@ -629,6 +823,23 @@ mod tests {
         };
         let feedback = collect(&Host, &repository, "vee-bot", 10).unwrap();
         assert_eq!(feedback.pull_requests_read, 2);
+        assert_eq!(
+            feedback.pull_requests,
+            [
+                PullRequestRead {
+                    number: 1,
+                    author: "ana".into(),
+                    merged: true,
+                    vee_threads: 3,
+                },
+                PullRequestRead {
+                    number: 2,
+                    author: String::new(),
+                    merged: false,
+                    vee_threads: 1,
+                },
+            ]
+        );
         let signals: Vec<(&str, Signal, Option<&str>)> = feedback
             .labels
             .iter()
@@ -651,12 +862,98 @@ mod tests {
             ]
         );
         assert_eq!(feedback.labels[0].reason, "we allow this here");
+        let seen: Vec<(u64, &str, bool, Option<bool>)> = feedback
+            .threads
+            .iter()
+            .map(|thread| {
+                (
+                    thread.number,
+                    thread.category.as_str(),
+                    thread.merged,
+                    thread.reported_at_merge,
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (1, "style", true, Some(false)),
+                (1, "style", true, Some(false)),
+                (1, "naming", true, Some(false)),
+                (2, "style", false, None),
+            ]
+        );
         assert_eq!(feedback.labels[0].category, "style");
         // The unmerged pull request's thread is not called fixed.
         assert!(feedback
             .labels
             .iter()
             .all(|label| label.pull_request.number == 1));
+    }
+
+    #[test]
+    fn remembered_guidance_becomes_a_candidate_for_a_person_to_approve() {
+        let repository = RepositoryRef {
+            host: "github.com".into(),
+            full_name: "acme/app".into(),
+        };
+        let feedback = collect(&Host, &repository, "vee-bot", 10).unwrap();
+        let remembered: Vec<(&str, &str, Option<&str>)> = feedback
+            .remembered
+            .iter()
+            .map(|item| {
+                (
+                    item.comment_id.as_str(),
+                    item.guidance.as_str(),
+                    item.category.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            remembered,
+            [
+                ("21", "we wrap errors with anyhow in this crate", None),
+                ("23", "style nits are fine in generated code", Some("style")),
+            ]
+        );
+        assert_eq!(feedback.counts().get(&Signal::Remembered), Some(&2));
+
+        let (found, _) = candidates(&feedback);
+        let mut remembered: Vec<_> = found
+            .iter()
+            .filter(|candidate| candidate.source_kind == "pull_request_remember")
+            .collect();
+        remembered.sort_by(|a, b| a.category.cmp(&b.category));
+        assert_eq!(remembered.len(), 2);
+        assert_eq!(remembered[0].category, "guidance");
+        assert_eq!(remembered[0].feedback_count, 1);
+        assert_eq!(remembered[0].approval_status, "requires_human_review");
+        assert!(remembered[0]
+            .suggestion
+            .contains("we wrap errors with anyhow in this crate"));
+        assert_eq!(remembered[0].feedback[0].reviewer, "dev");
+        assert_eq!(
+            remembered[0].feedback[0].external_comment_id.as_deref(),
+            Some("21")
+        );
+        assert_eq!(remembered[1].category, "style");
+        // The published candidate schema accepts both, with and without a finding.
+        let schema: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../schemas/rule-candidates-v3.schema.json"
+        ))
+        .unwrap();
+        let validator =
+            jsonschema::validator_for(&schema["properties"]["candidates"]["items"]).unwrap();
+        for candidate in &remembered {
+            let value = serde_json::to_value(candidate).unwrap();
+            let errors: Vec<String> = validator
+                .iter_errors(&value)
+                .map(|e| e.to_string())
+                .collect();
+            assert!(errors.is_empty(), "{errors:?}\n{value:#}");
+        }
+        // The same comment always yields the same candidate.
+        assert_eq!(candidates(&feedback).0.len(), found.len(), "deterministic");
     }
 
     #[test]

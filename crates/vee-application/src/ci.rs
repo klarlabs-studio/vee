@@ -36,6 +36,9 @@ pub struct CiPullRequest {
     pub token_env: String,
     /// The account Vee publishes as, when the CI system determines it.
     pub actor_login: Option<String>,
+    /// The pull request's author, when the CI system reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
 }
 
 /// Detect the pull request this CI job runs for. `env` reads one environment
@@ -80,7 +83,7 @@ fn host_of(url: &str, name: &str) -> Result<String> {
 fn detect_github(set: &dyn Fn(&str) -> Option<String>) -> Result<CiPullRequest> {
     let event_name = required(set, "GITHUB_EVENT_NAME")?;
     // A review event re-runs Vee so a code owner's approval can complete
-    // `approval.require_owner_approval`; unchanged files are carried.
+    // `approval.require_owner_approval` or `approval.seats`; unchanged files are carried.
     if !matches!(
         event_name.as_str(),
         "pull_request" | "pull_request_target" | "pull_request_review"
@@ -126,6 +129,10 @@ fn detect_github(set: &dyn Fn(&str) -> Option<String>) -> Result<CiPullRequest> 
         },
         // The workflow's GITHUB_TOKEN acts as this bot account.
         actor_login: Some("github-actions[bot]".into()),
+        author: event
+            .pointer("/pull_request/user/login")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned),
     })
 }
 
@@ -155,6 +162,7 @@ fn detect_gitlab(set: &dyn Fn(&str) -> Option<String>) -> Result<CiPullRequest> 
         head_oid,
         token_env: "GL_TOKEN".into(),
         actor_login: None,
+        author: None,
     })
 }
 
@@ -163,13 +171,13 @@ fn detect_gitlab(set: &dyn Fn(&str) -> Option<String>) -> Result<CiPullRequest> 
 pub struct CiRunOptions {
     /// Also publish the approval verdict as a separate check.
     pub approval: bool,
-    pub effort: Option<vee_core::ReviewEffort>,
+    pub effort: Option<vee_core::EffortSetting>,
     pub policy_profile: Option<String>,
     /// Overrides the account Vee publishes as.
     pub actor_login: Option<String>,
     /// Review the whole change, ignoring the earlier review's record.
     pub full: bool,
-    /// Keep `vee:gate:*` and `vee:risk:*` labels on the pull request.
+    /// Keep `vee:gate:*`, `vee:risk:*` and `vee:topic:*` labels on the pull request.
     pub labels: bool,
     /// Approve the pull request when the change is eligible, and withdraw
     /// Vee's approvals that no longer hold (ADR 0024).
@@ -177,6 +185,13 @@ pub struct CiRunOptions {
     /// Add a walkthrough to the summary: the risk tier, a graph of what the
     /// change reaches, and a drafted description (ADR 0032).
     pub describe: bool,
+    /// Read what people did with Vee's threads on this many recently closed
+    /// pull requests, and show each finding how its category fared. Zero
+    /// reads none.
+    pub history_pull_requests: usize,
+    /// Give reviewers the pull requests and issues the description links
+    /// to, as untrusted context (ADR 0050).
+    pub linked_context: bool,
 }
 
 /// What a summary's walkthrough is made of.
@@ -332,6 +347,32 @@ pub(crate) fn review(
             .filter(|_| !options.full)
             .map(|record| crate::incremental::CarriedReview { record }),
     };
+    let pull_request_history = match &conversation {
+        Some((host, _)) if options.history_pull_requests > 0 => crate::pr_feedback::collect(
+            &**host,
+            &pull_request_ref(pull_request).repository,
+            actor_login.as_deref().unwrap_or_default(),
+            options.history_pull_requests,
+        )
+        .map(|feedback| crate::finding_history::pull_request_outcomes(&feedback))
+        .map_err(|error| {
+            // History is shown, never gated on, so the review goes ahead.
+            eprintln!(
+                "warning: earlier pull requests could not be read for finding history: {error:#}"
+            );
+        })
+        .ok(),
+        _ => None,
+    };
+    let linked_items = if options.linked_context {
+        linked_items(pull_request).unwrap_or_else(|error| {
+            // Linked items are background, so the review goes ahead without them.
+            eprintln!("warning: the items the pull request links to could not be read: {error:#}");
+            Vec::new()
+        })
+    } else {
+        Vec::new()
+    };
     run_required_verifications(
         workspace,
         &pull_request.base_oid,
@@ -350,6 +391,9 @@ pub(crate) fn review(
             hosting: Default::default(),
             progress: None,
             carried,
+            pull_request_history,
+            linked_items,
+            context_pages: Vec::new(),
         },
         None,
     )?;
@@ -488,6 +532,14 @@ pub(crate) fn publish(
         },
     )?;
     let gate = publication.gate.unwrap_or(review.gate.status);
+    // The author's confirmation that they read the findings, kept only for
+    // the head it was given for (ADR 0059).
+    let self_review_on =
+        pull_request.provider == "github" && workspace.effective_config(None)?.self_review;
+    let confirmed = earlier_record
+        .as_ref()
+        .and_then(|record| record.self_review.clone())
+        .filter(|confirmation| self_review_on && confirmation.head_oid == pull_request.head_oid);
     let mut labels = Vec::new();
     let mut approval_review_id = None;
     let mut verdict = None;
@@ -517,7 +569,10 @@ pub(crate) fn publish(
                 &review,
                 &pull_request.head_oid,
                 actor_login.as_deref().unwrap_or_default(),
-                earlier_verdicts,
+                EarlierOnPullRequest {
+                    verdicts: earlier_verdicts,
+                    self_review: confirmed.as_ref(),
+                },
             ) {
                 Ok((approved, given)) => {
                     approval_review_id = given;
@@ -554,10 +609,26 @@ pub(crate) fn publish(
                 approvals,
                 existing: summary.as_ref(),
                 walkthrough: walkthrough.as_ref(),
+                self_review: self_review_on
+                    .then(|| (pull_request.author.clone(), confirmed.clone())),
             },
         ) {
             // The next review is then a full one.
             eprintln!("warning: Vee's summary comment was not updated: {error:#}");
+        }
+        if self_review_on {
+            let check = crate::self_review::check_run(
+                &reference,
+                &pull_request.head_oid,
+                confirmed.as_ref(),
+            );
+            if let Err(error) = crate::self_review::publish_github_check(
+                &pull_request.api_base,
+                &pull_request.token_env,
+                check,
+            ) {
+                eprintln!("warning: the self-review check was not published: {error:#}");
+            }
         }
     } else if options.labels || options.approve {
         eprintln!(
@@ -624,6 +695,7 @@ fn owner_approvers(
 /// pull requests by them.
 const GATE_LABEL: &str = "vee:gate:";
 const RISK_LABEL: &str = "vee:risk:";
+const TOPIC_LABEL: &str = "vee:topic:";
 
 fn apply_labels(
     workspace: &Workspace,
@@ -640,16 +712,37 @@ fn apply_labels(
             vee_core::GateStatus::Incomplete => "incomplete",
         }
     );
-    let risk = crate::operations::review_detail(workspace, review_id)?
+    let detail = crate::operations::review_detail(workspace, review_id)?;
+    let risk = detail
         .risk
         .map(|risk| format!("{RISK_LABEL}{}", risk.tier.as_str()));
+    let paths: Vec<&str> = detail
+        .impact
+        .changed_paths
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let topics: Vec<String> = crate::walkthrough::topics(&paths)
+        .into_iter()
+        .map(|topic| format!("{TOPIC_LABEL}{topic}"))
+        .collect();
     let host_error = |error: vee_hosting::HostingError| anyhow::anyhow!("{error}");
     host.set_labels(reference, GATE_LABEL, std::slice::from_ref(&gate))
         .map_err(host_error)?;
     let risk: Vec<String> = risk.into_iter().collect();
     host.set_labels(reference, RISK_LABEL, &risk)
         .map_err(host_error)?;
-    Ok(std::iter::once(gate).chain(risk).collect())
+    host.set_labels(reference, TOPIC_LABEL, &topics)
+        .map_err(host_error)?;
+    Ok(std::iter::once(gate).chain(risk).chain(topics).collect())
+}
+
+/// What Vee's summary on the pull request recorded before this run.
+struct EarlierOnPullRequest<'a> {
+    /// Vee's approval verdicts, oldest first.
+    verdicts: &'a [crate::incremental::ApprovalVerdict],
+    /// The author's self-review confirmation for the current head.
+    self_review: Option<&'a crate::incremental::SelfReview>,
 }
 
 /// Decide whether `head_oid` may be approved without a person. In
@@ -663,8 +756,12 @@ fn apply_approval(
     review: &crate::ReviewResult,
     head_oid: &str,
     actor_login: &str,
-    earlier: &[crate::incremental::ApprovalVerdict],
+    earlier: EarlierOnPullRequest<'_>,
 ) -> Result<(crate::incremental::ApprovalVerdict, Option<String>)> {
+    let EarlierOnPullRequest {
+        verdicts: earlier,
+        self_review,
+    } = earlier;
     let review_id = review.review_id.as_str();
     let guards = workspace.effective_config(None)?.approval;
     let mut classification = None;
@@ -679,7 +776,9 @@ fn apply_approval(
         }
     }
     let mut eligibility = crate::operations::approval_eligibility(workspace, review_id)?;
-    if guards.require_owner_approval {
+    // Owner approval (ADR 0034) and seats (ADR 0058) need the people whose
+    // approval of the head stands, which only the pull request can say.
+    if guards.require_owner_approval || !guards.seats.is_empty() {
         let payload = workspace
             .store()?
             .get(review_id)
@@ -687,15 +786,37 @@ fn apply_approval(
             .ok_or_else(|| anyhow::anyhow!("review {review_id} was not found"))?;
         let review = crate::deserialize_review_result(&payload).map_err(anyhow::Error::msg)?;
         let approvers = owner_approvers(host, reference, head_oid, actor_login)?;
-        let stage = crate::approval::owner_approvals_stage(
-            workspace.root(),
-            &review.change_set,
-            &approvers,
-            &|team, login| host.is_team_member(reference, team, login).unwrap_or(false),
-        );
+        let is_member =
+            |team: &str, login: &str| host.is_team_member(reference, team, login).unwrap_or(false);
+        let mut replace = |stage: crate::ApprovalStage| {
+            eligibility
+                .stages
+                .retain(|existing| existing.id != stage.id);
+            eligibility.stages.push(stage);
+        };
+        if guards.require_owner_approval {
+            replace(crate::approval::owner_approvals_stage(
+                workspace.root(),
+                &review.change_set,
+                &approvers,
+                &is_member,
+            ));
+        }
+        if !guards.seats.is_empty() {
+            replace(crate::approval::approval_seats_stage(
+                &review.change_set,
+                &guards.seats,
+                &approvers,
+                &is_member,
+            ));
+        }
+        eligibility.eligible = eligibility.stages.iter().all(|stage| stage.passed);
+    }
+    if guards.require_self_review {
+        let stage = crate::approval::self_review_stage(self_review, head_oid);
         eligibility
             .stages
-            .retain(|existing| existing.id != crate::approval::OWNER_APPROVALS_STAGE);
+            .retain(|existing| existing.id != stage.id);
         eligibility.stages.push(stage);
         eligibility.eligible = eligibility.stages.iter().all(|stage| stage.passed);
     }
@@ -815,6 +936,35 @@ fn pull_request_ref(pull_request: &CiPullRequest) -> vee_hosting::PullRequestRef
     }
 }
 
+/// The pull requests and issues the pull request's description links to, on
+/// the same host and read with the same credential (ADR 0050).
+fn linked_items(pull_request: &CiPullRequest) -> Result<Vec<vee_hosting::WorkItemSnapshot>> {
+    let settings = crate::work_items::HostingSettings {
+        provider: pull_request.provider.clone(),
+        host: pull_request.host.clone(),
+        api_base: pull_request.api_base.clone(),
+        token_env: pull_request.token_env.clone(),
+        named_by_user: true,
+    };
+    let own = crate::work_items::fetch_work_item(
+        &settings,
+        &format!("{}#{}", pull_request.repository, pull_request.number),
+    )?;
+    Ok(crate::linked_context::references(
+        own.body.as_deref().unwrap_or_default(),
+        &pull_request.host,
+        &pull_request.repository,
+        pull_request.number,
+    )
+    .iter()
+    .filter_map(|reference| {
+        crate::work_items::fetch_work_item(&settings, reference)
+            .map_err(|error| eprintln!("warning: {reference} could not be read: {error:#}"))
+            .ok()
+    })
+    .collect())
+}
+
 /// The pull request's comments, and the host to answer through.
 fn read_conversation(pull_request: &CiPullRequest, actor_login: &str) -> Result<Conversation> {
     let host = crate::hosting::conversation_provider(
@@ -867,6 +1017,9 @@ struct SummaryUpdate<'a> {
     approvals: Vec<crate::incremental::ApprovalVerdict>,
     existing: Option<&'a vee_hosting::ConversationComment>,
     walkthrough: Option<&'a WalkthroughInputs>,
+    /// With `self_review: true`: the pull request's author and their
+    /// confirmation for this head, if given (ADR 0059).
+    self_review: Option<(Option<String>, Option<crate::incremental::SelfReview>)>,
 }
 
 fn publish_summary(
@@ -881,7 +1034,15 @@ fn publish_summary(
         approvals,
         existing,
         walkthrough,
+        self_review,
     } = update;
+    let self_review_section = self_review.as_ref().map(|(author, confirmed)| {
+        crate::self_review::section(
+            author.as_deref(),
+            &pull_request.head_oid,
+            confirmed.is_some(),
+        )
+    });
     let record = crate::incremental::ReviewRecord {
         schema_version: 1,
         repository: pull_request.repository.clone(),
@@ -897,6 +1058,7 @@ fn publish_summary(
             .clone()
             .unwrap_or_else(|| review.findings.clone()),
         approvals,
+        self_review: self_review.and_then(|(_, confirmed)| confirmed),
     };
     let approval = record
         .approvals
@@ -910,6 +1072,7 @@ fn publish_summary(
         approval,
         encoded.clone(),
         None,
+        self_review_section.as_deref(),
     );
     let walkthrough = walkthrough.and_then(|inputs| {
         let budget = MAX_SUMMARY_CHARS.saturating_sub(without.chars().count() + 4);
@@ -932,6 +1095,7 @@ fn publish_summary(
             approval,
             encoded,
             Some(&section),
+            self_review_section.as_deref(),
         ),
         None => without,
     };
@@ -954,6 +1118,7 @@ fn summary_text(
     approval: Option<&crate::incremental::ApprovalVerdict>,
     record: Option<String>,
     walkthrough: Option<&str>,
+    self_review: Option<&str>,
 ) -> String {
     let short = |oid: &str| oid.chars().take(7).collect::<String>();
     let verdict = match gate {
@@ -994,6 +1159,10 @@ fn summary_text(
     if let Some(walkthrough) = walkthrough {
         text.push_str("\n\n");
         text.push_str(walkthrough);
+    }
+    if let Some(self_review) = self_review {
+        text.push_str("\n\n");
+        text.push_str(self_review);
     }
     text.push_str(
         "\n\n<sub>Vee updates this comment after each review. Comment `@vee review` to review the whole change again.</sub>\n\n",
@@ -1159,6 +1328,7 @@ mod tests {
                 head_oid: "b".repeat(40),
                 token_env: "GH_TOKEN".into(),
                 actor_login: Some("github-actions[bot]".into()),
+                author: None,
             }
         );
 

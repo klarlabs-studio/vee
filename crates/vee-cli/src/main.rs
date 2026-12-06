@@ -127,6 +127,11 @@ enum Command {
         /// times and high five times, keeping findings the runs agree on.
         #[arg(long, value_enum)]
         effort: Option<EffortArg>,
+        /// What reviews should favour, as a preset for --effort (see
+        /// docs/guides/best-results.md): velocity is low, precision medium,
+        /// recall high, and balanced auto (effort follows the change's risk).
+        #[arg(long, value_enum, conflicts_with = "effort")]
+        goal: Option<GoalArg>,
         /// Do not ask questions in a terminal; use the recommended choices.
         #[arg(long)]
         no_input: bool,
@@ -135,6 +140,35 @@ enum Command {
         /// `--model` required).
         #[arg(long, value_enum)]
         ci: Option<CiTargetArg>,
+        /// Output format.
+        #[arg(long, value_enum, default_value = "text")]
+        output: Output,
+    },
+    /// List the open pull requests of one or more repositories as a queue: who
+    /// acts next, priority, and the review SLA (ADR 0051). Read from the host
+    /// with your token; nothing is stored.
+    Triage {
+        /// A repository, as OWNER/REPO (on GitLab, the project path); repeat for several.
+        #[arg(long = "repository", value_name = "OWNER/REPO", required = true)]
+        repositories: Vec<String>,
+        /// Hosting provider: `github` or `gitlab`.
+        #[arg(long, default_value = "github", value_parser = ["github", "gitlab"])]
+        provider: String,
+        /// API base URL, for example https://gitlab.example.com/api/v4/.
+        #[arg(long, default_value = "https://api.github.com/")]
+        api_base: String,
+        /// Environment variable holding the hosting token.
+        #[arg(long, default_value = "GH_TOKEN")]
+        token_env: String,
+        /// Hours a pull request may wait for its first review by a person.
+        #[arg(long, default_value_t = 24)]
+        sla_hours: u64,
+        /// Hours without an update after which a pull request is inactive.
+        #[arg(long, default_value_t = 72)]
+        stale_hours: u64,
+        /// Open pull requests read per repository.
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u16).range(1..=500))]
+        limit: u16,
         /// Output format.
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
@@ -204,6 +238,11 @@ enum Command {
         #[command(subcommand)]
         command: RulesCommand,
     },
+    /// Export saved reviews as OpenTelemetry traces (ADR 0060).
+    Telemetry {
+        #[command(subcommand)]
+        command: TelemetryCommand,
+    },
     /// Review a change scope with the configured reviewers and save the result.
     Review {
         /// Use changes since the merge base with this Git ref.
@@ -234,6 +273,10 @@ enum Command {
         /// Attach hosting issue context as untrusted, digest-bound reviewer input (OWNER/REPO#NUMBER).
         #[arg(long, value_name = "OWNER/REPO#NUMBER")]
         work_item: Option<String>,
+        /// Read a Confluence or Notion page, or a Figma frame, as untrusted reviewer context; repeat
+        /// for up to five. The site is named under `documentation` in .vee.yaml.
+        #[arg(long = "context-page", value_name = "URL")]
+        context_pages: Vec<String>,
         /// Git hosting provider for --work-item context.
         #[arg(long, value_parser = ["github", "gitlab", "azure-devops"])]
         hosting_provider: Option<String>,
@@ -459,6 +502,28 @@ enum SkillsCommand {
 }
 #[derive(Subcommand)]
 enum ReposCommand {
+    /// Index the public definitions of related checkouts at their heads into
+    /// .vee/repository-index.json, for `vee repos search` and for reviewers'
+    /// cross-repository context (ADR 0053). Nothing leaves the machine.
+    Index {
+        /// A checkout to index; repeat for several (include this one to search it too).
+        #[arg(long = "repo", required = true, value_name = "PATH")]
+        repositories: Vec<std::path::PathBuf>,
+        /// Output format.
+        #[arg(long, value_enum, default_value = "text")]
+        output: Output,
+    },
+    /// Find where a name is defined and used across the indexed checkouts.
+    Search {
+        /// The name to look for, such as a function or type.
+        name: String,
+        /// Most references to list.
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u16).range(1..=1000))]
+        max_references: u16,
+        /// Output format.
+        #[arg(long, value_enum, default_value = "text")]
+        output: Output,
+    },
     /// Build a deterministic local manifest dependency map.
     Map {
         /// Local repository checkouts to include.
@@ -549,8 +614,55 @@ impl PullRequestFeedbackArgs {
     }
 }
 
+fn parse_e2e_framework(
+    name: &str,
+) -> std::result::Result<vee_application::end_to_end_tests::Framework, String> {
+    vee_application::end_to_end_tests::Framework::parse(name).ok_or_else(|| {
+        format!(
+            "unknown end-to-end framework {name}; expected one of {}",
+            vee_application::end_to_end_tests::Framework::ALL
+                .map(|framework| framework.as_str())
+                .join(", ")
+        )
+    })
+}
+
+#[derive(Subcommand)]
+enum TelemetryCommand {
+    /// Send a saved review as an OTLP/HTTP JSON trace to the endpoint
+    /// OTEL_EXPORTER_OTLP_ENDPOINT (or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT)
+    /// names, with headers from OTEL_EXPORTER_OTLP_HEADERS, or write it to a
+    /// file. Counts, models, statuses and durations only; no source or
+    /// finding text.
+    Export {
+        /// The review; the newest saved review when omitted.
+        #[arg(long)]
+        review: Option<String>,
+        /// Write the trace to this file instead of sending it.
+        #[arg(long, value_name = "FILE")]
+        file: Option<std::path::PathBuf>,
+        /// Output format.
+        #[arg(long, value_enum, default_value = "text")]
+        output: Output,
+    },
+}
+
 #[derive(Subcommand)]
 enum RulesCommand {
+    /// Propose rules from the review comments people wrote on merged pull
+    /// requests, with the configured reviewer's model (ADR 0057). The
+    /// proposals are saved as candidates and need `vee rules approve`.
+    Mine {
+        #[command(flatten)]
+        pull_requests: PullRequestFeedbackArgs,
+        /// What to look for and what to leave out, for this run only;
+        /// replaces `rule_mining.instructions` in .vee.yaml.
+        #[arg(long)]
+        instructions: Option<String>,
+        /// Output format.
+        #[arg(long, value_enum, default_value = "text")]
+        output: Output,
+    },
     /// List rule candidates mined from repeated human feedback, and with
     /// --pull-requests, weak candidates from what people did on pull requests.
     Candidates {
@@ -641,6 +753,8 @@ enum RulesCommand {
         /// Limit the report to one approval ID.
         #[arg(long)]
         approval_id: Option<String>,
+        #[command(flatten)]
+        pull_requests: PullRequestFeedbackArgs,
         /// Output format.
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
@@ -707,6 +821,14 @@ enum TestsCommand {
         /// Configured reviewer that drafts the test patch.
         #[arg(long, default_value = operations::DEFAULT_DRAFTING_REVIEWER)]
         reviewer: String,
+        /// Write end-to-end tests for the affected user flows, in the
+        /// end-to-end framework the repository already uses (ADR 0062).
+        #[arg(long)]
+        e2e: bool,
+        /// With --e2e, the framework to write for when the repository has
+        /// several: playwright, cypress, webdriverio, selenium, detox or maestro.
+        #[arg(long, requires = "e2e", value_parser = parse_e2e_framework)]
+        framework: Option<vee_application::end_to_end_tests::Framework>,
         /// Output format.
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
@@ -911,14 +1033,17 @@ enum EffortArg {
     Low,
     Medium,
     High,
+    /// Low, medium or high effort for a low, elevated or high risk change.
+    Auto,
 }
 
-impl From<EffortArg> for vee_core::ReviewEffort {
+impl From<EffortArg> for vee_core::EffortSetting {
     fn from(effort: EffortArg) -> Self {
         match effort {
             EffortArg::Low => Self::Low,
             EffortArg::Medium => Self::Medium,
             EffortArg::High => Self::High,
+            EffortArg::Auto => Self::Auto,
         }
     }
 }
@@ -957,6 +1082,13 @@ enum ReviewsCommand {
         /// `../api`).
         #[arg(long = "review", value_name = "[REPO:]REVIEW_ID", required = true)]
         reviews: Vec<String>,
+        /// A note on one change, carried into the JSON and the HTML page; repeat
+        /// for several. REVIEW is the change as given to --review.
+        #[arg(long = "note", value_name = "REVIEW=TEXT")]
+        notes: Vec<String>,
+        /// Also write the session as one self-contained HTML page.
+        #[arg(long, value_name = "FILE")]
+        html: Option<std::path::PathBuf>,
         /// Output format.
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
@@ -1100,6 +1232,71 @@ enum AnalyticsCommand {
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
     },
+    /// Count how people acted on Vee's findings on the closed pull requests
+    /// of one or more repositories: accepted (fixed or thumbs-up) and
+    /// rejected (dismissed or thumbs-down), by repository or, with
+    /// `--by author`, by pull request author (ADR 0052).
+    PullRequests {
+        /// A repository, as OWNER/REPO (on GitLab, the project path); repeat for several.
+        #[arg(long = "repository", value_name = "OWNER/REPO", required = true)]
+        repositories: Vec<String>,
+        /// Group rows by repository, or by pull request author (names people).
+        #[arg(long, value_enum, default_value = "repository")]
+        by: GroupingArg,
+        /// Hosting provider: `github` or `gitlab`.
+        #[arg(long, default_value = "github", value_parser = ["github", "gitlab"])]
+        provider: String,
+        /// Closed pull requests to read per repository, newest first.
+        #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u16).range(1..=1000))]
+        limit: u16,
+        /// API base URL, for example https://gitlab.example.com/api/v4/.
+        #[arg(long, default_value = "https://api.github.com/")]
+        api_base: String,
+        /// Environment variable holding the hosting token.
+        #[arg(long, default_value = "GH_TOKEN")]
+        token_env: String,
+        /// The account Vee published as; on GitLab, the token's user when omitted.
+        #[arg(long, default_value = "github-actions[bot]")]
+        actor_login: String,
+        /// Also append the report as Markdown to this file, such as
+        /// `$GITHUB_STEP_SUMMARY` in a scheduled workflow (ADR 0060).
+        #[arg(long, value_name = "FILE")]
+        markdown: Option<std::path::PathBuf>,
+        /// Output format.
+        #[arg(long, value_enum, default_value = "text")]
+        output: Output,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum GoalArg {
+    Velocity,
+    Precision,
+    Recall,
+    Balanced,
+}
+
+/// The effort `vee init` sets: the goal's preset, else the effort given.
+fn goal_effort(
+    goal: Option<GoalArg>,
+    effort: Option<EffortArg>,
+) -> Option<vee_core::EffortSetting> {
+    use vee_application::setup::{effort_for_goal, ReviewGoal};
+    match goal {
+        Some(goal) => Some(effort_for_goal(match goal {
+            GoalArg::Velocity => ReviewGoal::Velocity,
+            GoalArg::Precision => ReviewGoal::Precision,
+            GoalArg::Recall => ReviewGoal::Recall,
+            GoalArg::Balanced => ReviewGoal::Balanced,
+        })),
+        None => effort.map(Into::into),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum GroupingArg {
+    Repository,
+    Author,
 }
 
 #[derive(Subcommand)]
@@ -1176,13 +1373,22 @@ enum CiCommand {
         /// the change reaches, and a drafted description (one more model call).
         #[arg(long)]
         describe: bool,
-        /// Keep `vee:gate:*` and `vee:risk:*` labels on the pull request (GitHub, GitLab).
+        /// Keep `vee:gate:*`, `vee:risk:*` and `vee:topic:*` labels on the pull request (GitHub, GitLab).
         #[arg(long)]
         labels: bool,
         /// Approve the pull request when the change is eligible for approval
         /// without a person, and withdraw Vee's approvals that no longer hold (GitHub, GitLab).
         #[arg(long)]
         approve: bool,
+        /// Show each finding how earlier findings in its category fared on this
+        /// many recently closed pull requests: fixed, dismissed or reacted to
+        /// (GitHub, GitLab; up to 50). It never affects the gate.
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=50))]
+        history_pull_requests: u8,
+        /// Give reviewers the pull requests and issues the description links
+        /// to (up to five, on the same host), as untrusted context (GitHub, GitLab).
+        #[arg(long)]
+        linked_context: bool,
         /// Output format.
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
@@ -1233,7 +1439,7 @@ enum CiCommand {
         /// the change reaches, and a drafted description (one more model call).
         #[arg(long)]
         describe: bool,
-        /// Keep `vee:gate:*` and `vee:risk:*` labels on the pull request (GitHub, GitLab).
+        /// Keep `vee:gate:*`, `vee:risk:*` and `vee:topic:*` labels on the pull request (GitHub, GitLab).
         #[arg(long)]
         labels: bool,
         /// Approve the pull request when the change is eligible for approval
@@ -1257,7 +1463,7 @@ enum HostingCommand {
         #[arg(long)]
         number: u64,
         /// Git hosting provider (defaults to .vee.yaml).
-        #[arg(long, value_parser = ["github", "gitlab", "bitbucket", "bitbucket-data-center", "azure-devops", "gerrit"])]
+        #[arg(long, value_parser = ["github", "gitlab", "bitbucket", "bitbucket-data-center", "gitea", "azure-devops", "gerrit"])]
         provider: Option<String>,
         /// Hosting server host name (for self-hosted instances).
         #[arg(long)]
@@ -1287,7 +1493,7 @@ enum HostingCommand {
         #[arg(long)]
         number: u64,
         /// Git hosting provider (defaults to .vee.yaml).
-        #[arg(long, value_parser = ["github", "gitlab", "bitbucket", "bitbucket-data-center", "azure-devops", "gerrit"])]
+        #[arg(long, value_parser = ["github", "gitlab", "bitbucket", "bitbucket-data-center", "gitea", "azure-devops", "gerrit"])]
         provider: Option<String>,
         /// Hosting server host name (for self-hosted instances).
         #[arg(long)]
@@ -1341,7 +1547,7 @@ enum HostingCommand {
         #[arg(long)]
         number: u64,
         /// Git hosting provider (defaults to .vee.yaml).
-        #[arg(long, value_parser = ["github", "gitlab", "bitbucket", "bitbucket-data-center", "azure-devops", "gerrit"])]
+        #[arg(long, value_parser = ["github", "gitlab", "bitbucket", "bitbucket-data-center", "gitea", "azure-devops", "gerrit"])]
         provider: Option<String>,
         /// Hosting server host name (for self-hosted instances).
         #[arg(long)]
@@ -1379,7 +1585,7 @@ enum HostingCommand {
         #[arg(long, value_name = "PATH")]
         repository: String,
         /// Git hosting provider (defaults to .vee.yaml).
-        #[arg(long, value_parser = ["github", "gitlab", "bitbucket", "bitbucket-data-center", "azure-devops", "gerrit"])]
+        #[arg(long, value_parser = ["github", "gitlab", "bitbucket", "bitbucket-data-center", "gitea", "azure-devops", "gerrit"])]
         provider: Option<String>,
         /// Hosting server host name (for self-hosted instances).
         #[arg(long)]
@@ -2277,10 +2483,12 @@ fn run() -> Result<u8> {
             provider,
             model,
             effort,
+            goal,
             no_input,
             ci: Some(target),
             output,
         } => {
+            let effort = goal_effort(goal, effort);
             let _ = no_input;
             let (Some(provider), Some(model)) = (provider, model) else {
                 return Err(usage_failure(
@@ -2294,7 +2502,7 @@ fn run() -> Result<u8> {
                 },
                 &provider,
                 &model,
-                effort.map_or(vee_core::ReviewEffort::Medium, Into::into),
+                effort.unwrap_or(vee_core::EffortSetting::Medium),
             )
             .map_err(usage_failure)?;
             let workspace = operations::Workspace::discover(crate::local_stores())?;
@@ -2321,6 +2529,7 @@ fn run() -> Result<u8> {
             provider,
             model,
             effort,
+            goal,
             no_input,
             ci: None,
             output,
@@ -2328,7 +2537,7 @@ fn run() -> Result<u8> {
             let workspace = operations::Workspace::discover(crate::local_stores())?;
             let mut provider = provider;
             let mut model = model;
-            let mut effort = effort.map(vee_core::ReviewEffort::from);
+            let mut effort = goal_effort(goal, effort);
             let guided = !no_input
                 && output == Output::Text
                 && provider.is_none()
@@ -2345,10 +2554,37 @@ fn run() -> Result<u8> {
                 )?;
                 provider = choices.provider;
                 model = choices.model;
-                effort = choices.effort;
+                effort = choices.effort.map(Into::into);
             }
             let report =
                 operations::init(&workspace, provider.as_deref(), model.as_deref(), effort)?;
+            match output {
+                Output::Json => emit_json(&report)?,
+                Output::Text => print_view(&report)?,
+            }
+            Ok(0)
+        }
+        Command::Triage {
+            repositories,
+            provider,
+            api_base,
+            token_env,
+            sla_hours,
+            stale_hours,
+            limit,
+            output,
+        } => {
+            let report = vee_application::triage::run(vee_application::triage::TriageRequest {
+                provider,
+                api_base,
+                token_env,
+                repositories,
+                limit: usize::from(limit),
+                policy: vee_application::triage::TriagePolicy {
+                    sla_hours,
+                    stale_hours,
+                },
+            })?;
             match output {
                 Output::Json => emit_json(&report)?,
                 Output::Text => print_view(&report)?,
@@ -2473,6 +2709,25 @@ fn run() -> Result<u8> {
             Ok(0)
         }
         Command::Rules { command } => match command {
+            RulesCommand::Mine {
+                pull_requests,
+                instructions,
+                output,
+            } => {
+                let source = pull_requests.source().ok_or_else(|| {
+                    usage_failure("vee rules mine needs --pull-requests OWNER/REPO")
+                })?;
+                let report = operations::mine_rules(
+                    &operations::Workspace::discover(crate::local_stores())?,
+                    &source,
+                    instructions.as_deref(),
+                )?;
+                match output {
+                    Output::Json => emit_json(&report)?,
+                    Output::Text => print_view(&report)?,
+                }
+                Ok(0)
+            }
             RulesCommand::Candidates {
                 pull_requests,
                 output,
@@ -2583,11 +2838,13 @@ fn run() -> Result<u8> {
             }
             RulesCommand::Effectiveness {
                 approval_id,
+                pull_requests,
                 output,
             } => {
                 let report = operations::rule_effectiveness(
                     &operations::Workspace::discover(crate::local_stores())?,
                     approval_id.as_deref(),
+                    pull_requests.source().as_ref(),
                 )?;
                 match output {
                     Output::Json => emit_json(&report)?,
@@ -2648,6 +2905,7 @@ fn run() -> Result<u8> {
             reviewer_ids,
             effort,
             work_item,
+            context_pages,
             hosting_provider,
             hosting_host,
             hosting_api_base,
@@ -2680,6 +2938,9 @@ fn run() -> Result<u8> {
                         .as_ref()
                         .map(|sink| sink as &dyn vee_application::ReviewProgressSink),
                     carried: None,
+                    pull_request_history: None,
+                    linked_items: Vec::new(),
+                    context_pages,
                 },
                 None,
             );
@@ -2797,13 +3058,18 @@ fn run() -> Result<u8> {
                 working_tree,
                 commit,
                 reviewer,
+                e2e,
+                framework,
                 output,
             } => {
-                let proposal = test_proposals::generate(
-                    &operations::Workspace::discover(crate::local_stores())?,
-                    operations::ScopeRequest::from_flags(base, commit, staged, working_tree)?,
-                    &reviewer,
-                )?;
+                let workspace = operations::Workspace::discover(crate::local_stores())?;
+                let scope =
+                    operations::ScopeRequest::from_flags(base, commit, staged, working_tree)?;
+                let proposal = if e2e {
+                    test_proposals::generate_end_to_end(&workspace, scope, &reviewer, framework)?
+                } else {
+                    test_proposals::generate(&workspace, scope, &reviewer)?
+                };
                 match output {
                     // Through a Value, as before: keys stay sorted, as the saved record has them.
                     Output::Json => emit_json(&serde_json::to_value(&proposal)?)?,
@@ -3190,16 +3456,31 @@ fn run() -> Result<u8> {
                     }
                     Ok(0)
                 }
-                ReviewsCommand::Session { reviews, output } => {
+                ReviewsCommand::Session {
+                    reviews,
+                    notes,
+                    html,
+                    output,
+                } => {
                     let workspace = operations::Workspace::new(
                         std::path::PathBuf::from(&top),
                         crate::local_stores(),
                     );
-                    let session = operations::review_session(
+                    let mut session = operations::review_session(
                         &workspace,
                         &reviews,
                         operations::RepositoryPaths::Relative,
                     )?;
+                    vee_application::session::apply_notes(&mut session, &notes)
+                        .map_err(usage_failure)?;
+                    if let Some(path) = html {
+                        let page = vee_present::html::render(
+                            &vee_present::ToView::to_view(&session),
+                            "Vee review session",
+                        );
+                        std::fs::write(&path, page)
+                            .with_context(|| format!("writing {}", path.display()))?;
+                    }
                     match output {
                         Output::Json => emit_json(&session)?,
                         Output::Text => print_view(&session)?,
@@ -3453,6 +3734,83 @@ fn run() -> Result<u8> {
             Ok(0)
         }
         Command::Analytics {
+            command:
+                Some(AnalyticsCommand::PullRequests {
+                    repositories,
+                    by,
+                    provider,
+                    limit,
+                    api_base,
+                    token_env,
+                    actor_login,
+                    markdown,
+                    output,
+                }),
+            ..
+        } => {
+            let actor_login = if provider == "gitlab" && actor_login == "github-actions[bot]" {
+                vee_application::hosting::token_login(&provider, &api_base, &token_env)?
+                    .unwrap_or_default()
+            } else {
+                actor_login
+            };
+            let report = vee_application::pull_request_analytics::run(
+                vee_application::pull_request_analytics::PullRequestAnalyticsRequest {
+                    provider,
+                    api_base,
+                    token_env,
+                    actor_login,
+                    repositories,
+                    limit: usize::from(limit),
+                    grouping: match by {
+                        GroupingArg::Repository => {
+                            vee_application::pull_request_analytics::Grouping::Repository
+                        }
+                        GroupingArg::Author => {
+                            vee_application::pull_request_analytics::Grouping::Author
+                        }
+                    },
+                },
+            )?;
+            if let Some(path) = &markdown {
+                use std::io::Write as _;
+                let text = vee_present::markdown::render(&vee_present::ToView::to_view(&report));
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .and_then(|mut file| writeln!(file, "{text}"))
+                    .with_context(|| format!("writing {}", path.display()))?;
+            }
+            match output {
+                Output::Json => emit_json(&report)?,
+                Output::Text => print_view(&report)?,
+            }
+            Ok(0)
+        }
+        Command::Telemetry {
+            command:
+                TelemetryCommand::Export {
+                    review,
+                    file,
+                    output,
+                },
+        } => {
+            let exported = operations::export_trace(
+                &operations::Workspace::discover(crate::local_stores())?,
+                review.as_deref(),
+                file.as_deref(),
+            )?;
+            match output {
+                Output::Json => emit_json(&exported)?,
+                Output::Text => println!(
+                    "Exported review {} as trace {} ({} spans) to {}",
+                    exported.review_id, exported.trace_id, exported.spans, exported.target
+                ),
+            }
+            Ok(0)
+        }
+        Command::Analytics {
             command: Some(AnalyticsCommand::Quorum { output }),
             ..
         } => {
@@ -3476,56 +3834,97 @@ fn run() -> Result<u8> {
             }
             Ok(0)
         }
-        Command::Repos { command } => match command {
-            ReposCommand::Map {
-                repositories,
-                output,
-            } => {
-                let result = operations::repository_map(&repositories)?;
-                match output {
-                    Output::Json => emit_json(&result)?,
-                    Output::Text => print_view(&result)?,
+        Command::Repos { command } => {
+            match command {
+                ReposCommand::Index {
+                    repositories,
+                    output,
+                } => {
+                    let workspace = operations::Workspace::discover(crate::local_stores())?;
+                    let cwd = std::env::current_dir()?;
+                    let repositories: Vec<std::path::PathBuf> =
+                        repositories.iter().map(|path| cwd.join(path)).collect();
+                    let index = vee_application::repository_index::build(&repositories)
+                        .map_err(usage_failure)?;
+                    vee_application::repository_index::save(workspace.root(), &index)
+                        .map_err(configuration_failure)?;
+                    match output {
+                        Output::Json => emit_json(&index)?,
+                        Output::Text => print_view(&index)?,
+                    }
+                    Ok(0)
                 }
-                Ok(0)
-            }
-            ReposCommand::Package {
-                repositories,
-                pull_requests,
-                discover_linked_prs,
-                refresh_pr_links,
-                base,
-                output,
-            } => {
-                let package = operations::change_package(
-                    operations::ChangePackageRequest {
-                        repositories: &repositories,
-                        pull_request_links: &pull_requests,
-                        discover_linked_prs,
-                        refresh_pr_links,
-                        base: base.as_deref(),
-                    },
-                    &vee_store_sqlite::SqliteRepositoryStores,
-                )?;
-                match output {
-                    Output::Json => emit_json(&package)?,
-                    Output::Text => print_view(&package)?,
+                ReposCommand::Search {
+                    name,
+                    max_references,
+                    output,
+                } => {
+                    let workspace = operations::Workspace::discover(crate::local_stores())?;
+                    let index = vee_application::repository_index::load(workspace.root())
+                    .map_err(configuration_failure)?
+                    .ok_or_else(|| usage_failure("no repository index here; run `vee repos index --repo <path>` first"))?;
+                    let found = vee_application::repository_index::search(
+                        &index,
+                        &name,
+                        usize::from(max_references),
+                    )
+                    .map_err(usage_failure)?;
+                    match output {
+                        Output::Json => emit_json(&found)?,
+                        Output::Text => print_view(&found)?,
+                    }
+                    Ok(0)
                 }
-                Ok(0)
-            }
-            ReposCommand::Impact {
-                producer,
-                consumers,
-                base,
-                output,
-            } => {
-                let result = operations::cross_repository_impact(&producer, &base, &consumers)?;
-                match output {
-                    Output::Json => emit_json(&result)?,
-                    Output::Text => print_view(&result)?,
+                ReposCommand::Map {
+                    repositories,
+                    output,
+                } => {
+                    let result = operations::repository_map(&repositories)?;
+                    match output {
+                        Output::Json => emit_json(&result)?,
+                        Output::Text => print_view(&result)?,
+                    }
+                    Ok(0)
                 }
-                Ok(0)
+                ReposCommand::Package {
+                    repositories,
+                    pull_requests,
+                    discover_linked_prs,
+                    refresh_pr_links,
+                    base,
+                    output,
+                } => {
+                    let package = operations::change_package(
+                        operations::ChangePackageRequest {
+                            repositories: &repositories,
+                            pull_request_links: &pull_requests,
+                            discover_linked_prs,
+                            refresh_pr_links,
+                            base: base.as_deref(),
+                        },
+                        &vee_store_sqlite::SqliteRepositoryStores,
+                    )?;
+                    match output {
+                        Output::Json => emit_json(&package)?,
+                        Output::Text => print_view(&package)?,
+                    }
+                    Ok(0)
+                }
+                ReposCommand::Impact {
+                    producer,
+                    consumers,
+                    base,
+                    output,
+                } => {
+                    let result = operations::cross_repository_impact(&producer, &base, &consumers)?;
+                    match output {
+                        Output::Json => emit_json(&result)?,
+                        Output::Text => print_view(&result)?,
+                    }
+                    Ok(0)
+                }
             }
-        },
+        }
         Command::Hooks { command } => run_hooks(command),
         Command::Steward {
             base,
@@ -3614,6 +4013,8 @@ fn run() -> Result<u8> {
                     labels,
                     approve,
                     describe,
+                    history_pull_requests,
+                    linked_context,
                     output,
                 },
         } => {
@@ -3632,6 +4033,8 @@ fn run() -> Result<u8> {
                     full,
                     labels,
                     approve,
+                    history_pull_requests: usize::from(history_pull_requests),
+                    linked_context,
                 },
             )?;
             match output {
@@ -3657,6 +4060,43 @@ fn run() -> Result<u8> {
                     output,
                 },
         } => {
+            // The author ticking or clearing the self-review box in Vee's
+            // summary (ADR 0059).
+            if let Some(edit) =
+                vee_application::self_review::detect_edit(&|name| std::env::var(name).ok())?
+            {
+                let actor = actor_login
+                    .clone()
+                    .unwrap_or_else(|| "github-actions[bot]".to_owned());
+                let host = vee_application::hosting::conversation_provider(
+                    "github",
+                    &edit.api_base,
+                    &edit.token_env,
+                    &actor,
+                )?;
+                let handled =
+                    vee_application::self_review::handle_edit(&*host, &edit, &actor, &|check| {
+                        vee_application::self_review::publish_github_check(
+                            &edit.api_base,
+                            &edit.token_env,
+                            check,
+                        )
+                    })?;
+                let value = serde_json::json!({ "self_review": handled });
+                match output {
+                    Output::Json => emit_json(&value)?,
+                    Output::Text => match &handled {
+                        Some(result) => println!(
+                            "Self-review box for {}: {:?} (edited by {})",
+                            &result.head_oid[..result.head_oid.len().min(7)],
+                            result.outcome,
+                            result.sender
+                        ),
+                        None => println!("The edited comment is not Vee's summary."),
+                    },
+                }
+                return Ok(0);
+            }
             let Some(event) =
                 vee_application::pr_commands::detect_comment(&|name| std::env::var(name).ok())?
             else {
@@ -3697,6 +4137,8 @@ fn run() -> Result<u8> {
                         full: false,
                         labels,
                         approve,
+                        history_pull_requests: 0,
+                        linked_context: false,
                     },
                     actor_login,
                 },
@@ -3899,6 +4341,7 @@ fn run() -> Result<u8> {
                         "gitlab" => "GL_TOKEN",
                         "bitbucket" => "BB_TOKEN",
                         "bitbucket-data-center" => "BITBUCKET_DC_TOKEN",
+                        "gitea" => "GITEA_TOKEN",
                         "azure-devops" => "AZURE_DEVOPS_EXT_PAT",
                         "gerrit" => "GERRIT_TOKEN",
                         _ => "GH_TOKEN",
@@ -3929,6 +4372,10 @@ fn run() -> Result<u8> {
                     && provider_id == "gerrit"
                 {
                     "VEE_GERRIT_WEBHOOK_SECRET"
+                } else if webhook_secret_env == "VEE_GITHUB_WEBHOOK_SECRET"
+                    && provider_id == "gitea"
+                {
+                    "VEE_GITEA_WEBHOOK_SECRET"
                 } else {
                     &webhook_secret_env
                 };
@@ -3978,6 +4425,14 @@ fn run() -> Result<u8> {
                                 )
                                 .map_err(anyhow::Error::msg)?
                                 .with_webhook_secret(secret),
+                            )
+                            .map_err(anyhow::Error::msg)?,
+                        ),
+                        "gitea" => std::sync::Arc::new(
+                            vee_hosting::gitea::GiteaAdapter::new(
+                                vee_hosting::gitea::GiteaConfig::new(&api_base, token)
+                                    .map_err(anyhow::Error::msg)?
+                                    .with_webhook_secret(secret),
                             )
                             .map_err(anyhow::Error::msg)?,
                         ),

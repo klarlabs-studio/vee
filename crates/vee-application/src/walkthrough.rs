@@ -105,6 +105,104 @@ pub fn impact_graph(impact: &ImpactAssessment) -> Option<String> {
     Some(graph)
 }
 
+/// Lines a reviewer reads in an hour, from the code inspection literature
+/// (Cohen, *Best Kept Secrets of Peer Code Review*, SmartBear/Cisco, 2006:
+/// 200 to 400 lines an hour). An assumption stated in the estimate, not a
+/// measurement of this team.
+pub const REVIEWED_LINES_PER_HOUR: u64 = 300;
+
+/// What kinds of files a change touches, from their paths: `source`,
+/// `tests`, `docs`, `dependencies`, `ci`, `migrations` and `configuration`,
+/// in that order.
+pub fn topics(paths: &[&str]) -> Vec<&'static str> {
+    const ORDER: [&str; 7] = [
+        "source",
+        "tests",
+        "docs",
+        "dependencies",
+        "ci",
+        "migrations",
+        "configuration",
+    ];
+    let found: std::collections::BTreeSet<&'static str> =
+        paths.iter().map(|path| topic(path)).collect();
+    ORDER
+        .into_iter()
+        .filter(|topic| found.contains(topic))
+        .collect()
+}
+
+fn topic(path: &str) -> &'static str {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let lower = path.to_ascii_lowercase();
+    if lower.starts_with(".github/workflows/")
+        || lower.starts_with(".circleci/")
+        || matches!(
+            name,
+            ".gitlab-ci.yml" | "Jenkinsfile" | "azure-pipelines.yml" | "bitbucket-pipelines.yml"
+        )
+    {
+        "ci"
+    } else if matches!(
+        name,
+        "Cargo.toml"
+            | "Cargo.lock"
+            | "package.json"
+            | "package-lock.json"
+            | "yarn.lock"
+            | "pnpm-lock.yaml"
+            | "go.mod"
+            | "go.sum"
+            | "pyproject.toml"
+            | "poetry.lock"
+            | "uv.lock"
+            | "Pipfile"
+            | "Pipfile.lock"
+            | "Gemfile"
+            | "Gemfile.lock"
+            | "pom.xml"
+            | "build.gradle"
+            | "build.gradle.kts"
+    ) || (name.starts_with("requirements") && name.ends_with(".txt"))
+    {
+        "dependencies"
+    } else if lower.contains("migrations/") || lower.contains("/migrate/") {
+        "migrations"
+    } else if crate::impact::is_test_path(path) {
+        "tests"
+    } else if crate::impact::is_documentation_path(path) {
+        "docs"
+    } else if name == ".vee.yaml"
+        || [
+            ".yaml",
+            ".yml",
+            ".toml",
+            ".ini",
+            ".conf",
+            ".json",
+            ".env.example",
+        ]
+        .iter()
+        .any(|extension| name.ends_with(extension))
+    {
+        "configuration"
+    } else {
+        "source"
+    }
+}
+
+/// About how long reading `changed_lines` takes, rounded to a bucket.
+pub fn review_time(changed_lines: u64) -> String {
+    let minutes = (changed_lines * 60).div_ceil(REVIEWED_LINES_PER_HOUR);
+    match minutes {
+        0..=5 => "about 5 minutes".into(),
+        6..=15 => "about 15 minutes".into(),
+        16..=30 => "about 30 minutes".into(),
+        31..=60 => "about an hour".into(),
+        _ => format!("about {} hours; consider splitting it", (minutes + 30) / 60),
+    }
+}
+
 /// The walkthrough section, at most `budget` characters, or `None` when
 /// nothing fits.
 pub fn section(
@@ -126,6 +224,22 @@ pub fn section(
         } else {
             format!("**Risk:** {} ({}).", risk.tier.as_str(), flagged.join(", "))
         });
+    }
+    let paths: Vec<&str> = impact.changed_paths.iter().map(String::as_str).collect();
+    let found = topics(&paths);
+    if !found.is_empty() {
+        parts.push(format!("**Topics:** {}.", found.join(", ")));
+    }
+    if let Some(lines) = risk.and_then(|risk| {
+        risk.factors
+            .iter()
+            .find(|factor| factor.id == "lines")
+            .map(|factor| factor.value)
+    }) {
+        parts.push(format!(
+            "**Review time:** {} for {lines} changed lines, at {REVIEWED_LINES_PER_HOUR} lines an hour.",
+            review_time(lines)
+        ));
     }
     if let Some(graph) = impact_graph(impact) {
         let coverage = if impact.coverage_complete {
@@ -214,6 +328,75 @@ mod tests {
     }
 
     #[test]
+    fn topics_come_from_the_changed_paths() {
+        assert_eq!(
+            topics(&[
+                "src/lib.rs",
+                "tests/api.rs",
+                "src/lib_test.go",
+                "docs/guide.md",
+                "Cargo.lock",
+                "web/package.json",
+                ".github/workflows/ci.yml",
+                "db/migrations/0004_add_index.sql",
+                ".vee.yaml",
+            ]),
+            [
+                "source",
+                "tests",
+                "docs",
+                "dependencies",
+                "ci",
+                "migrations",
+                "configuration"
+            ]
+        );
+        assert_eq!(topics(&["README.md"]), ["docs"]);
+        assert!(topics(&[]).is_empty());
+    }
+
+    #[test]
+    fn review_time_rounds_to_a_bucket() {
+        assert_eq!(review_time(10), "about 5 minutes");
+        assert_eq!(review_time(60), "about 15 minutes");
+        assert_eq!(review_time(150), "about 30 minutes");
+        assert_eq!(review_time(300), "about an hour");
+        assert_eq!(review_time(900), "about 3 hours; consider splitting it");
+    }
+
+    #[test]
+    fn the_section_names_topics_and_the_reading_time() {
+        let mut changed = impact(vec![]);
+        changed.changed_paths = vec!["src/lib.rs".into(), "tests/lib.rs".into()];
+        let risk = crate::ChangeRisk {
+            schema_version: 1,
+            snapshot_id: "s".into(),
+            tier: crate::risk::RiskTier::Low,
+            factors: vec![crate::risk::RiskFactor {
+                id: "lines".into(),
+                label: "Lines added and deleted".into(),
+                value: 150,
+                threshold: 400,
+                flagged: false,
+                detail: String::new(),
+                basis: String::new(),
+            }],
+            limitations: vec![],
+        };
+        let text = section(None, Some(&risk), &changed, 10_000).unwrap();
+        assert!(text.contains("**Topics:** source, tests."), "{text}");
+        assert!(
+            text.contains(
+                "**Review time:** about 30 minutes for 150 changed lines, at 300 lines an hour."
+            ),
+            "{text}"
+        );
+        let text = section(None, None, &changed, 10_000).unwrap();
+        assert!(text.contains("**Topics:** source, tests."), "{text}");
+        assert!(!text.contains("Review time"), "{text}");
+    }
+
+    #[test]
     fn the_section_drops_parts_until_it_fits() {
         let impact = impact(vec![edge(
             "src/lib.rs",
@@ -232,9 +415,8 @@ mod tests {
         assert!(!small.contains("Drafted description"));
         assert!(small.contains("```mermaid"));
         assert_eq!(section(Some(&draft), None, &impact, 10), None);
-        assert_eq!(
-            section(None, None, &super::tests::impact(vec![]), 10_000),
-            None
-        );
+        let mut empty = super::tests::impact(vec![]);
+        empty.changed_paths.clear();
+        assert_eq!(section(None, None, &empty, 10_000), None);
     }
 }

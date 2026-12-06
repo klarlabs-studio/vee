@@ -257,6 +257,22 @@ impl ToView for vee_application::ReviewSession {
         if !reasons.is_empty() {
             view = view.section("Reasons").list(reasons);
         }
+        let order: Vec<Cell> = self
+            .reading_order
+            .iter()
+            .zip(1..)
+            .filter_map(|(key, position)| {
+                let review = self.reviews.iter().find(|review| &review.key() == key)?;
+                let mut line = format!("{position}. {key} ({})", review.gate);
+                if let Some(note) = &review.note {
+                    line.push_str(&format!(": {note}"));
+                }
+                Some(Cell::plain(line))
+            })
+            .collect();
+        if !order.is_empty() {
+            view = view.section("Reading order").list(order);
+        }
         view
     }
 }

@@ -195,6 +195,9 @@ fn try_agent_stop(
             hosting: Default::default(),
             progress: None,
             carried: None,
+            pull_request_history: None,
+            linked_items: Vec::new(),
+            context_pages: Vec::new(),
         },
         None,
     );
@@ -501,6 +504,9 @@ pub fn pre_push(workspace: &Workspace, remote: &str, updates: &[PushUpdate]) -> 
                 hosting: Default::default(),
                 progress: None,
                 carried: None,
+                pull_request_history: None,
+                linked_items: Vec::new(),
+                context_pages: Vec::new(),
             },
             None,
         );

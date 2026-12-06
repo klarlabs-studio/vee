@@ -15,6 +15,10 @@ pub struct CandidateReport {
     /// from explicit feedback (ADR 0031).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub weak_candidates: Vec<RuleCandidate>,
+    /// Candidates the last `vee rules mine` proposed from the review
+    /// comments on merged pull requests (ADR 0057).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mined_candidates: Vec<RuleCandidate>,
     /// What was read from pull requests, when they were a source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pull_requests: Option<PullRequestFeedbackSummary>,
@@ -228,6 +232,7 @@ pub fn mine(
             "At least three distinct finding fingerprints must support a candidate. Suggestions never modify reviewer instructions or policy and require human approval.".into(),
             "Candidate mining reads at most 10,000 saved findings per invocation; truncated runs do not label unmatched feedback as orphaned.".into(),
         ],
+        mined_candidates: Vec::new(),
     }
 }
 
@@ -364,6 +369,36 @@ pub struct RuleEffectivenessReport {
     pub limitations: Vec<String>,
 }
 
+/// A rule's category on closed pull requests: Vee's findings, those gone by
+/// merge time, and those still reported when the pull request merged.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct RulePullRequestCounts {
+    pub detected: usize,
+    pub fixed_by_merge: usize,
+    pub merged_with_open_violation: usize,
+}
+
+/// Counts for `category` from the threads read on closed pull requests.
+pub fn rule_pull_request_counts(
+    category: &str,
+    threads: &[crate::pr_feedback::SeenThread],
+) -> RulePullRequestCounts {
+    let wanted = category.trim().to_lowercase();
+    let mut counts = RulePullRequestCounts::default();
+    for thread in threads
+        .iter()
+        .filter(|thread| thread.category.trim().to_lowercase() == wanted)
+    {
+        counts.detected += 1;
+        match (thread.merged, thread.reported_at_merge) {
+            (true, Some(true)) => counts.merged_with_open_violation += 1,
+            (true, Some(false)) => counts.fixed_by_merge += 1,
+            _ => {}
+        }
+    }
+    counts
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RuleEffectiveness {
     pub approval_id: String,
@@ -373,6 +408,9 @@ pub struct RuleEffectiveness {
     pub evidence_digest: String,
     pub baseline: EffectivenessWindow,
     pub after_activation: EffectivenessWindow,
+    /// With `--pull-requests`: the rule's category on closed pull requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_requests: Option<RulePullRequestCounts>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, schemars::JsonSchema, Default)]
@@ -463,6 +501,7 @@ pub fn effectiveness(
             evidence_digest: approval.evidence_digest.clone(),
             baseline,
             after_activation,
+            pull_requests: None,
         });
     }
     if requested_id.is_some() && results.is_empty() {
@@ -580,6 +619,7 @@ mod tests {
                 rule_attributions: Vec::new(),
                 sample_agreement: None,
                 advisory: false,
+                sources: Vec::new(),
             },
             status: vee_core::FindingStatus::Waived,
             status_reason: Some("waiver reason does not imply false positive".into()),
@@ -735,5 +775,40 @@ mod tests {
         assert!(!report.candidates[0]
             .suggestion
             .contains("narrowly scoped rule"));
+    }
+}
+
+#[cfg(test)]
+mod pull_request_count_tests {
+    use super::*;
+    use crate::pr_feedback::SeenThread;
+
+    fn thread(category: &str, merged: bool, reported: Option<bool>) -> SeenThread {
+        SeenThread {
+            category: category.into(),
+            fingerprint: "f".into(),
+            number: 1,
+            merged,
+            reported_at_merge: reported,
+        }
+    }
+
+    #[test]
+    fn a_rule_counts_its_categorys_findings_fixed_and_merged_open() {
+        let threads = [
+            thread("Security", true, Some(true)),
+            thread("security", true, Some(false)),
+            thread("security", false, None),
+            thread("security", true, None),
+            thread("style", true, Some(true)),
+        ];
+        assert_eq!(
+            rule_pull_request_counts(" security ", &threads),
+            RulePullRequestCounts {
+                detected: 4,
+                fixed_by_merge: 1,
+                merged_with_open_violation: 1,
+            }
+        );
     }
 }

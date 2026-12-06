@@ -4,7 +4,254 @@ All notable changes to Vee are recorded here. Vee follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change configuration and output contracts.
 
-## Unreleased
+## 0.2.0-alpha.1 — 2026-12-06
+
+An alpha of 0.2.0. Its new features are tested against HTTP fixtures and
+fake providers; real-account acceptance beyond GitHub is still open (see
+`docs/release.md`). The release date is set when it is tagged.
+
+### End-to-end test generation
+
+- `vee tests generate --e2e` drafts end-to-end tests for the affected user
+  flows in the repository's own framework (Playwright, Cypress,
+  WebdriverIO, Selenium, Detox or Maestro), detected from the snapshot;
+  `--framework` chooses when there are several. Patches may touch only
+  that framework's test files, which `vee tests apply` checks again
+  (ADR 0062). ADR 0063 proposes an advisory local agent that drives the
+  running application, for after the alpha.
+
+### MCP servers for reviewers
+
+- `mcp_servers` in `.vee.yaml` defines MCP servers a Claude Code reviewer
+  may call, with an explicit tool list; a reviewer opts in by name. Secrets
+  pass through the environment by name, and the review cache keys on the
+  servers and their variables (ADR 0061).
+- The repository config schema now describes `web_search` on reviewers.
+
+### Kiro power
+
+- `plugins/vee/` is also a Kiro power: Kiro imports it from GitHub or a
+  folder and reads its MCP server, skills, and a new `dev.kiro/` overview
+  and steering that has the agent review with Vee before finishing.
+
+### Trace export and a weekly report
+
+- `vee telemetry export` sends a saved review as an OpenTelemetry trace
+  (OTLP/HTTP JSON) to the standard `OTEL_EXPORTER_OTLP_*` endpoint, or
+  writes it with `--file`: a review span and a span per reviewer with
+  model, duration and token counts, and no source or finding text
+  (ADR 0060, `trace-export-v1`).
+- `vee analytics pull-requests --markdown FILE` appends the report as
+  Markdown; `integrations/github/vee-report.yml` runs it every Monday into
+  the job summary.
+
+### Author self-review on GitHub
+
+- `self_review: true` adds a box to Vee's summary that the pull request's
+  author ticks to confirm they read the findings. Only the author's tick
+  counts (GitHub names the editor); anyone else's is put back. A
+  "Vee self-review" check turns green on the author's confirmation for the
+  current head, and `approval.require_self_review` makes Vee's approval
+  wait for it. `vee init --ci github` now listens for edited comments
+  (ADR 0059).
+
+### ast-grep preset
+
+- `vee init` sets up ast-grep as a trusted analyzer for a repository with
+  an ast-grep project (`sgconfig.yml`): `ast-grep scan --format sarif`,
+  local, with `error` rules on changed lines blocking the gate. It is not
+  part of the `security` and `regulated` profiles (ADR 0029).
+
+### Approval seats per path
+
+- `approval.seats` asks for a number of people (1 to 10) per path, and
+  optionally which users or teams count, before Vee gives its own
+  approval in `vee ci run --approve`. Vee's approval never fills a seat;
+  hosts where Vee cannot read reviews refuse the setting (ADR 0058).
+
+### Rules mined from merged pull requests
+
+- `vee rules mine --pull-requests OWNER/REPO` reads the review comments
+  people wrote on recently merged pull requests and asks a configured
+  reviewer's model for the conventions reviewers keep asking for, steered
+  by `rule_mining.instructions` or `--instructions`. A proposal must cite at
+  least two of the comments Vee sent, on two pull requests; it appears as a
+  `mined_candidates` entry in `vee rules candidates` and takes effect only
+  through `vee rules approve` (ADR 0057, `rule-mining-v1`).
+
+### Gitea and Forgejo
+
+- `--provider gitea` (Gitea 1.20 or later, and Forgejo) supports
+  `pr-context`, `pr-issues`, `publish`, `publish --approval` and
+  `webhook-serve`, with `GITEA_TOKEN` and `VEE_GITEA_WEBHOOK_SECRET`. The
+  token goes only to a host you name. Publication edits Vee's comments in
+  place; Gitea's API cannot resolve a conversation, so fixed findings are
+  marked **Fixed** and listed under `resolution_refused` (ADR 0056).
+
+### Figma frames as review context
+
+- `vee review --context-page` also reads a Figma frame
+  (`https://www.figma.com/design/KEY/Name?node-id=12-34`) with `FIGMA_TOKEN`
+  once `.vee.yaml` has `documentation: { figma: {} }`: its layer names and
+  text, as untrusted context. The token goes only to `api.figma.com`. The
+  best-results guide gives an advisory design reviewer that checks a UI
+  change's copy and structure against the frame (ADR 0055).
+
+### Monday.com work items
+
+- `work_items: { provider: monday }` reads a Monday.com board item by ID
+  (`--work-item 1234567890`) with `MONDAY_API_TOKEN`: its name, long-text
+  columns, status and tags. The gate reads it again and stops an earlier
+  decision when it changed (ADR 0033).
+
+### Confluence and Notion pages as review context
+
+- `vee review --context-page URL` (up to five) reads a Confluence (Cloud or
+  Data Center) or Notion page named under `documentation` in `.vee.yaml`
+  and sends its text to reviewers as untrusted context. Pages on other
+  hosts are refused before any request; the review records each page's
+  URL, title and digest under `documentation_context` (ADR 0055).
+- `.vee.yaml`'s `documentation` may only name allowlisted credential
+  variables, and a Confluence token is sent only once the person running
+  Vee lists the site in `VEE_HOSTING_HOSTS`, as for Jira.
+
+### Web search during review, opt-in and cited
+
+- `web_search: true` on a reviewer lets a Claude Code or Codex reviewer
+  use its own web search (Claude Code's `WebSearch`/`WebFetch` tools,
+  Codex's `--search`). It is off by default, refused for other providers
+  and in offline mode, and part of the configuration digest (ADR 0054).
+- Reviewers cite the pages a finding relies on in `sources`; Vee keeps up
+  to five distinct `https` URLs per finding, and pull request threads list
+  them. Sources never affect the gate.
+
+### Review sessions: reading order, notes and HTML
+
+- `vee reviews session` adds `reading_order`: blocking changes first, then
+  incomplete or moved ones, then by risk tier and open findings.
+- `--note REVIEW=TEXT` attaches a note to a change, and `--html FILE`
+  writes the session as one self-contained page.
+
+### Pull requests with screenshots
+
+- The pull request guide shows how to keep screenshot evidence out of the
+  review scope with a narrow `review.exclude`, so a change with source and
+  screenshots completes while source stays in scope (#95). A test covers a
+  mixed change, `incomplete` by default and passing with the exclude.
+
+### Goal presets in `vee init`
+
+- `vee init --goal velocity|precision|recall|balanced` sets the review
+  effort measured for that goal in `docs/guides/best-results.md`: low,
+  medium, high, or auto (effort follows risk). It works with `--ci` too,
+  and conflicts with `--effort`. The guided `vee init` names each effort
+  choice by its goal.
+
+### Topics and review time
+
+- The walkthrough (`--describe`) names the change's topics from its
+  changed paths (source, tests, docs, dependencies, ci, migrations,
+  configuration) and an estimated review time from the changed lines, at
+  a stated 300 lines an hour.
+- `--labels` also keeps one `vee:topic:*` label per topic.
+
+### Rule analytics from pull requests
+
+- `vee rules effectiveness --pull-requests OWNER/REPO` adds, for each
+  approved rule, Vee's findings in its category on the last closed pull
+  requests: detected, gone by merge time, and merged while still reported
+  (`merged_with_open_violation`).
+
+### A local cross-repository index
+
+- `vee repos index --repo <path> …` indexes the public definitions of
+  related local checkouts at their heads into `.vee/repository-index.json`
+  (`repository-index-v1`). `vee repos search <name>` lists where a name is
+  defined and used across them (`repository-search-v1`) and marks
+  checkouts that moved since.
+- While an index exists, reviewers get the other checkouts' uses of the
+  names a change defines or removes, as untrusted context, and the review
+  records `repository_index_digest`. Nothing leaves the machine (ADR 0053).
+
+### Analytics from pull requests, by repository or author
+
+- `vee analytics pull-requests --repository OWNER/REPO …` reads the last
+  closed pull requests of each repository and counts how people acted on
+  Vee's findings: accepted (fixed by merge time or a thumbs-up), rejected
+  (dismissed or a thumbs-down), and the acted-on and accepted rates with
+  their denominators. Rows are per repository; `--by author` groups them
+  by pull request author, the one opt-in analytics view that names people
+  (ADR 0052). JSON follows `pull-request-analytics-v1`.
+
+### Triage across repositories
+
+- `vee triage --repository OWNER/REPO …` lists the open pull requests of
+  one or more GitHub or GitLab repositories as a queue: who acts next,
+  priority (from Vee's gate and risk labels and the review SLA), age,
+  and whether the SLA (`--sla-hours`, default 24) is breached or the pull
+  request is inactive (`--stale-hours`, default 72). It reads the host with
+  your token and stores nothing. JSON follows `triage-v1` (ADR 0051).
+
+### More standards sources and repository skills
+
+- Reviewers and `vee standards` read `.windsurfrules` and
+  `best_practices.md` at the root, `.windsurf/rules/*.md`, and
+  `.github/instructions/*.instructions.md`, which apply only when their
+  `applyTo` globs match a changed path.
+- Repository skills, `.claude/skills/<name>/SKILL.md` and
+  `.agents/skills/<name>/SKILL.md`, are review standards too
+  (`repository_skill` in `vee standards`).
+
+### Linked pull requests and issues as context
+
+- `vee ci run --linked-context` (Action input `linked-context`, GitLab
+  `VEE_LINKED_CONTEXT`) reads the pull requests and issues the
+  description links to (`#12`, `owner/repo#12`, or their URLs on the same
+  host; up to five) and gives them to reviewers as untrusted background.
+  The review records each one's reference, title and digest under
+  `linked_context`. They never affect the gate (ADR 0050).
+- A GitHub work item may be a pull request: `--work-item OWNER/REPO#N`
+  accepts the `/pull/N` page GitHub's issues API returns for one.
+
+### How earlier findings fared
+
+- Each finding in a review carries `finding_history`: how many earlier
+  findings in its category people accepted (confirmed, actionable,
+  resolved, fixed) or rejected (false positive, not actionable, refuted,
+  dismissed), and a relevance of high, medium, low or unknown (fewer than
+  three handled). It comes from this checkout's `.vee/` and, with `vee ci
+  run --history-pull-requests <N>` (Action input `history-pull-requests`,
+  GitLab `VEE_HISTORY_PULL_REQUESTS`), from Vee's threads on the last N
+  closed pull requests. Published threads say it in one line. It never
+  affects the gate.
+
+### Guidance remembered from pull request comments
+
+- `@vee remember <guidance>` from a person with write access notes a
+  convention for this repository's reviews. Vee acknowledges it and changes
+  nothing else. `vee rules candidates --pull-requests` lists it as a
+  `pull_request_remember` candidate, which reviewers see only after a
+  person approves it with `vee rules approve`. In a finding's thread it
+  takes the finding's category (ADR 0031).
+
+### Effort chosen by the change's risk
+
+- `auto` effort, for this machine (`vee init --effort auto`, the Action's
+  `effort: auto`) or for one review (`vee review --effort auto`, `vee ci
+  run --effort auto`, MCP and the local UI's API), reviews a change that `vee
+  risk` rates low, elevated or high at `low`, `medium` or `high` effort. A
+  change whose risk cannot be measured is reviewed at `high`. The review
+  records the tier and effort under `effort_routing`, and a gate check
+  reapplies them.
+
+### Questions in pull request comments
+
+- `@vee ask <question>` answers a question about the pull request from
+  the configured model. In a thread on a line it reads the code there
+  (and the finding, in Vee's own threads); elsewhere it reads the pull
+  request's diff, up to 32 KiB. Write access is required, forks are
+  refused, the model gets no tools, and the answer never affects the gate
+  (ADR 0049).
 
 ### Publishing to GitHub works against the real API
 
@@ -140,6 +387,10 @@ local fixtures could not:
 - Bitbucket pull requests report abbreviated commit hashes; Vee now
   resolves them, so publishing to Bitbucket no longer fails because the
   reviewed head never matches.
+- `vee review --effort` now decides which reviewers run. A reviewer that
+  this machine's lower effort skipped for being below its `min_effort`
+  runs again when the review asks for that effort, with its own runs and
+  agreement rule. A reviewer the configuration disabled stays off (#94).
 
 ### Signed and notarized macOS binaries
 

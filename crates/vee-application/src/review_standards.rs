@@ -14,8 +14,40 @@ const MAX_RULE_FILES: usize = 32;
 /// Read at the repository root and in each changed file's ancestors.
 const NESTED_FILES: [&str; 4] = ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md"];
 /// Read at the repository root only.
-const ROOT_ONLY_FILES: [&str; 2] = [".github/copilot-instructions.md", ".cursorrules"];
-const RULE_DIRECTORIES: [(&str, &str); 2] = [(".cursor/rules", "mdc"), (".claude/rules", "md")];
+const ROOT_ONLY_FILES: [&str; 4] = [
+    ".github/copilot-instructions.md",
+    ".cursorrules",
+    ".windsurfrules",
+    "best_practices.md",
+];
+const RULE_DIRECTORIES: [(&str, &str); 3] = [
+    (".cursor/rules", "mdc"),
+    (".claude/rules", "md"),
+    (".windsurf/rules", "md"),
+];
+/// Path-scoped instructions; each may name the paths it applies to in an
+/// `applyTo` front-matter line.
+const INSTRUCTIONS_DIRECTORY: &str = ".github/instructions";
+/// Directories of repository skills, one `<name>/SKILL.md` each.
+const SKILL_DIRECTORIES: [&str; 2] = [".agents/skills", ".claude/skills"];
+
+/// The globs an instructions file's `applyTo` front matter names, if any.
+pub(crate) fn apply_to(text: &str) -> Option<Vec<String>> {
+    let front = text.strip_prefix("---\n")?;
+    let (front, _) = front.split_once("\n---")?;
+    let value = front
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("applyTo:"))?
+        .trim()
+        .trim_matches(['"', '\'']);
+    let globs: Vec<String> = value
+        .split(',')
+        .map(str::trim)
+        .filter(|glob| !glob.is_empty())
+        .map(str::to_owned)
+        .collect();
+    (!globs.is_empty()).then_some(globs)
+}
 
 /// One standards document as reviewers receive it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,6 +156,45 @@ fn candidates(
                 path,
                 "repository-wide; rule frontmatter is not evaluated".to_owned(),
             ));
+        }
+    }
+    for path in vee_git::list_tree_directory(root, base, Path::new(INSTRUCTIONS_DIRECTORY))?
+        .into_iter()
+        .filter(|path| path.ends_with(".instructions.md"))
+        .take(MAX_RULE_FILES)
+    {
+        let text = vee_git::read_tree_file(root, base, Path::new(&path))?
+            .map(|bytes| String::from_utf8_lossy(&bytes).replace("\r\n", "\n"))
+            .unwrap_or_default();
+        match apply_to(&text) {
+            Some(globs) if globs.iter().any(|glob| glob == "**" || glob == "**/*") => {
+                candidates.push((path, "repository-wide".to_owned()));
+            }
+            Some(globs) => {
+                let applies = changed.iter().any(|changed| {
+                    globs
+                        .iter()
+                        .any(|glob| vee_core::glob_matches(glob, changed))
+                });
+                if applies {
+                    candidates.push((path, format!("applies to {}", globs.join(", "))));
+                }
+            }
+            None => candidates.push((path, "repository-wide".to_owned())),
+        }
+    }
+    for directory in SKILL_DIRECTORIES {
+        let prefix = format!("{directory}/");
+        for path in vee_git::list_tree_directory_recursive(root, base, Path::new(directory))?
+            .into_iter()
+            .filter(|path| {
+                path.strip_prefix(&prefix)
+                    .and_then(|rest| rest.strip_suffix("/SKILL.md"))
+                    .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+            })
+            .take(MAX_RULE_FILES)
+        {
+            candidates.push((path, "repository skill".to_owned()));
         }
     }
     let mut seen = std::collections::BTreeSet::new();
@@ -292,5 +363,71 @@ mod tests {
             .unwrap()
             .0
             .is_empty());
+    }
+
+    #[test]
+    fn editor_instructions_and_repository_skills_are_standards_too() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        git(root, &["init", "-q"]);
+        write(root, ".windsurfrules", "Windsurf rules.\n");
+        write(root, "best_practices.md", "Best practices.\n");
+        write(root, ".windsurf/rules/naming.md", "Naming rule.\n");
+        write(
+            root,
+            ".github/instructions/api.instructions.md",
+            "---\napplyTo: \"src/api/**,lib/**\"\n---\nAPI instructions.\n",
+        );
+        write(
+            root,
+            ".github/instructions/docs.instructions.md",
+            "---\napplyTo: 'docs/**'\n---\nDocs instructions.\n",
+        );
+        write(
+            root,
+            ".github/instructions/all.instructions.md",
+            "Everywhere.\n",
+        );
+        write(root, ".claude/skills/deploy/SKILL.md", "Deploy skill.\n");
+        write(root, ".claude/skills/deploy/notes.md", "Not the skill.\n");
+        write(root, ".agents/skills/release/SKILL.md", "Release skill.\n");
+        write(root, "src/api/handler.rs", "fn handle() {}\n");
+        git(root, &["add", "."]);
+        git(root, &["commit", "-qm", "base"]);
+        write(root, "src/api/handler.rs", "fn handle() { 1 }\n");
+        let change_set = crate::capture_change_set(
+            root,
+            vee_git::ChangeScope::BaseAndWorktree {
+                base_oid: Some(git(root, &["rev-parse", "HEAD"])),
+            },
+        )
+        .unwrap();
+        let (standards, _) =
+            standards_for_review(root, &change_set, &ReviewConfig::default()).unwrap();
+        let found: Vec<(&str, &str)> = standards
+            .iter()
+            .map(|standard| (standard.path.as_str(), standard.scope.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (".windsurfrules", "repository-wide"),
+                ("best_practices.md", "repository-wide"),
+                (
+                    ".windsurf/rules/naming.md",
+                    "repository-wide; rule frontmatter is not evaluated"
+                ),
+                (
+                    ".github/instructions/all.instructions.md",
+                    "repository-wide"
+                ),
+                (
+                    ".github/instructions/api.instructions.md",
+                    "applies to src/api/**, lib/**"
+                ),
+                (".agents/skills/release/SKILL.md", "repository skill"),
+                (".claude/skills/deploy/SKILL.md", "repository skill"),
+            ]
+        );
     }
 }

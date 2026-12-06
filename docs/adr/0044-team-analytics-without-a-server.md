@@ -1,6 +1,6 @@
 # ADR 0044: Team analytics without a server
 
-- **Status:** Accepted
+- **Status:** Accepted; "No person is named" superseded in part by [ADR 0052](0052-analytics-by-repository-and-author.md) for `vee analytics pull-requests --by author`
 - **Date:** 2026-11-27
 
 ## Context

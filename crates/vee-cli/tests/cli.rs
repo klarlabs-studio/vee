@@ -1208,6 +1208,7 @@ fn change_package_refresh_routes_through_all_other_hosting_adapters() {
         "gitlab",
         "bitbucket",
         "bitbucket-data-center",
+        "gitea",
         "azure-devops",
         "gerrit",
     ] {
@@ -1260,6 +1261,11 @@ fn change_package_refresh_routes_through_all_other_hosting_adapters() {
                 "toRef": { "id": "refs/heads/main", "latestCommit": base.clone() }
             })
             .to_string(),
+            "gitea" => serde_json::json!({
+                "number": 42, "title": "Review", "body": "", "state": "open", "merged": false,
+                "base": { "sha": base.clone() }, "head": { "sha": head.clone() }
+            })
+            .to_string(),
             "azure-devops" => serde_json::json!({
                 "pullRequestId": 42, "status": "active", "title": "Review",
                 "lastMergeSourceCommit": { "commitId": head.clone() },
@@ -1280,6 +1286,7 @@ fn change_package_refresh_routes_through_all_other_hosting_adapters() {
             "gitlab" => "/api/v4/projects/acme%2Fservice/merge_requests/42",
             "bitbucket" => "/2.0/repositories/acme/service/pullrequests/42",
             "bitbucket-data-center" => "/rest/api/1.0/projects/acme/repos/service/pull-requests/42",
+            "gitea" => "/api/v1/repos/acme/service/pulls/42",
             "azure-devops" => {
                 "/org/project/_apis/git/repositories/service/pullRequests/42?api-version=7.1"
             }
@@ -5548,6 +5555,24 @@ fn standards_command_resolves_scoped_sources_with_provenance_and_bounds() {
         "Copilot rules\n",
     )
     .unwrap();
+    fs::write(root.join(".windsurfrules"), "Windsurf rules\n").unwrap();
+    fs::create_dir_all(root.join(".github/instructions")).unwrap();
+    fs::write(
+        root.join(".github/instructions/src.instructions.md"),
+        "---\napplyTo: \"src/**\"\n---\nSource instructions\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join(".github/instructions/docs.instructions.md"),
+        "---\napplyTo: \"docs/**\"\n---\nDocs instructions\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join(".claude/skills/deploy")).unwrap();
+    fs::write(
+        root.join(".claude/skills/deploy/SKILL.md"),
+        "Deploy skill\n",
+    )
+    .unwrap();
 
     let output = vee()
         .args([
@@ -5583,6 +5608,18 @@ fn standards_command_resolves_scoped_sources_with_provenance_and_bounds() {
     assert!(paths.contains(&".vee/policy.yaml"));
     assert!(paths.contains(&".vee/reviewers/security.md"));
     assert!(paths.contains(&".github/copilot-instructions.md"));
+    assert!(paths.contains(&".windsurfrules"));
+    assert!(paths.contains(&".github/instructions/src.instructions.md"));
+    assert!(
+        !paths.contains(&".github/instructions/docs.instructions.md"),
+        "its applyTo does not match the target"
+    );
+    assert!(paths.contains(&".claude/skills/deploy/SKILL.md"));
+    let skill = sources
+        .iter()
+        .find(|source| source["path"] == ".claude/skills/deploy/SKILL.md")
+        .unwrap();
+    assert_eq!(skill["kind"], "repository_skill");
     let root_precedence = sources
         .iter()
         .find(|source| source["path"] == "AGENTS.md")
@@ -5928,6 +5965,7 @@ fn rule_candidate_report_uses_versioned_schema_and_does_not_mutate_policy() {
             rule_attributions: Vec::new(),
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         };
         store
             .save_review(
@@ -7286,6 +7324,7 @@ fn mcp_stdio_exposes_findings_tool_over_the_pinned_protocol() {
             rule_attributions: Vec::new(),
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         }],
     )
     .unwrap();
@@ -7306,6 +7345,7 @@ fn mcp_stdio_exposes_findings_tool_over_the_pinned_protocol() {
             rule_attributions: Vec::new(),
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         };
         db.save_review(
             &format!("rule-review-{index}"),
@@ -9230,6 +9270,113 @@ printf '%s' '{"schema_version":1,"findings":[]}'
 
 #[cfg(unix)]
 #[test]
+fn a_reviewer_with_web_search_runs_codex_with_search_and_keeps_cited_sources() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    let root = root.as_path();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "user.name=Vee test",
+                "-c",
+                "user.email=vee@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    fs::write(root.join("tracked.rs"), "fn main() {}\n").unwrap();
+    git(&["add", "tracked.rs"]);
+    git(&["commit", "-qm", "initial"]);
+    fs::write(
+        root.join("tracked.rs"),
+        "fn main() { std::env::home_dir(); }\n",
+    )
+    .unwrap();
+    fs::write(root.join("reviewer.md"), "Review correctness.\n").unwrap();
+    let args_log = dir.path().join("args.txt");
+    let prompt_log = dir.path().join("prompt.txt");
+    let provider = dir.path().join("fake-codex");
+    fs::write(
+        &provider,
+        format!(
+            r##"#!/bin/sh
+if [ "$1" = '--version' ]; then printf '%s\n' 'codex-cli 0.99.1-test'; exit 0; fi
+printf '%s\n' "$@" > '{}'
+cat > '{}'
+printf '%s\n' '{{"type":"item.completed","item":{{"type":"agent_message","text":"{{\"schema_version\":1,\"findings\":[{{\"category\":\"correctness\",\"severity\":\"medium\",\"confidence\":80,\"rationale\":\"home_dir is deprecated.\",\"path\":\"tracked.rs\",\"line\":1,\"sources\":[\"https://doc.rust-lang.org/std/env/fn.home_dir.html\",\"http://insecure.example/\"]}}]}}"}}}}' '{{"type":"turn.completed","usage":{{"input_tokens":40,"output_tokens":8}}}}'
+"##,
+            args_log.display(),
+            prompt_log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+    let config = |web_search: &str| {
+        format!(
+            "version: 1\nproviders:\n  codex:\n    kind: codex_cli\n    executable: {}\n    model: test-model\nreviewers:\n  correctness:\n    provider: codex\n    instructions_file: reviewer.md\n{web_search}",
+            provider.display()
+        )
+    };
+    let review = || {
+        let output = vee()
+            .args(["review", "--working-tree", "--output", "json"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&output.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
+    };
+
+    // Off by default: no search flag, no instruction.
+    fs::write(root.join(".vee.yaml"), config("")).unwrap();
+    review();
+    let args = fs::read_to_string(&args_log).unwrap();
+    assert_eq!(args.lines().next(), Some("exec"), "{args}");
+    let prompt = fs::read_to_string(&prompt_log).unwrap();
+    assert!(!prompt.contains("web_search"), "{prompt}");
+    assert!(
+        !prompt.contains("\"sources\""),
+        "a reviewer without web search is not offered sources"
+    );
+
+    fs::write(root.join(".vee.yaml"), config("    web_search: true\n")).unwrap();
+    let result = review();
+    let args = fs::read_to_string(&args_log).unwrap();
+    assert_eq!(
+        args.lines().take(2).collect::<Vec<_>>(),
+        ["--search", "exec"],
+        "{args}"
+    );
+    let prompt = fs::read_to_string(&prompt_log).unwrap();
+    assert!(prompt.contains("web_search"), "{prompt}");
+    assert!(prompt.contains("\"sources\""), "{prompt}");
+    let findings = vee()
+        .args(["findings", "list", "--output", "json"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let findings = String::from_utf8_lossy(&findings.stdout);
+    assert!(
+        findings.contains("https://doc.rust-lang.org/std/env/fn.home_dir.html"),
+        "{findings}\n{result:#}"
+    );
+    assert!(!findings.contains("insecure.example"), "{findings}");
+}
+
+#[cfg(unix)]
+#[test]
 fn configured_codex_cli_provider_completes_a_schema_bound_review() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -10902,6 +11049,703 @@ fn review_effort_flag_sets_the_runs_per_reviewer_and_is_recorded_in_the_config_d
     assert!(!rejected.status.success());
 }
 
+/// ADR 0055: `--context-page` reads a Confluence page from the configured
+/// site and sends its text to reviewers as untrusted context.
+#[cfg(unix)]
+#[test]
+fn a_review_reads_a_confluence_page_as_untrusted_context() {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let recorded = std::sync::Arc::clone(&requests);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut buffer = [0u8; 8192];
+            let read = stream.read(&mut buffer).unwrap();
+            let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+            let found = request.starts_with("GET /wiki/api/v2/pages/123?body-format=storage ");
+            recorded.lock().unwrap().push(request);
+            let (status, body) = if found {
+                (
+                    "200 OK",
+                    r#"{"id":"123","title":"Retry policy","body":{"storage":{"value":"<p>Retries use exponential backoff, at most 5 tries.</p>"}}}"#,
+                )
+            } else {
+                ("404 Not Found", "{}")
+            };
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "user.name=Vee test",
+                "-c",
+                "user.email=vee@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    let seen = root.join("seen.json");
+    let provider = root.join("provider");
+    fs::write(
+        &provider,
+        format!(
+            "#!/bin/sh\ncat > '{}'\nprintf '%s' '{{\"schema_version\":1,\"findings\":[]}}'\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(root.join("reviewer.md"), "Review the change.\n").unwrap();
+    fs::write(
+        root.join(".gitignore"),
+        "/.vee/\n/provider\n/reviewer.md\n/seen.json\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join(".vee.yaml"),
+        format!(
+            "version: 1\noffline: false\nreview:\n  include: ['**']\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\ndocumentation:\n  confluence: {{ host: acme.atlassian.net, api_base: 'http://{address}/', user_env: CONFLUENCE_EMAIL }}\n",
+            provider.display()
+        ),
+    )
+    .unwrap();
+    fs::write(root.join("retry.rs"), "pub fn tries() -> u32 { 3 }\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    fs::write(root.join("retry.rs"), "pub fn tries() -> u32 { 9 }\n").unwrap();
+
+    let page = "https://acme.atlassian.net/wiki/spaces/ENG/pages/123/Retry+policy";
+    // A site named only by the shared repository configuration gets no token.
+    let untrusted = vee()
+        .args(["review", "--working-tree", "--context-page", page])
+        .env("CONFLUENCE_API_TOKEN", "secret")
+        .env_remove("VEE_HOSTING_HOSTS")
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(!untrusted.status.success());
+    assert!(
+        String::from_utf8_lossy(&untrusted.stderr).contains("VEE_HOSTING_HOSTS"),
+        "{}",
+        String::from_utf8_lossy(&untrusted.stderr)
+    );
+    assert!(requests.lock().unwrap().is_empty());
+
+    let output = vee()
+        .args([
+            "review",
+            "--working-tree",
+            "--output",
+            "json",
+            "--context-page",
+            page,
+        ])
+        .env("CONFLUENCE_API_TOKEN", "secret")
+        .env("CONFLUENCE_EMAIL", "ana@example.com")
+        .env("VEE_HOSTING_HOSTS", "acme.atlassian.net,127.0.0.1")
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let review: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+    assert_eq!(
+        review["documentation_context"][0]["title"], "Retry policy",
+        "{review:#}"
+    );
+    assert_eq!(review["documentation_context"][0]["url"], page);
+    assert_matches_schema(
+        &review,
+        include_str!("../../../schemas/review-output-v2.schema.json"),
+        "review",
+    );
+    let input = fs::read_to_string(&seen).unwrap();
+    assert!(input.contains("untrusted_documentation_context"), "{input}");
+    assert!(input.contains("at most 5 tries"), "{input}");
+    assert!(
+        requests.lock().unwrap()[0]
+            .to_ascii_lowercase()
+            .contains("authorization: basic "),
+        "the Cloud token is sent with the account email"
+    );
+
+    // A page on another site is refused before anything is sent.
+    let elsewhere = vee()
+        .args(["review", "--working-tree", "--context-page"])
+        .arg("https://other.atlassian.net/wiki/spaces/ENG/pages/123/x")
+        .env("CONFLUENCE_API_TOKEN", "secret")
+        .env(
+            "VEE_HOSTING_HOSTS",
+            "acme.atlassian.net,other.atlassian.net,127.0.0.1",
+        )
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(!elsewhere.status.success());
+    assert!(
+        String::from_utf8_lossy(&elsewhere.stderr)
+            .contains("not on the configured Confluence site"),
+        "{}",
+        String::from_utf8_lossy(&elsewhere.stderr)
+    );
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+/// Issue #95: a change with source and a screenshot fails closed under the
+/// default scope, and completes when the screenshot directory is excluded.
+#[cfg(unix)]
+#[test]
+fn a_screenshot_bearing_change_completes_with_a_narrow_exclude() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "user.name=Vee test",
+                "-c",
+                "user.email=vee@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::create_dir_all(root.join("docs/assets")).unwrap();
+    let provider = root.join("provider");
+    fs::write(
+        &provider,
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"schema_version\":1,\"findings\":[]}'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(root.join("reviewer.md"), "Review the change.\n").unwrap();
+    fs::write(root.join(".gitignore"), "/.vee/\n/provider\n/reviewer.md\n").unwrap();
+    let config = |exclude: &str| {
+        format!(
+            "version: 1\nreview:\n{exclude}providers:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\n",
+            provider.display()
+        )
+    };
+    fs::write(root.join(".vee.yaml"), config("  include: ['**']\n")).unwrap();
+    fs::write(root.join("src/lib.rs"), "pub fn copy() {}\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+
+    // The pull request: a source change and the screenshot that shows it.
+    fs::write(root.join("src/lib.rs"), "pub fn copy_full_sha() {}\n").unwrap();
+    fs::write(
+        root.join("docs/assets/copy-full-sha.jpg"),
+        [
+            0xff, 0xd8, 0xff, 0xe0, 0, 0x10, b'J', b'F', b'I', b'F', 0, 1, 0xff, 0xd9,
+        ],
+    )
+    .unwrap();
+    let review = || {
+        let output = vee()
+            .args(["review", "--working-tree", "--output", "json"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        let review: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+        (output.status.code(), review)
+    };
+    let (_, default) = review();
+    assert_eq!(default["gate"]["status"], "incomplete", "{default:#}");
+    assert!(
+        default["unreviewed_paths"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|path| path == "docs/assets/copy-full-sha.jpg"),
+        "{default:#}"
+    );
+
+    // The guide's narrow scope: exclude the screenshot directory only.
+    fs::write(
+        root.join(".vee.yaml"),
+        config("  include: ['**']\n  exclude: ['docs/assets/**']\n"),
+    )
+    .unwrap();
+    let (code, narrow) = review();
+    assert_eq!(code, Some(0), "{narrow:#}");
+    assert_eq!(narrow["gate"]["status"], "pass", "{narrow:#}");
+    assert!(
+        narrow["unreviewed_paths"]
+            .as_array()
+            .is_none_or(|paths| paths.is_empty()),
+        "{narrow:#}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn reviewers_see_other_checkouts_that_use_what_the_change_defines() {
+    use std::os::unix::fs::PermissionsExt;
+    let parent = tempfile::tempdir().unwrap();
+    let git = |root: &std::path::Path, args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "user.name=Vee test",
+                "-c",
+                "user.email=vee@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let library = parent.path().join("config");
+    let app = parent.path().join("app");
+    for root in [&library, &app] {
+        fs::create_dir_all(root.join("src")).unwrap();
+        git(root, &["init", "-q"]);
+    }
+    fs::write(
+        library.join(".gitignore"),
+        "/.vee/\n/provider\n/reviewer.md\n/seen.json\n",
+    )
+    .unwrap();
+    fs::write(
+        library.join("src/lib.rs"),
+        "pub fn load_config() -> u32 { 1 }\n",
+    )
+    .unwrap();
+    git(&library, &["add", "."]);
+    git(&library, &["commit", "-qm", "base"]);
+    fs::write(
+        app.join("src/main.rs"),
+        "fn main() {\n    let value = config::load_config();\n}\n",
+    )
+    .unwrap();
+    git(&app, &["add", "."]);
+    git(&app, &["commit", "-qm", "base"]);
+
+    let seen = library.join("seen.json");
+    let provider = library.join("provider");
+    fs::write(
+        &provider,
+        format!(
+            "#!/bin/sh\ninput=$(cat)\nprintf '%s' \"$input\" > '{}'\nprintf '%s' '{{\"schema_version\":1,\"findings\":[]}}'\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(library.join("reviewer.md"), "Review the change.\n").unwrap();
+    fs::write(library.join(".vee.yaml"), format!(
+        "version: 1\nreview:\n  include: ['src/**']\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\n",
+        provider.display()
+    )).unwrap();
+
+    let indexed = vee()
+        .args([
+            "repos", "index", "--repo", ".", "--repo", "../app", "--output", "json",
+        ])
+        .current_dir(&library)
+        .output()
+        .unwrap();
+    assert!(
+        indexed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&indexed.stderr)
+    );
+    let index: serde_json::Value = serde_json::from_slice(&indexed.stdout).unwrap();
+    assert_matches_schema(
+        &index,
+        include_str!("../../../schemas/repository-index-v1.schema.json"),
+        "repository index",
+    );
+
+    let searched = vee()
+        .args(["repos", "search", "load_config", "--output", "json"])
+        .current_dir(&library)
+        .output()
+        .unwrap();
+    let found: serde_json::Value = serde_json::from_slice(&searched.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&searched.stderr)));
+    assert_matches_schema(
+        &found,
+        include_str!("../../../schemas/repository-search-v1.schema.json"),
+        "repository search",
+    );
+    assert_eq!(found["definitions"][0]["repository"], "config");
+
+    fs::write(
+        library.join("src/lib.rs"),
+        "pub fn load_config() -> u32 { 2 }\n",
+    )
+    .unwrap();
+    let output = vee()
+        .args(["review", "--working-tree", "--output", "json"])
+        .current_dir(&library)
+        .output()
+        .unwrap();
+    let review: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+    assert_eq!(review["repository_index_digest"], index["digest"]);
+    let input = fs::read_to_string(&seen).unwrap();
+    assert!(
+        input.contains("untrusted_cross_repository_reference"),
+        "{input}"
+    );
+    assert!(input.contains("config::load_config()"), "{input}");
+    assert!(
+        !input.contains("\"repository\":\"config\""),
+        "only other checkouts: {input}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_finding_carries_how_earlier_findings_in_its_category_were_handled() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    fs::write(root.join(".gitignore"), "/.vee/\n/provider\n/reviewer.md\n").unwrap();
+    fs::write(root.join("src.rs"), "fn a() {}\n").unwrap();
+    git(&["add", ".gitignore", "src.rs"]);
+    git(&["commit", "-qm", "baseline"]);
+    fs::write(root.join("src.rs"), "fn a() { 1 }\n").unwrap();
+    fs::write(root.join("reviewer.md"), "Review the changed code.\n").unwrap();
+    let provider = root.join("provider");
+    fs::write(
+        &provider,
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"schema_version\":1,\"findings\":[{\"category\":\"style\",\"severity\":\"low\",\"confidence\":90,\"rationale\":\"Name the value.\",\"path\":\"src.rs\",\"line\":1}]}'\n",
+    )
+    .unwrap();
+    let mut permissions = fs::metadata(&provider).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&provider, permissions).unwrap();
+    fs::write(root.join(".vee.yaml"), format!(
+        "version: 1\nreview:\n  include: ['*.rs']\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\n",
+        provider.display()
+    )).unwrap();
+    let review = || {
+        let output = vee()
+            .args(["review", "--working-tree", "--output", "json"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&output.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
+    };
+
+    let first = review();
+    let finding = first["findings"][0]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        first["finding_history"][&finding],
+        serde_json::json!({"category": "style", "earlier": 0, "accepted": 0, "rejected": 0, "relevance": "unknown"})
+    );
+    let labelled = vee()
+        .args(["findings", "feedback", "set", &finding])
+        .args(["--snapshot", first["snapshot_id"].as_str().unwrap()])
+        .args([
+            "--label",
+            "false-positive",
+            "--reason",
+            "we allow it",
+            "--reviewer",
+            "dev",
+        ])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        labelled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&labelled.stderr)
+    );
+
+    let second = review();
+    assert_eq!(
+        second["finding_history"][&finding],
+        serde_json::json!({"category": "style", "earlier": 1, "accepted": 0, "rejected": 1, "relevance": "unknown"})
+    );
+    // History is shown, never gated on.
+    assert_eq!(first["gate"]["status"], second["gate"]["status"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn automatic_effort_is_chosen_from_the_change_risk_and_replayed_by_the_gate() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    fs::write(
+        root.join(".gitignore"),
+        "/.vee/\n/provider\n/reviewer.md\n/calls/\n/user.yaml\n",
+    )
+    .unwrap();
+    fs::write(root.join("src.rs"), "fn a() {}\n").unwrap();
+    git(&["add", ".gitignore", "src.rs"]);
+    git(&["commit", "-qm", "baseline"]);
+    fs::write(root.join("src.rs"), "fn a() { 1 }\n").unwrap();
+    fs::write(root.join("reviewer.md"), "Review the changed code.\n").unwrap();
+    let calls = root.join("calls");
+    let provider = root.join("provider");
+    fs::write(
+        &provider,
+        format!(
+            "#!/bin/sh\ncat >/dev/null\nmktemp {}/call.XXXXXX >/dev/null\nprintf '%s' '{{\"schema_version\":1,\"findings\":[]}}'\n",
+            calls.display()
+        ),
+    )
+    .unwrap();
+    let mut permissions = fs::metadata(&provider).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&provider, permissions).unwrap();
+    fs::write(root.join(".vee.yaml"), format!(
+        "version: 1\nreview:\n  include: ['*.rs']\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\n  consistency: {{ provider: fake, instructions_file: reviewer.md, samples: 3, sample_quorum: 3, min_effort: medium }}\n",
+        provider.display()
+    )).unwrap();
+    let user = root.join("user.yaml");
+    let review = |machine: &str, args: &[&str]| {
+        fs::write(&user, format!("version: 1\nreview:\n  effort: {machine}\n")).unwrap();
+        if calls.exists() {
+            fs::remove_dir_all(&calls).unwrap();
+        }
+        fs::create_dir(&calls).unwrap();
+        let output = vee()
+            .env("VEE_CONFIG", &user)
+            .args(["review", "--working-tree", "--output", "json"])
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let review: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let checked = vee()
+            .env("VEE_CONFIG", &user)
+            .args([
+                "gate",
+                "check",
+                review["review_id"].as_str().unwrap(),
+                "--output",
+                "json",
+            ])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        let decision = String::from_utf8_lossy(&checked.stdout).into_owned();
+        assert!(!decision.contains("stale"), "gate check: {decision}");
+        (fs::read_dir(&calls).unwrap().count(), review)
+    };
+
+    // Source changed without a test is elevated risk (`vee risk`), so
+    // `--effort auto` reviews at medium effort: three runs of correctness,
+    // and the consistency reviewer, which needs medium, with its own three.
+    let (calls_made, auto) = review("low", &["--effort", "auto"]);
+    assert_eq!(
+        auto["effort_routing"],
+        serde_json::json!({"source": "review", "risk_tier": "elevated", "effort": "medium"})
+    );
+    assert_eq!(auto["review_effort"], "medium");
+    assert_eq!(
+        auto["selected_reviewers"],
+        serde_json::json!(["consistency", "correctness"])
+    );
+    assert_eq!(calls_made, 6);
+
+    // The same from this machine's setting, applied as a machine effort.
+    let (calls_made, machine) = review("auto", &[]);
+    assert_eq!(
+        machine["effort_routing"],
+        serde_json::json!({"source": "machine", "risk_tier": "elevated", "effort": "medium"})
+    );
+    assert!(machine.get("review_effort").is_none(), "{machine:#}");
+    assert_eq!(calls_made, 6);
+
+    // A fixed effort for the review wins over the machine's `auto`.
+    let (calls_made, fixed) = review("auto", &["--effort", "low"]);
+    assert!(fixed.get("effort_routing").is_none(), "{fixed:#}");
+    assert_eq!(calls_made, 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn review_effort_flag_selects_a_reviewer_this_machines_lower_effort_skips() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    fs::write(
+        root.join(".gitignore"),
+        "/.vee/\n/provider\n/reviewer.md\n/calls/\n/user.yaml\n",
+    )
+    .unwrap();
+    fs::write(root.join("src.rs"), "fn a() {}\n").unwrap();
+    git(&["add", ".gitignore", "src.rs"]);
+    git(&["commit", "-qm", "baseline"]);
+    fs::write(root.join("src.rs"), "fn a() { 1 }\n").unwrap();
+    fs::write(root.join("reviewer.md"), "Review the changed code.\n").unwrap();
+    fs::write(
+        root.join("user.yaml"),
+        "version: 1\nreview:\n  effort: low\n",
+    )
+    .unwrap();
+    let calls = root.join("calls");
+    let provider = root.join("provider");
+    fs::write(
+        &provider,
+        format!(
+            "#!/bin/sh\ncat >/dev/null\nmktemp {}/call.XXXXXX >/dev/null\nprintf '%s' '{{\"schema_version\":1,\"findings\":[]}}'\n",
+            calls.display()
+        ),
+    )
+    .unwrap();
+    let mut permissions = fs::metadata(&provider).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&provider, permissions).unwrap();
+    fs::write(root.join(".vee.yaml"), format!(
+        "version: 1\nreview:\n  include: ['*.rs']\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\n  consistency: {{ provider: fake, instructions_file: reviewer.md, samples: 3, sample_quorum: 3, min_effort: medium }}\n",
+        provider.display()
+    )).unwrap();
+    let review = |effort: Option<&str>| {
+        if calls.exists() {
+            fs::remove_dir_all(&calls).unwrap();
+        }
+        fs::create_dir(&calls).unwrap();
+        let mut args = vec!["review", "--working-tree", "--output", "json"];
+        if let Some(effort) = effort {
+            args.extend(["--effort", effort]);
+        }
+        let output = vee()
+            .env("VEE_CONFIG", root.join("user.yaml"))
+            .args(&args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let review: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        (fs::read_dir(&calls).unwrap().count(), review)
+    };
+
+    // This machine's low effort skips the consistency reviewer.
+    let (low_calls, low) = review(None);
+    assert_eq!(
+        low["selected_reviewers"],
+        serde_json::json!(["correctness"])
+    );
+    assert_eq!(low_calls, 1);
+
+    // Medium for this review runs it with its own three runs, beside correctness's three.
+    let (medium_calls, medium) = review(Some("medium"));
+    assert_eq!(
+        medium["selected_reviewers"],
+        serde_json::json!(["consistency", "correctness"])
+    );
+    assert_eq!(medium_calls, 6);
+
+    let review_id = medium["review_id"].as_str().unwrap();
+    let checked = vee()
+        .env("VEE_CONFIG", root.join("user.yaml"))
+        .args(["gate", "check", review_id, "--output", "json"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let decision: serde_json::Value = serde_json::from_slice(&checked.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&checked.stderr)));
+    assert!(
+        !decision.to_string().contains("stale"),
+        "gate check after --effort: {decision}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn advisory_reviewer_findings_show_but_block_only_when_a_blocking_reviewer_agrees() {
@@ -11690,6 +12534,53 @@ fn review_session_reads_several_reviews_with_one_verdict() {
     assert_eq!(value["reviews"][0]["gate"], "pass");
     assert_eq!(value["reviews"][1]["gate"], "block");
     assert_eq!(value["reviews"][1]["open_findings"]["high"], 1);
+    assert_eq!(
+        value["reading_order"],
+        serde_json::json!([review_ids[1], review_ids[0]]),
+        "the blocked change reads first"
+    );
+
+    // Notes and an HTML page for the people who read the session.
+    let page = root.join("session.html");
+    let noted = vee()
+        .args(["reviews", "session", "--output", "json"])
+        .args(["--review", &review_ids[0], "--review", &review_ids[1]])
+        .arg("--note")
+        .arg(format!("{}=Check the <retry> loop first.", review_ids[1]))
+        .arg("--html")
+        .arg(&page)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(
+        noted.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&noted.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&noted.stdout).unwrap();
+    assert!(
+        jsonschema::validator_for(&schema).unwrap().is_valid(&value),
+        "{value:#}"
+    );
+    assert_eq!(value["reviews"][1]["note"], "Check the <retry> loop first.");
+    let html = fs::read_to_string(&page).unwrap();
+    assert!(
+        html.contains("Check the &lt;retry&gt; loop first."),
+        "{html}"
+    );
+    assert!(html.contains("Reading order"), "{html}");
+    let unknown = vee()
+        .args(["reviews", "session", "--review", &review_ids[0]])
+        .args(["--note", "rev_missing=x"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(
+        unknown.status.code(),
+        Some(3),
+        "a note for another change is a usage error"
+    );
 }
 
 /// MCP clients that send a progress token see each reviewer run finish as
@@ -11899,4 +12790,206 @@ fn review_session_combines_reviews_from_several_repositories() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+/// The plugin is also a Kiro power (Agent Plugins format): Kiro reads
+/// `dev.kiro/`, whose overview and steering name only MCP tools Vee serves
+/// and skills it ships.
+#[test]
+fn the_kiro_power_names_only_tools_and_skills_vee_ships() {
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let plugin = repo.join("plugins/vee");
+    let server = fs::read_to_string(repo.join("crates/vee-cli/src/mcp.rs")).unwrap();
+    let skills: Vec<String> = fs::read_dir(plugin.join("skills"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    let mut documents = vec![plugin.join("dev.kiro/INSTRUCTIONS.md")];
+    documents.extend(
+        fs::read_dir(plugin.join("dev.kiro/steering"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path()),
+    );
+    assert!(documents.len() >= 2, "an overview and steering");
+    let mut tools_named = 0;
+    for document in documents {
+        let text = fs::read_to_string(&document).unwrap();
+        assert!(text.starts_with("# "), "{}", document.display());
+        // Every `code` name that looks like a tool or a skill must exist.
+        for name in text.split('`').skip(1).step_by(2) {
+            if name.starts_with("vee-") {
+                assert!(
+                    skills.iter().any(|skill| skill == name),
+                    "{name} is not a skill"
+                );
+            } else if name.contains('_')
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+            {
+                tools_named += 1;
+                assert!(
+                    server.contains(&format!("\"{name}\"")),
+                    "{name} is not an MCP tool Vee serves"
+                );
+            }
+        }
+    }
+    assert!(tools_named >= 4, "the overview names the MCP tools");
+    let manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(plugin.join("plugin.json")).unwrap()).unwrap();
+    let keywords: Vec<&str> = manifest["keywords"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    assert!(keywords.contains(&"vee") && keywords.contains(&"code-review"));
+}
+
+/// `vee tests generate --e2e` writes end-to-end tests in the framework the
+/// repository already uses, only where its tests live, and `vee tests apply`
+/// checks those paths again; with no framework it refuses (ADR 0062).
+#[cfg(unix)]
+#[test]
+fn end_to_end_tests_are_generated_in_the_repositorys_own_framework() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    init_git(root);
+    fs::create_dir_all(root.join("app/.maestro")).unwrap();
+    fs::create_dir_all(root.join("app/src")).unwrap();
+    fs::write(root.join("app/src/cart.ts"), "export const total = 1;\n").unwrap();
+    fs::write(
+        root.join("app/.maestro/login.yaml"),
+        "appId: com.example.shop\n---\n- launchApp\n- tapOn: \"Sign in\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("reviewer.md"), "Draft tests.\n").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let provider = outside.path().join("fake-provider");
+    let answer = outside.path().join("answer.json");
+    let request = outside.path().join("request.json");
+    fs::write(
+        &provider,
+        format!(
+            "#!/bin/sh\ncat > '{}'\ncat '{}'\n",
+            request.display(),
+            answer.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        root.join(".vee.yaml"),
+        format!(
+            "version: 1\nproviders:\n  local:\n    kind: cli\n    egress: local\n    executable: {}\nreviewers:\n  correctness:\n    provider: local\n    instructions_file: reviewer.md\n",
+            provider.display()
+        ),
+    )
+    .unwrap();
+    commit_all(root, "baseline");
+    fs::write(root.join("app/src/cart.ts"), "export const total = 2;\n").unwrap();
+    let answer_with = |path: &str| {
+        let patch = format!(
+            "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,3 @@\n+appId: com.example.shop\n+---\n+- assertVisible: \"Total: 2\"\n"
+        );
+        fs::write(
+            &answer,
+            serde_json::json!({"patch": patch, "summary": "Checkout total flow."}).to_string(),
+        )
+        .unwrap();
+    };
+    let generate = |extra: &[&str]| {
+        vee()
+            .args([
+                "tests",
+                "generate",
+                "--working-tree",
+                "--e2e",
+                "--output",
+                "json",
+            ])
+            .args(extra)
+            .current_dir(root)
+            .output()
+            .unwrap()
+    };
+
+    // A file outside the framework's test directory is refused.
+    answer_with("app/src/checkout.yaml");
+    let refused = generate(&[]);
+    assert!(!refused.status.success());
+    let message = format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(
+        message.contains("outside the end-to-end framework"),
+        "{message}"
+    );
+
+    answer_with("app/.maestro/checkout.yaml");
+    let result = generate(&["--framework", "maestro"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let sent: serde_json::Value = serde_json::from_slice(&fs::read(&request).unwrap()).unwrap();
+    let context = serde_json::to_string(&sent).unwrap();
+    assert!(context.contains("\"framework\":\"maestro\""), "{context}");
+    assert!(
+        context.contains("tapOn"),
+        "existing flows are examples: {context}"
+    );
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/test-patch-proposal-v2.schema.json"
+    ))
+    .unwrap();
+    let errors: Vec<String> = jsonschema::validator_for(&schema)
+        .unwrap()
+        .iter_errors(&report)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(report["end_to_end"]["framework"], "maestro");
+    assert_eq!(
+        report["end_to_end"]["roots"],
+        serde_json::json!(["app/.maestro"])
+    );
+    assert_eq!(report["tests_executed"], false);
+    assert!(!root.join("app/.maestro/checkout.yaml").exists());
+
+    // Apply finds the framework again and accepts the flow, which is not a
+    // unit-test path.
+    let proposal_id = report["proposal_id"].as_str().unwrap();
+    let applied = vee_applying_without_terminal()
+        .args(["tests", "apply", proposal_id, "--approve", proposal_id])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        applied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    assert!(fs::read_to_string(root.join("app/.maestro/checkout.yaml"))
+        .unwrap()
+        .contains("Total: 2"));
+
+    // An unknown framework is a usage error; one the repository lacks is refused.
+    let unknown = generate(&["--framework", "puppeteer"]);
+    assert_eq!(unknown.status.code(), Some(3));
+    let missing = generate(&["--framework", "cypress"]);
+    assert!(!missing.status.success());
+    let message = format!(
+        "{}{}",
+        String::from_utf8_lossy(&missing.stdout),
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    assert!(message.contains("no cypress setup"), "{message}");
 }

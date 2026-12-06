@@ -83,6 +83,12 @@ impl Workspace {
         if let Some(effort) = review.review_effort {
             config.override_review_effort(effort);
         }
+        if let Some(routing) = &review.effort_routing {
+            if routing.source == vee_core::EffortRoutingSource::Machine {
+                config.apply_machine_effort(routing.effort);
+            }
+            config.effort_routing = Some(routing.clone());
+        }
         Ok(config)
     }
 
@@ -241,8 +247,9 @@ pub struct ReviewRequest<'a> {
     pub scope: ScopeRequest,
     pub reviewer_ids: Option<&'a [String]>,
     pub policy_profile: Option<&'a str>,
-    /// Effort for every reviewer in this review, replacing configured sampling.
-    pub effort: Option<vee_core::ReviewEffort>,
+    /// Effort for every reviewer in this review, replacing configured sampling;
+    /// `auto` picks it from the change's risk tier.
+    pub effort: Option<vee_core::EffortSetting>,
     /// Work item to fetch as `OWNER/REPO#NUMBER`; requires online configuration.
     pub work_item: Option<&'a str>,
     /// Hosting settings for this review; unset values come from `.vee.yaml`.
@@ -251,6 +258,14 @@ pub struct ReviewRequest<'a> {
     pub progress: Option<&'a dyn crate::ReviewProgressSink>,
     /// An earlier review of the same change to build on (ADR 0022).
     pub carried: Option<crate::incremental::CarriedReview>,
+    /// Outcomes of Vee's threads on earlier pull requests, for each
+    /// finding's history; read by `vee ci run --history-pull-requests`.
+    pub pull_request_history: Option<crate::finding_history::PullRequestOutcomes>,
+    /// Pull requests and issues the change's description links to, sent to
+    /// reviewers as untrusted context (ADR 0050).
+    pub linked_items: Vec<vee_hosting::WorkItemSnapshot>,
+    /// Confluence or Notion page, or Figma frame, URLs to read as context (ADR 0055).
+    pub context_pages: Vec<String>,
 }
 
 /// Capture the requested scope, run the configured reviewers, and persist the review.
@@ -264,7 +279,7 @@ pub fn review(
     }
     // Validate configuration before touching local state.
     let mut config = workspace.effective_config(request.policy_profile)?;
-    if let Some(effort) = request.effort {
+    if let Some(effort) = request.effort.and_then(vee_core::EffortSetting::fixed) {
         config.override_review_effort(effort);
     }
     if request.work_item.is_some() && config.offline {
@@ -272,6 +287,14 @@ pub fn review(
             "offline mode prevents fetching work item context",
         ));
     }
+    if !request.context_pages.is_empty() && config.offline {
+        return Err(configuration_failure(
+            "offline mode prevents reading documentation pages",
+        ));
+    }
+    let documentation_pages =
+        crate::documentation::fetch_pages(config.documentation.as_ref(), &request.context_pages)
+            .map_err(usage_failure)?;
     // Every transport records the credential variable, so a later gate check
     // re-fetches the work item the same way whichever transport started the review.
     let hosting = crate::work_items::resolve_hosting(request.hosting, &config.hosting);
@@ -294,6 +317,16 @@ pub fn review(
     let scope = request.scope.resolve(workspace.root())?;
     let change_set =
         crate::capture_change_set(workspace.root(), scope).map_err(anyhow::Error::msg)?;
+    let routing_source = match request.effort {
+        Some(vee_core::EffortSetting::Auto) => Some(vee_core::EffortRoutingSource::Review),
+        Some(_) => None,
+        None => config
+            .machine_effort_auto
+            .then_some(vee_core::EffortRoutingSource::Machine),
+    };
+    if let Some(source) = routing_source {
+        route_effort(workspace.root(), &change_set, &mut config, source);
+    }
     let mut store = workspace.store()?;
     crate::run_review_with_provider_and_selection_context(
         workspace.root(),
@@ -308,9 +341,48 @@ pub fn review(
             work_item_token_env: Some(work_item_token_env),
             progress: request.progress,
             carried: request.carried,
+            pull_request_history: request.pull_request_history.as_ref(),
+            linked_items: request.linked_items,
+            documentation_pages,
         },
     )
     .map_err(anyhow::Error::msg)
+}
+
+/// The effort for a change's risk tier: low, medium or high for a low,
+/// elevated or high risk change.
+pub fn effort_for_risk(tier: crate::RiskTier) -> vee_core::ReviewEffort {
+    match tier {
+        crate::RiskTier::Low => vee_core::ReviewEffort::Low,
+        crate::RiskTier::Elevated => vee_core::ReviewEffort::Medium,
+        crate::RiskTier::High => vee_core::ReviewEffort::High,
+    }
+}
+
+/// Pick an `auto` effort from the change's measured risk (ADR 0014) and
+/// apply it. A change whose risk cannot be measured gets high effort.
+fn route_effort(
+    root: &std::path::Path,
+    change_set: &vee_core::ChangeSet,
+    config: &mut RepositoryConfig,
+    source: vee_core::EffortRoutingSource,
+) {
+    let tier = crate::analyze_impact(root, change_set)
+        .and_then(|impact| crate::assess_change_risk(root, change_set, &impact))
+        .map(|risk| risk.tier);
+    let (risk_tier, effort) = match tier {
+        Ok(tier) => (tier.as_str().to_owned(), effort_for_risk(tier)),
+        Err(_) => ("unassessed".to_owned(), vee_core::ReviewEffort::High),
+    };
+    match source {
+        vee_core::EffortRoutingSource::Review => config.override_review_effort(effort),
+        vee_core::EffortRoutingSource::Machine => config.apply_machine_effort(effort),
+    }
+    config.effort_routing = Some(vee_core::EffortRouting {
+        source,
+        risk_tier,
+        effort,
+    });
 }
 
 pub fn get_review(workspace: &Workspace, review_id: &str) -> Result<ReviewResult> {
@@ -941,7 +1013,7 @@ pub fn current_review_config(
                 "offline mode prevents revalidating the work item used by this review",
             ))
         }
-        Some(item) if matches!(item.provider.as_str(), "jira" | "linear") => {
+        Some(item) if matches!(item.provider.as_str(), "jira" | "linear" | "monday") => {
             let tracker = config.work_items.as_ref().ok_or_else(|| {
                 configuration_failure(format!(
                     "this review used a {} work item, but .vee.yaml no longer configures work_items",
@@ -1827,23 +1899,38 @@ fn mine_candidates(
     let external_feedback = crate::imported_history::list_feedback(workspace.root(), None)
         .map_err(configuration_failure)?;
     let Some(store) = store else {
-        return Ok(crate::rule_candidates::mine_with_external(
-            &[],
-            &[],
-            &external_feedback,
-            false,
-        ));
+        let mut report =
+            crate::rule_candidates::mine_with_external(&[], &[], &external_feedback, false);
+        add_mined_candidates(workspace, &mut report)?;
+        return Ok(report);
     };
     let (records, total) = store
         .list_findings_page(None, None, None, RULE_MINING_FINDING_LIMIT, 0)
         .map_err(anyhow::Error::msg)?;
     let feedback = store.list_finding_feedback().map_err(anyhow::Error::msg)?;
-    Ok(crate::rule_candidates::mine_with_external(
+    let mut report = crate::rule_candidates::mine_with_external(
         &records,
         &feedback,
         &external_feedback,
         total > records.len(),
-    ))
+    );
+    add_mined_candidates(workspace, &mut report)?;
+    Ok(report)
+}
+
+/// The candidates the last `vee rules mine` saved (ADR 0057).
+fn add_mined_candidates(
+    workspace: &Workspace,
+    report: &mut crate::rule_candidates::CandidateReport,
+) -> Result<()> {
+    if let Some(mined) = crate::rule_mining::load(workspace.root())? {
+        report.mined_candidates = mined.candidates();
+        report.limitations.push(format!(
+            "Mined candidates come from a model reading the review comments on {} merged pull requests of {}; each cites at least two comments on two pull requests. They never affect the gate and need a person's approval like any candidate.",
+            mined.merged_pull_requests_read, mined.repository
+        ));
+    }
+    Ok(())
 }
 
 pub fn rule_candidates(workspace: &Workspace) -> Result<crate::rule_candidates::CandidateReport> {
@@ -1879,10 +1966,14 @@ pub fn rule_candidates_from(
     Ok(report)
 }
 
-fn add_pull_request_candidates(
-    report: &mut crate::rule_candidates::CandidateReport,
+/// The conversation reader for `source`, its repository and Vee's login.
+fn pull_request_conversations(
     source: &PullRequestSource,
-) -> Result<()> {
+) -> Result<(
+    Box<dyn vee_hosting::PullRequestConversationProvider>,
+    vee_hosting::RepositoryRef,
+    String,
+)> {
     let api_base = if source.api_base.ends_with('/') {
         source.api_base.clone()
     } else {
@@ -1915,8 +2006,86 @@ fn add_pull_request_candidates(
         host,
         full_name: source.repository.clone(),
     };
-    let feedback =
-        crate::pr_feedback::collect(&*provider, &repository, &actor_login, source.limit)?;
+    Ok((provider, repository, actor_login))
+}
+
+/// What people did with Vee's threads on the source's closed pull requests.
+fn pull_request_feedback(
+    source: &PullRequestSource,
+) -> Result<crate::pr_feedback::PullRequestFeedback> {
+    let (provider, repository, actor_login) = pull_request_conversations(source)?;
+    crate::pr_feedback::collect(&*provider, &repository, &actor_login, source.limit)
+}
+
+/// Propose rules from the review comments on the source's merged pull
+/// requests, with the team's mining instructions, and save them as
+/// candidates (ADR 0057). `instructions` replaces
+/// `rule_mining.instructions` for one run.
+pub fn mine_rules(
+    workspace: &Workspace,
+    source: &PullRequestSource,
+    instructions: Option<&str>,
+) -> Result<crate::rule_mining::MiningReport> {
+    let config = workspace.effective_config(None)?;
+    if config.offline {
+        return Err(configuration_failure(
+            "offline mode prevents reading pull requests to mine rules",
+        ));
+    }
+    let mining = config.rule_mining.clone().unwrap_or_default();
+    let instructions = crate::rule_mining::team_instructions(&mining.instructions, instructions)
+        .map_err(|error| usage_failure(error.to_string()))?;
+    let reviewer_id = match &mining.reviewer {
+        Some(reviewer) => reviewer.clone(),
+        None => crate::pr_commands::task_reviewer(&config)?,
+    };
+    let (provider, repository, actor_login) = pull_request_conversations(source)?;
+    let corpus = crate::rule_mining::collect(&*provider, &repository, &actor_login, source.limit)?;
+    let (rules, rules_dropped, model) = if corpus.comments.is_empty() {
+        (Vec::new(), 0, None)
+    } else {
+        let snapshot_id = vee_core::digest(&serde_json::to_vec(&corpus)?);
+        let result = crate::run_provider_task(
+            crate::ProviderTaskRequest {
+                root: workspace.root(),
+                snapshot_id: &snapshot_id,
+                config: &config,
+                reviewer_id: &reviewer_id,
+                task_instructions: crate::rule_mining::MINING_INSTRUCTIONS,
+                context: crate::rule_mining::context(&repository.full_name, &corpus, &instructions),
+                output_schema: crate::rule_mining::output_schema(),
+            },
+            &crate::CliReviewProvider,
+        )
+        .map_err(anyhow::Error::msg)?;
+        let (rules, dropped) = crate::rule_mining::checked_rules(&corpus, &result.output);
+        (rules, dropped, result.model)
+    };
+    let report = crate::rule_mining::MiningReport {
+        schema_version: 1,
+        repository: repository.full_name.clone(),
+        host: repository.host.clone(),
+        provider: source.provider.clone(),
+        pull_requests_read: corpus.pull_requests_read,
+        merged_pull_requests_read: corpus.merged_pull_requests_read,
+        comments_sent: corpus.comments.len(),
+        truncated: corpus.truncated,
+        reviewer_id,
+        model,
+        instructions_digest: (!instructions.is_empty())
+            .then(|| vee_core::digest(instructions.as_bytes())),
+        rules,
+        rules_dropped,
+    };
+    crate::rule_mining::save(workspace.root(), &report)?;
+    Ok(report)
+}
+
+fn add_pull_request_candidates(
+    report: &mut crate::rule_candidates::CandidateReport,
+    source: &PullRequestSource,
+) -> Result<()> {
+    let feedback = pull_request_feedback(source)?;
     let (weak, disputed) = crate::pr_feedback::candidates(&feedback);
     report.weak_candidates = weak;
     report.pull_requests = Some(crate::rule_candidates::PullRequestFeedbackSummary {
@@ -1930,7 +2099,7 @@ fn add_pull_request_candidates(
         disputed_findings_excluded: disputed,
     });
     report.limitations.push(
-        "Weak candidates come from pull requests: dismissals, findings no longer reported at merge, and thumbs-up or thumbs-down on Vee's threads. They need five distinct findings, never affect the gate, and need a person's approval like any candidate.".into(),
+        "Weak candidates come from pull requests: dismissals, findings no longer reported at merge, and thumbs-up or thumbs-down on Vee's threads, which need five distinct findings, and `@vee remember` guidance, one candidate each. They never affect the gate and need a person's approval like any candidate.".into(),
     );
     Ok(())
 }
@@ -1982,6 +2151,7 @@ pub fn approve_rule(
         .candidates
         .iter()
         .chain(&report.weak_candidates)
+        .chain(&report.mined_candidates)
         .find(|candidate| candidate.candidate_id == request.candidate_id)
         .ok_or_else(|| {
             usage_failure(
@@ -2166,6 +2336,7 @@ pub fn restore_rule(
 pub fn rule_effectiveness(
     workspace: &Workspace,
     approval_id: Option<&str>,
+    pull_requests: Option<&PullRequestSource>,
 ) -> Result<crate::rule_candidates::RuleEffectivenessReport> {
     let Some(store) = workspace.existing_store()? else {
         return Err(configuration_failure(
@@ -2174,8 +2345,31 @@ pub fn rule_effectiveness(
     };
     let external_feedback = crate::imported_history::list_feedback(workspace.root(), None)
         .map_err(configuration_failure)?;
-    crate::rule_candidates::effectiveness(&*store, approval_id, &external_feedback)
-        .map_err(anyhow::Error::msg)
+    let mut report =
+        crate::rule_candidates::effectiveness(&*store, approval_id, &external_feedback)
+            .map_err(anyhow::Error::msg)?;
+    if let Some(source) = pull_requests {
+        let feedback = pull_request_feedback(source)?;
+        let categories: std::collections::BTreeMap<String, String> = store
+            .list_rule_approvals()
+            .map_err(anyhow::Error::msg)?
+            .into_iter()
+            .map(|approval| (approval.approval_id, approval.category))
+            .collect();
+        for rule in &mut report.approvals {
+            if let Some(category) = categories.get(&rule.approval_id) {
+                rule.pull_requests = Some(crate::rule_candidates::rule_pull_request_counts(
+                    category,
+                    &feedback.threads,
+                ));
+            }
+        }
+        report.limitations.push(format!(
+            "Pull request counts cover Vee's threads in each rule's category on the last {} closed pull requests of {}: detected, gone by merge time, and still reported when the pull request merged.",
+            feedback.pull_requests_read, source.repository
+        ));
+    }
+    Ok(report)
 }
 
 // ---------------------------------------------------------------------------
@@ -2213,7 +2407,7 @@ pub fn init(
     workspace: &Workspace,
     candidate_id: Option<&str>,
     model: Option<&str>,
-    effort: Option<vee_core::ReviewEffort>,
+    effort: Option<vee_core::EffortSetting>,
 ) -> Result<crate::setup::InitReport> {
     let user_config = user_config_location()?;
     crate::setup::init(
@@ -2865,4 +3059,95 @@ mod repository_path_tests {
         assert!(relative("docs").is_err());
         assert!(relative("/tmp").is_err());
     }
+}
+
+#[cfg(test)]
+mod effort_routing_tests {
+    use super::*;
+
+    #[test]
+    fn each_risk_tier_reviews_at_its_own_effort() {
+        use vee_core::ReviewEffort;
+        assert_eq!(effort_for_risk(crate::RiskTier::Low), ReviewEffort::Low);
+        assert_eq!(
+            effort_for_risk(crate::RiskTier::Elevated),
+            ReviewEffort::Medium
+        );
+        assert_eq!(effort_for_risk(crate::RiskTier::High), ReviewEffort::High);
+    }
+}
+
+/// Export a saved review, the newest when `review_id` is `None`, as an
+/// OpenTelemetry trace: to `file`, or to the endpoint the standard
+/// `OTEL_EXPORTER_OTLP_*` variables name (ADR 0060).
+pub fn export_trace(
+    workspace: &Workspace,
+    review_id: Option<&str>,
+    file: Option<&Path>,
+) -> Result<crate::telemetry::TraceExport> {
+    let store = workspace.store()?;
+    let reviews = store.list_reviews().map_err(anyhow::Error::msg)?;
+    let summary = match review_id {
+        Some(id) => reviews.iter().find(|review| review.review_id == id),
+        None => reviews
+            .iter()
+            .max_by(|a, b| a.created_at.cmp(&b.created_at)),
+    }
+    .ok_or_else(|| match review_id {
+        Some(id) => usage_failure(format!("review {id} was not found")),
+        None => usage_failure("there is no saved review to export; run `vee review` first"),
+    })?;
+    let payload = store
+        .get(&summary.review_id)
+        .map_err(anyhow::Error::msg)?
+        .ok_or_else(|| usage_failure(format!("review {} was not found", summary.review_id)))?;
+    let review = crate::deserialize_review_result(&payload).map_err(anyhow::Error::msg)?;
+    let ended = crate::telemetry::store_time_nanos(&summary.created_at).ok_or_else(|| {
+        configuration_failure(format!(
+            "the review's save time {:?} is not a UTC time",
+            summary.created_at
+        ))
+    })?;
+    let input = crate::telemetry::TraceInput::from_review(&review, ended);
+    let trace = crate::telemetry::trace(&input);
+    let spans = trace["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        .as_array()
+        .map_or(0, Vec::len);
+    let trace_id = trace["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["traceId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let (destination, target) = match file {
+        Some(path) => {
+            std::fs::write(path, serde_json::to_vec_pretty(&trace)?)
+                .with_context(|| format!("writing {}", path.display()))?;
+            ("file", path.display().to_string())
+        }
+        None => {
+            let endpoint =
+                crate::telemetry::endpoint_from_env(&|name| std::env::var(name).ok())?
+                    .ok_or_else(|| {
+                        usage_failure(
+                            "set OTEL_EXPORTER_OTLP_ENDPOINT (or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT), or pass --file",
+                        )
+                    })?;
+            if workspace.effective_config(None)?.offline
+                && !crate::telemetry::is_loopback(&endpoint)
+            {
+                return Err(configuration_failure(
+                    "offline mode exports traces only to a file or a loopback endpoint",
+                ));
+            }
+            crate::telemetry::send(&endpoint, &trace)?;
+            ("otlp", endpoint.url.to_string())
+        }
+    };
+    Ok(crate::telemetry::TraceExport {
+        schema_version: 1,
+        review_id: review.review_id,
+        trace_id,
+        spans,
+        destination: destination.into(),
+        target,
+    })
 }

@@ -64,11 +64,12 @@ pub(crate) fn ask(
 
     writeln!(
         output,
-        "\nReview effort (how many times each reviewer reviews a change):"
+        "\nWhat should reviews favour? (sets how many times each reviewer reviews a change):"
     )?;
     let options = &detection.effort_options;
     let default = machine
         .effort
+        .and_then(vee_core::EffortSetting::fixed)
         .and_then(|effort| options.iter().position(|option| option.effort == effort))
         .or_else(|| options.iter().position(|option| option.recommended))
         .unwrap_or(0);
@@ -81,7 +82,8 @@ pub(crate) fn ask(
                 ""
             };
             format!(
-                "{} ({} run{}{marker}): {}",
+                "{}: {} ({} run{}{marker}): {}",
+                vee_application::setup::goal_for_effort(option.effort).as_str(),
                 effort_name(option.effort),
                 option.runs,
                 if option.runs == 1 { "" } else { "s" },
@@ -281,7 +283,7 @@ mod tests {
     fn a_configured_machine_is_only_asked_for_effort_starting_from_its_current_one() {
         let machine = MachineSetup {
             default_provider: Some("claude_cli claude-opus-5-5".into()),
-            effort: Some(ReviewEffort::High),
+            effort: Some(vee_core::EffortSetting::High),
         };
         let (choices, output) = run(machine, "\n");
         assert_eq!(choices.provider, None);

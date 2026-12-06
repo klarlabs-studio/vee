@@ -28,6 +28,11 @@
             },
             "additionalProperties": false
           },
+          "sources": {
+            "type": "array",
+            "description": "https URLs this finding relies on",
+            "items": { "type": "string" }
+          },
           "rule_attributions": {
             "type": "array",
             "description": "Optional reviewer-reported links to approved guidance shown in this review request.",

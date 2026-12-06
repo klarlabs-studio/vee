@@ -11,8 +11,9 @@ use vee_application::operations::RuleApprovalList;
 use vee_application::ownership::OwnershipReport;
 use vee_application::packs::{PackList, PackSummary};
 use vee_application::rule_candidates::{
-    CandidateReport, EffectivenessWindow, RuleEffectivenessReport,
+    CandidateReport, EffectivenessWindow, RuleCandidate, RuleEffectivenessReport,
 };
+use vee_application::rule_mining::MiningReport;
 use vee_application::standards::StandardsReport;
 use vee_core::{RuleApproval, RuleApprovalStatus};
 
@@ -185,52 +186,23 @@ impl ToView for CandidateReport {
                     ),
                 ]);
             for candidate in &self.weak_candidates {
-                view = view
-                    .paragraph(
-                        Cell::id(&candidate.candidate_id)
-                            .then(Span::new(&candidate.suggestion, Style::Plain)),
-                    )
-                    .list(
-                        candidate
-                            .feedback
-                            .iter()
-                            .map(|example| {
-                                let place = example
-                                    .pull_request
-                                    .as_ref()
-                                    .map(|pull| format!("#{}", pull.number))
-                                    .unwrap_or_default();
-                                let mut cell = Cell::plain(format!(
-                                    "{} {place}",
-                                    example.source_kind.replace('_', " ")
-                                ));
-                                if !example.reviewer.is_empty() {
-                                    cell = cell.then(Span::new(
-                                        format!("by {}", example.reviewer),
-                                        Style::Muted,
-                                    ));
-                                }
-                                if !example.reason.is_empty() {
-                                    cell = cell.then(Span::new(
-                                        format!("“{}”", summary(&example.reason, SUMMARY_WIDTH)),
-                                        Style::Plain,
-                                    ));
-                                }
-                                cell
-                            })
-                            .collect(),
-                    )
-                    .paragraph(
-                        Cell::muted("evidence digest")
-                            .then(Span::new(&candidate.evidence_digest, Style::Id)),
-                    );
+                view = candidate_with_evidence(view, candidate);
+            }
+        }
+        if !self.mined_candidates.is_empty() {
+            view = view.section(format!(
+                "Mined from merged pull requests ({})",
+                self.mined_candidates.len()
+            ));
+            for candidate in &self.mined_candidates {
+                view = candidate_with_evidence(view, candidate);
             }
         }
         view = view.extend(limitations_view(&self.limitations)).note(
             Tone::Info,
             "Suggestions require human review and are not active policy.",
         );
-        if let Some(first) = self.candidates.first() {
+        if let Some(first) = self.candidates.first().or(self.mined_candidates.first()) {
             view = view.next_action(
                 format!(
                     "vee rules approve {} --evidence-digest {} --scope <path> --instruction <guidance> --approver <name> --reason <why>",
@@ -249,6 +221,129 @@ impl ToView for CandidateReport {
         }
         view
     }
+}
+
+impl ToView for MiningReport {
+    fn to_view(&self) -> View {
+        let mut view = View::new()
+            .title(
+                format!(
+                    "Rules mined from {} ({})",
+                    self.repository,
+                    self.rules.len()
+                ),
+                None,
+            )
+            .fields(vec![
+                (
+                    "Read".into(),
+                    Cell::plain(format!(
+                        "{} closed pull requests, {} merged",
+                        self.pull_requests_read, self.merged_pull_requests_read
+                    )),
+                ),
+                (
+                    "Review comments sent".into(),
+                    Cell::plain(self.comments_sent.to_string()),
+                ),
+                (
+                    "Model".into(),
+                    Cell::plain(format!(
+                        "{} reviewer{}",
+                        self.reviewer_id,
+                        self.model
+                            .as_deref()
+                            .map(|model| format!(" ({model})"))
+                            .unwrap_or_default()
+                    )),
+                ),
+                (
+                    "Team instructions".into(),
+                    if self.instructions_digest.is_some() {
+                        Cell::plain("used")
+                    } else {
+                        Cell::muted("none")
+                    },
+                ),
+                (
+                    "Proposals dropped".into(),
+                    Cell::plain(self.rules_dropped.to_string()),
+                ),
+            ]);
+        if self.truncated {
+            view = view.note(
+                Tone::Warning,
+                "Some review comments were left out to stay within the bounds; mine fewer pull requests to read them all.",
+            );
+        }
+        let candidates = self.candidates();
+        if candidates.is_empty() {
+            view = view.paragraph(Cell::muted(
+                "No convention was asked for on at least two pull requests.",
+            ));
+        }
+        for candidate in &candidates {
+            view = candidate_with_evidence(view, candidate);
+        }
+        view = view.note(
+            Tone::Info,
+            "Mined rules are proposals: they never affect the gate until a person approves them.",
+        );
+        if let Some(first) = candidates.first() {
+            view = view.next_action(
+                format!(
+                    "vee rules approve {} --evidence-digest {} --scope <path> --instruction <guidance> --approver <name> --reason <why>",
+                    first.candidate_id, first.evidence_digest
+                ),
+                "approve_rule_candidate",
+                serde_json::json!({
+                    "candidate_id": first.candidate_id,
+                    "evidence_digest": first.evidence_digest,
+                    "scope": "<path>",
+                    "instruction": "<guidance>",
+                    "approver": "<name>",
+                    "reason": "<why>",
+                }),
+            );
+        }
+        view
+    }
+}
+
+/// A candidate's suggestion, the comments or signals it rests on, and its
+/// evidence digest.
+fn candidate_with_evidence(view: View, candidate: &RuleCandidate) -> View {
+    view.paragraph(
+        Cell::id(&candidate.candidate_id).then(Span::new(&candidate.suggestion, Style::Plain)),
+    )
+    .list(
+        candidate
+            .feedback
+            .iter()
+            .map(|example| {
+                let place = example
+                    .pull_request
+                    .as_ref()
+                    .map(|pull| format!("#{}", pull.number))
+                    .unwrap_or_default();
+                let mut cell =
+                    Cell::plain(format!("{} {place}", example.source_kind.replace('_', " ")));
+                if !example.reviewer.is_empty() {
+                    cell = cell.then(Span::new(format!("by {}", example.reviewer), Style::Muted));
+                }
+                if !example.reason.is_empty() {
+                    cell = cell.then(Span::new(
+                        format!("“{}”", summary(&example.reason, SUMMARY_WIDTH)),
+                        Style::Plain,
+                    ));
+                }
+                cell
+            })
+            .collect(),
+    )
+    .paragraph(
+        Cell::muted("evidence digest").then(Span::new(&candidate.evidence_digest, Style::Id)),
+    )
 }
 
 fn approval_status(status: &str) -> Cell {

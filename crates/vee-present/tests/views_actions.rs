@@ -42,7 +42,7 @@ fn init(repository_written: bool, provider_status: &str) -> InitReport {
         provider_id: "local".into(),
         candidate_id: Some("ollama".into()),
         egress: "local".into(),
-        effort: Some(vee_core::ReviewEffort::Medium),
+        effort: Some(vee_core::EffortSetting::Medium),
         security_scanners: vec![],
         security_config: None,
         detection: DetectionReport {
@@ -216,8 +216,13 @@ fn passing_review() -> ReviewResult {
         unreviewed_paths: vec![],
         policy_profile: None,
         review_effort: None,
+        effort_routing: None,
+        finding_history: Default::default(),
         work_item: None,
         work_item_token_env: None,
+        linked_context: Vec::new(),
+        repository_index_digest: None,
+        documentation_context: Vec::new(),
     }
 }
 

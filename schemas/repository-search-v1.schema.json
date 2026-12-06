@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vee.klarlabs.de/schemas/repository-search-v1.schema.json",
+  "title": "Vee Repository Search v1",
+  "description": "Where a name is defined and used across the indexed checkouts (vee repos search, ADR 0053). References are textual whole-word matches at each indexed head.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "name", "index_digest", "definitions", "references", "stale_repositories", "limitations"],
+  "$defs": {
+    "location": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "path", "line", "detail"],
+      "properties": {
+        "repository": { "type": "string" },
+        "path": { "type": "string" },
+        "line": { "type": "integer", "minimum": 0 },
+        "detail": { "type": "string", "description": "A definition's kind, or a reference's line." }
+      }
+    }
+  },
+  "properties": {
+    "schema_version": { "const": 1 },
+    "name": { "type": "string" },
+    "index_digest": { "type": "string" },
+    "definitions": { "type": "array", "items": { "$ref": "#/$defs/location" } },
+    "references": { "type": "array", "items": { "$ref": "#/$defs/location" } },
+    "stale_repositories": { "type": "array", "items": { "type": "string" } },
+    "limitations": { "type": "array", "items": { "type": "string" } }
+  }
+}

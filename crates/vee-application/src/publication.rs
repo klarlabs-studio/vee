@@ -165,17 +165,50 @@ pub fn finding_thread(
         line: u64::from(line),
         side: DiffSide::New,
         body: format!(
-            "**{:?} · {}** (confidence: {}%)\n\n{}\n\nVee finding `{}` · snapshot `{}`",
+            "**{:?} · {}** (confidence: {}%)\n\n{}{}\n\nVee finding `{}` · snapshot `{}`",
             finding.severity,
             finding.category,
             finding.confidence.unwrap_or(0),
             finding.rationale,
+            sources_line(&finding.sources),
             finding.id,
             snapshot_id
         ),
         resolution: ThreadResolution::Open,
         snapshot_id: snapshot_id.to_owned(),
         idempotency_key: format!("{key_prefix}:{}", finding.fingerprint),
+    }
+}
+
+/// The pages a finding cites, as autolinks (ADR 0054); empty without any.
+fn sources_line(sources: &[String]) -> String {
+    if sources.is_empty() {
+        return String::new();
+    }
+    let links: Vec<String> = sources
+        .iter()
+        // Sources are https URLs; drop any character that could end an autolink.
+        .map(|source| format!("<{}>", source.replace(['<', '>', ' '], "")))
+        .collect();
+    format!("\n\nSources: {}", links.join(", "))
+}
+
+/// Add each finding's history line to its thread, before Vee's trailer.
+/// Findings with nothing handled before keep their thread as it is.
+pub fn add_history_lines(
+    threads: &mut [ReviewThread],
+    findings: &[Finding],
+    history: &std::collections::BTreeMap<String, crate::finding_history::FindingHistory>,
+) {
+    for thread in threads {
+        let line = findings
+            .iter()
+            .find(|finding| finding.fingerprint == thread.fingerprint)
+            .and_then(|finding| history.get(&finding.id))
+            .and_then(crate::finding_history::history_line);
+        if let (Some(line), Some(at)) = (line, thread.body.rfind("\n\nVee finding `")) {
+            thread.body.insert_str(at, &format!("\n\n{line}"));
+        }
     }
 }
 
@@ -523,6 +556,42 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_thread_lists_the_pages_its_finding_cites() {
+        let mut finding = Finding {
+            suggestion: None,
+            id: "f".into(),
+            fingerprint: "sha256:f".into(),
+            category: "correctness".into(),
+            severity: Severity::Medium,
+            confidence: Some(80),
+            rationale: "home_dir is deprecated.".into(),
+            path: Some("src/lib.rs".into()),
+            line: Some(1),
+            provenance: "model_inference".into(),
+            reviewer_ids: vec![],
+            evidence_ids: vec![],
+            rule_attributions: vec![],
+            sample_agreement: None,
+            advisory: false,
+            sources: vec!["https://doc.rust-lang.org/std/env/fn.home_dir.html".into()],
+        };
+        let pull_request = PullRequestRef {
+            repository: vee_hosting::RepositoryRef {
+                host: "github.com".into(),
+                full_name: "o/r".into(),
+            },
+            number: 1,
+        };
+        let body = finding_thread(&finding, "src/lib.rs", 1, &pull_request, "s", "k").body;
+        assert!(
+            body.contains("home_dir is deprecated.\n\nSources: <https://doc.rust-lang.org/std/env/fn.home_dir.html>\n\nVee finding"),
+            "{body}"
+        );
+        finding.sources.clear();
+        let body = finding_thread(&finding, "src/lib.rs", 1, &pull_request, "s", "k").body;
+        assert!(!body.contains("Sources:"), "{body}");
+    }
 
     #[test]
     fn threads_vee_published_are_read_back_and_resolved_when_no_longer_reported() {
@@ -576,6 +645,7 @@ mod tests {
             rule_attributions: vec![],
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         };
         let pull_request = PullRequestRef {
             repository: vee_hosting::RepositoryRef {
@@ -639,6 +709,7 @@ mod tests {
             rule_attributions: vec![],
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         };
         let published = findings_for_publication(
             &[
@@ -686,6 +757,7 @@ mod tests {
             rule_attributions: Vec::new(),
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         }
     }
 
@@ -810,6 +882,49 @@ mod tests {
         );
         assert_eq!(thread(with(3, "added")).suggestion, None, "changes nothing");
         assert_eq!(thread(finding("f", 3, Severity::High)).suggestion, None);
+    }
+
+    #[test]
+    fn a_thread_says_how_earlier_findings_in_its_category_were_handled() {
+        let changed_files = vec![PullRequestFile {
+            path: "src/lib.rs".into(),
+            change: FileChange::Modified,
+            previous_path: None,
+            patch: Some("@@ -2,2 +2,3 @@\n context\n+added\n more context\n".into()),
+            additions: 1,
+            deletions: 0,
+        }];
+        let finding = finding("f", 3, Severity::High);
+        let mut threads = build_hosting_threads(
+            std::slice::from_ref(&finding),
+            &pull_request(),
+            &changed_files,
+            "sha256:snapshot",
+            "review",
+        );
+        let history = std::collections::BTreeMap::from([(
+            finding.id.clone(),
+            crate::finding_history::FindingHistory {
+                category: finding.category.clone(),
+                earlier: 4,
+                accepted: 3,
+                rejected: 1,
+                relevance: crate::finding_history::Relevance::High,
+            },
+        )]);
+        add_history_lines(&mut threads, std::slice::from_ref(&finding), &history);
+        let body = &threads[0].body;
+        assert!(body.contains("History here: 3 of 4 earlier"), "{body}");
+        // The line sits before Vee's own trailer, which later runs read back.
+        assert!(
+            body.find("History here").unwrap() < body.find("Vee finding `").unwrap(),
+            "{body}"
+        );
+        // Nothing handled yet: no line.
+        let mut unchanged = threads.clone();
+        let empty = std::collections::BTreeMap::new();
+        add_history_lines(&mut unchanged, &[finding], &empty);
+        assert_eq!(unchanged[0].body, threads[0].body);
     }
 
     #[test]

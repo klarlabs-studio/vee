@@ -89,6 +89,15 @@
               "additionalProperties": false
             }
           },
+          "sources": {
+            "type": "array",
+            "maxItems": 5,
+            "description": "https URLs of the web pages the reviewer cited for this finding (ADR 0054).",
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          },
           "suggestion": {
             "type": "object",
             "description": "A reviewer's replacement for lines line..=end_line of the finding's file, published as a committable suggestion where the host supports one. Absent when the reviewer gave none or it could not be used.",
@@ -483,6 +492,76 @@
     "review_effort": {
       "enum": ["low", "medium", "high"],
       "description": "The effort `vee review --effort` applied to every reviewer; a gate check reapplies it."
+    },
+    "documentation_context": {
+      "type": "array",
+      "description": "Documentation pages reviewers read with --context-page (ADR 0055). Context only: never part of the gate.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["provider", "url", "title", "truncated", "content_digest"],
+        "properties": {
+          "provider": { "enum": ["confluence", "notion", "figma"] },
+          "url": { "type": "string" },
+          "title": { "type": "string" },
+          "truncated": { "type": "boolean" },
+          "content_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+        }
+      }
+    },
+    "repository_index_digest": {
+      "type": "string",
+      "description": "Digest of the local repository index whose cross-repository references reviewers received (ADR 0053)."
+    },
+    "linked_context": {
+      "type": "array",
+      "maxItems": 5,
+      "description": "Pull requests and issues the change's description links to, as reviewers received them (`vee ci run --linked-context`, ADR 0050). Context only, never part of the gate.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["reference", "title", "url", "state", "content_digest"],
+        "properties": {
+          "reference": { "type": "string", "description": "OWNER/REPO#NUMBER" },
+          "title": { "type": "string" },
+          "url": { "type": "string" },
+          "state": { "type": "string" },
+          "content_digest": { "type": "string", "description": "Digest of the item as fetched." }
+        }
+      }
+    },
+    "finding_history": {
+      "type": "object",
+      "description": "How earlier findings in each finding's category were handled here and, with `vee ci run --history-pull-requests`, on earlier pull requests; by finding ID. Shown to people, never part of the gate.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["category", "earlier", "accepted", "rejected", "relevance"],
+        "properties": {
+          "category": { "type": "string" },
+          "earlier": { "type": "integer", "minimum": 0 },
+          "accepted": { "type": "integer", "minimum": 0, "description": "Confirmed, actionable, resolved, verified, fixed by merge time, or a thumbs-up." },
+          "rejected": { "type": "integer", "minimum": 0, "description": "False positive, not actionable, refuted, dismissed, or a thumbs-down." },
+          "relevance": { "enum": ["high", "medium", "low", "unknown"], "description": "high when at least two thirds of handled findings were accepted, low when at most one third were; unknown below 3 handled." }
+        }
+      }
+    },
+    "effort_routing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "risk_tier", "effort"],
+      "description": "How an `auto` effort was chosen from the change's risk tier; a gate check reapplies the chosen effort the same way.",
+      "properties": {
+        "source": {
+          "enum": ["review", "machine"],
+          "description": "`review` for `vee review --effort auto`, applied to every reviewer; `machine` for this machine's `review.effort: auto`, applied to reviewers that set neither effort nor samples."
+        },
+        "risk_tier": {
+          "enum": ["low", "elevated", "high", "unassessed"],
+          "description": "The change's risk tier; `unassessed` when it could not be measured, which reviews at high effort."
+        },
+        "effort": { "enum": ["low", "medium", "high"] }
+      }
     },
     "work_item": {
       "$ref": "work-item-v1.schema.json"

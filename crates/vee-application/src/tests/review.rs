@@ -103,6 +103,7 @@ fn source_evidence_marks_unchanged_finding_lines_as_unknown() {
             rule_attributions: Vec::new(),
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         },
         vee_core::Finding {
             suggestion: None,
@@ -120,6 +121,7 @@ fn source_evidence_marks_unchanged_finding_lines_as_unknown() {
             rule_attributions: Vec::new(),
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         },
     ];
 
@@ -196,6 +198,7 @@ fn invalid_finding_line_preserves_other_source_evidence_and_is_reported() {
         rule_attributions: Vec::new(),
         sample_agreement: None,
         advisory: false,
+        sources: Vec::new(),
     };
     let mut findings = vec![make_finding("valid", 1), make_finding("invalid", 292)];
 
@@ -240,6 +243,7 @@ fn legacy_review_without_policy_findings_falls_back_to_display_findings() {
         rule_attributions: Vec::new(),
         sample_agreement: None,
         advisory: false,
+        sources: Vec::new(),
     };
     let evidence = Evidence {
         id: "ev_legacy_source".into(),
@@ -288,8 +292,13 @@ fn legacy_review_without_policy_findings_falls_back_to_display_findings() {
         unreviewed_paths: Vec::new(),
         policy_profile: None,
         review_effort: None,
+        effort_routing: None,
+        finding_history: Default::default(),
         work_item: None,
         work_item_token_env: None,
+        linked_context: Vec::new(),
+        repository_index_digest: None,
+        documentation_context: Vec::new(),
     };
     let mut payload = serde_json::to_value(review).unwrap();
     payload.as_object_mut().unwrap().remove("policy_findings");
@@ -1285,6 +1294,9 @@ fn work_item_context_reaches_reviewers_and_binds_effective_configuration() {
             work_item_token_env: Some("CUSTOM_HOSTING_TOKEN".into()),
             progress: None,
             carried: None,
+            pull_request_history: None,
+            linked_items: Vec::new(),
+            documentation_pages: Vec::new(),
         },
     )
     .unwrap();
@@ -1479,6 +1491,9 @@ fn reviewer_scope_globs_match_and_exclude_paths() {
         sample_quorum: None,
         sample_grouping: None,
         min_effort: None,
+        skipped_below_min_effort: false,
+        web_search: false,
+        mcp_servers: Default::default(),
     };
 
     assert!(reviewer_path_is_included("src/lib.rs", &reviewer));
@@ -1532,6 +1547,9 @@ fn reviewer_context_manifest_distinguishes_supplied_filtered_and_omitted_paths()
         sample_quorum: None,
         sample_grouping: None,
         min_effort: None,
+        skipped_below_min_effort: false,
+        web_search: false,
+        mcp_servers: Default::default(),
     };
     let context_files = vec![
         serde_json::json!({"path":"src/full.rs","content":"source", "base_content":"base", "truncated":false}),
@@ -1697,6 +1715,9 @@ fn review_progress_reports_each_reviewer_run_as_it_finishes() {
             work_item_token_env: None,
             progress: Some(&*recorder),
             carried: None,
+            pull_request_history: None,
+            linked_items: Vec::new(),
+            documentation_pages: Vec::new(),
         },
     )
     .unwrap();
@@ -1815,6 +1836,9 @@ fn a_provider_usage_limit_skips_its_remaining_runs() {
             work_item_token_env: None,
             progress: None,
             carried: None,
+            pull_request_history: None,
+            linked_items: Vec::new(),
+            documentation_pages: Vec::new(),
         },
     )
     .unwrap();

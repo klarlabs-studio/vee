@@ -93,8 +93,13 @@ fn review(findings: Vec<Finding>, blocking: Vec<String>, complete: bool) -> Revi
         unreviewed_paths: vec!["core/lib.rs".into()],
         policy_profile: None,
         review_effort: None,
+        effort_routing: None,
+        finding_history: Default::default(),
         work_item: None,
         work_item_token_env: None,
+        linked_context: Vec::new(),
+        repository_index_digest: None,
+        documentation_context: Vec::new(),
     }
 }
 

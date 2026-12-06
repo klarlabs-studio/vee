@@ -169,6 +169,51 @@ pub fn model_suggestions(candidate_id: &str) -> Vec<ModelSuggestion> {
 }
 
 /// The review effort levels, with the recommended one marked.
+/// What a team wants most from reviews, as `vee init --goal` names it. Each
+/// goal is the effort `docs/guides/best-results.md` measured for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewGoal {
+    /// Fast, cheap feedback while iterating.
+    Velocity,
+    /// Few false alarms block.
+    Precision,
+    /// Miss as few defects as possible.
+    Recall,
+    /// Spend effort where the risk is.
+    Balanced,
+}
+
+impl ReviewGoal {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Velocity => "velocity",
+            Self::Precision => "precision",
+            Self::Recall => "recall",
+            Self::Balanced => "balanced",
+        }
+    }
+}
+
+/// The effort a goal stands for.
+pub fn effort_for_goal(goal: ReviewGoal) -> vee_core::EffortSetting {
+    match goal {
+        ReviewGoal::Velocity => vee_core::EffortSetting::Low,
+        ReviewGoal::Precision => vee_core::EffortSetting::Medium,
+        ReviewGoal::Recall => vee_core::EffortSetting::High,
+        ReviewGoal::Balanced => vee_core::EffortSetting::Auto,
+    }
+}
+
+/// The goal an effort serves, for naming wizard choices.
+pub fn goal_for_effort(effort: ReviewEffort) -> ReviewGoal {
+    match effort {
+        ReviewEffort::Low => ReviewGoal::Velocity,
+        ReviewEffort::Medium => ReviewGoal::Precision,
+        ReviewEffort::High => ReviewGoal::Recall,
+    }
+}
+
 pub fn effort_options() -> Vec<EffortOption> {
     vec![
         EffortOption {
@@ -282,7 +327,7 @@ pub fn ci_workflow(
     target: CiTarget,
     candidate_id: &str,
     model: &str,
-    effort: ReviewEffort,
+    effort: vee_core::EffortSetting,
 ) -> Result<CiWorkflow, String> {
     let vendor = API_VENDORS
         .iter()
@@ -301,11 +346,7 @@ pub fn ci_workflow(
         return Err("--model must be a plain model name".into());
     }
     let version = env!("CARGO_PKG_VERSION");
-    let effort = match effort {
-        ReviewEffort::Low => "low",
-        ReviewEffort::Medium => "medium",
-        ReviewEffort::High => "high",
-    };
+    let effort = effort.as_str();
     let key = vendor.key;
     Ok(match target {
         CiTarget::Github => CiWorkflow {
@@ -319,9 +360,9 @@ name: Vee review
 on:
   pull_request:
   # `@vee review`, `status`, `explain`, `dismiss`, `waive` and `help` in
-  # pull request comments.
+  # pull request comments; `edited` for the author's self-review box.
   issue_comment:
-    types: [created]
+    types: [created, edited]
   pull_request_review_comment:
     types: [created]
 permissions:
@@ -354,8 +395,11 @@ jobs:
     if: >-
       github.event_name != 'pull_request'
       && (github.event.issue.pull_request || github.event.pull_request)
-      && contains(github.event.comment.body, '@vee')
-      && github.event.comment.user.type != 'Bot'
+      && ((github.event.action == 'created'
+           && contains(github.event.comment.body, '@vee')
+           && github.event.comment.user.type != 'Bot')
+          || (github.event.action == 'edited'
+           && contains(github.event.comment.body, 'vee:self-review')))
     concurrency:
       group: vee-command-${{{{ github.event.issue.number || github.event.pull_request.number }}}}
       cancel-in-progress: false
@@ -729,7 +773,7 @@ pub struct InitRequest<'a> {
     pub candidate_id: Option<&'a str>,
     pub model: Option<&'a str>,
     /// This machine's review effort, written to the user config.
-    pub effort: Option<ReviewEffort>,
+    pub effort: Option<vee_core::EffortSetting>,
 }
 
 /// `init-report-v1`
@@ -750,7 +794,7 @@ pub struct InitReport {
     pub egress: String,
     /// This machine's review effort after init, if one is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<ReviewEffort>,
+    pub effort: Option<vee_core::EffortSetting>,
     pub detection: DetectionReport,
     /// Security scanners found on this machine (ADR 0029).
     #[serde(default)]
@@ -843,7 +887,7 @@ fn write_atomically(path: &Path, contents: &str) -> Result<(), String> {
 pub struct MachineSetup {
     /// The `default` provider's kind and model, such as `claude_cli claude-opus-5-5`.
     pub default_provider: Option<String>,
-    pub effort: Option<ReviewEffort>,
+    pub effort: Option<vee_core::EffortSetting>,
 }
 
 /// Read this machine's review setup from the user config.
@@ -883,7 +927,7 @@ pub fn init(
     let repository_config = root.join(".vee.yaml");
     let repository_exists = repository_config.exists();
     let detection = detect(probe);
-    let security_scanners = crate::security_presets::detect(probe);
+    let security_scanners = crate::security_presets::detect(probe, root);
     let mut user = read_user_providers(user_config).map_err(InitError::Configuration)?;
     let providers_key = serde_yaml::Value::from("providers");
     let existing_default = user
@@ -969,7 +1013,7 @@ pub fn init(
         .get(&review_key)
         .and_then(|review| review.get("effort"))
         .cloned()
-        .and_then(|value| serde_yaml::from_value::<ReviewEffort>(value).ok());
+        .and_then(|value| serde_yaml::from_value::<vee_core::EffortSetting>(value).ok());
 
     let instructions = root.join(REVIEWER_INSTRUCTIONS_PATH);
     // An existing repository keeps its own reviewers; only this machine is configured.
@@ -1345,6 +1389,26 @@ fn ollama_client() -> Result<reqwest::blocking::Client, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn each_goal_is_the_effort_measured_for_it() {
+        use vee_core::EffortSetting;
+        assert_eq!(effort_for_goal(ReviewGoal::Velocity), EffortSetting::Low);
+        assert_eq!(
+            effort_for_goal(ReviewGoal::Precision),
+            EffortSetting::Medium
+        );
+        assert_eq!(effort_for_goal(ReviewGoal::Recall), EffortSetting::High);
+        assert_eq!(effort_for_goal(ReviewGoal::Balanced), EffortSetting::Auto);
+        for goal in [
+            ReviewGoal::Velocity,
+            ReviewGoal::Precision,
+            ReviewGoal::Recall,
+        ] {
+            let effort = effort_for_goal(goal).fixed().unwrap();
+            assert_eq!(goal_for_effort(effort), goal);
+        }
+    }
+
     use super::*;
     use std::collections::BTreeMap;
 
@@ -1518,7 +1582,7 @@ mod tests {
             CiTarget::Github,
             "anthropic-api",
             "claude-sonnet-5-5",
-            ReviewEffort::Medium,
+            vee_core::EffortSetting::Medium,
         )
         .unwrap();
         assert_eq!(github.path, ".github/workflows/vee.yml");
@@ -1546,7 +1610,7 @@ mod tests {
             CiTarget::Gitlab,
             "openai-api",
             "gpt-model",
-            ReviewEffort::Low,
+            vee_core::EffortSetting::Low,
         )
         .unwrap();
         let parsed: serde_yaml::Value = serde_yaml::from_str(&gitlab.content).unwrap();
@@ -1562,13 +1626,19 @@ mod tests {
             )));
         assert!(gitlab.secrets.contains(&"GL_TOKEN".to_string()));
 
-        let cli = ci_workflow(CiTarget::Github, "claude", "m", ReviewEffort::Low).unwrap_err();
+        let cli = ci_workflow(
+            CiTarget::Github,
+            "claude",
+            "m",
+            vee_core::EffortSetting::Low,
+        )
+        .unwrap_err();
         assert!(cli.contains("anthropic-api"), "{cli}");
         assert!(ci_workflow(
             CiTarget::Github,
             "openai-api",
             "x\"; curl evil",
-            ReviewEffort::Low
+            vee_core::EffortSetting::Low
         )
         .is_err());
     }
@@ -1645,7 +1715,7 @@ mod tests {
                 InitRequest {
                     candidate_id: Some(candidate.candidate_id.as_str()),
                     model: candidate.requires_model.then_some("model-id"),
-                    effort: Some(vee_core::ReviewEffort::Medium),
+                    effort: Some(vee_core::EffortSetting::Medium),
                 },
             )
             .unwrap_or_else(|error| panic!("{}: {error:?}", candidate.candidate_id));
@@ -1916,11 +1986,11 @@ mod tests {
             InitRequest {
                 candidate_id: Some("claude"),
                 model: Some("claude-opus-5-5"),
-                effort: Some(vee_core::ReviewEffort::Medium),
+                effort: Some(vee_core::EffortSetting::Medium),
             },
         )
         .unwrap();
-        assert_eq!(report.effort, Some(vee_core::ReviewEffort::Medium));
+        assert_eq!(report.effort, Some(vee_core::EffortSetting::Medium));
         let load = || {
             vee_core::RepositoryConfig::load_with_provider_defaults_and_offline(
                 &repository.path().join(".vee.yaml"),
@@ -1947,7 +2017,7 @@ mod tests {
             InitRequest {
                 candidate_id: None,
                 model: None,
-                effort: Some(vee_core::ReviewEffort::High),
+                effort: Some(vee_core::EffortSetting::High),
             },
         )
         .unwrap();
@@ -1956,6 +2026,23 @@ mod tests {
             load().reviewers["correctness"].effort,
             Some(vee_core::ReviewEffort::High)
         );
+
+        // `auto` leaves the effort to each change's risk.
+        let report = init(
+            &system,
+            repository.path(),
+            &user_config,
+            InitRequest {
+                candidate_id: None,
+                model: None,
+                effort: Some(vee_core::EffortSetting::Auto),
+            },
+        )
+        .unwrap();
+        assert_eq!(report.effort, Some(vee_core::EffortSetting::Auto));
+        let config = load();
+        assert!(config.machine_effort_auto);
+        assert_eq!(config.reviewers["correctness"].effort, None);
     }
 
     #[test]

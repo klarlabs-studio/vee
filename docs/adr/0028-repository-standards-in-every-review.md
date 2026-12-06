@@ -52,3 +52,13 @@ Every review sends reviewers the repository's standards for the change.
 - Rule frontmatter (`globs:` in `.mdc` files) is not evaluated; such rules
   apply to every change. Use `review.standards` with `paths` to scope a
   document.
+
+## Update of 2026-12-05: more sources
+
+Reviewers and `vee standards` also read `.windsurfrules` and
+`best_practices.md` at the root, `.windsurf/rules/*.md`,
+`.github/instructions/*.instructions.md` (only when its `applyTo` globs
+match a changed path, or it has none), and repository skills,
+`.claude/skills/<name>/SKILL.md` and `.agents/skills/<name>/SKILL.md`.
+They are read from the change's base and sent as untrusted guidance, like
+the others.

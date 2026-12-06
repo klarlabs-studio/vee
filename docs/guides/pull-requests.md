@@ -40,7 +40,7 @@ history and add the action:
   with:
     provider: anthropic-api        # or openai-api, gemini-api
     model: <model>
-    effort: medium                 # low, medium or high
+    effort: medium                 # low, medium, high, or auto (by the change's risk)
     api-key: ${{ secrets.ANTHROPIC_API_KEY }}
     # approval: true               # also publish the approval verdict
 ```
@@ -117,6 +117,25 @@ to the merge request's branch with `GL_TOKEN`.
 7. Exits 0 when the gate passes, 1 when it blocks and 2 when the review is
    incomplete, so the job's status is the gate.
 
+With `--linked-context` (Action input `linked-context`, GitLab
+`VEE_LINKED_CONTEXT`), Vee reads what the pull request's description links
+to: `#12`, `owner/repo#12`, or a pull request, merge request or issue URL on
+the same host, up to five. Reviewers get each one's title and description as
+untrusted background, and the review records its reference and digest under
+`linked_context` ([ADR 0050](../adr/0050-linked-pull-requests-as-review-context.md)).
+It uses the same token as the rest of the run and never affects the gate.
+
+With `--history-pull-requests <N>` (Action input `history-pull-requests`,
+GitLab `VEE_HISTORY_PULL_REQUESTS`), Vee reads what people did with its
+threads on the last N closed pull requests: a fix by merge time or a
+thumbs-up accepts a finding, a dismissal or a thumbs-down rejects it. Each
+new finding's thread then says how earlier findings in its category fared,
+for example "History here: 1 of 4 earlier `style` findings people handled
+were accepted (relevance: low)". The review records the counts under
+`finding_history`. Relevance needs three handled findings, and it never
+affects the gate. It costs a few API calls per closed pull request, so it is
+off by default.
+
 On GitHub and GitLab, a later push is reviewed incrementally
 ([ADR 0022](../adr/0022-incremental-review-after-a-push.md)). The summary
 comment records what the last review covered. A changed file whose change is
@@ -137,6 +156,11 @@ Add `--describe` (Action input `describe`, GitLab `VEE_DESCRIBE`) to add a
 walkthrough to Vee's summary comment
 ([ADR 0032](../adr/0032-pull-request-walkthrough.md)):
 - the change's risk tier and the factors that raised it;
+- its topics, from the changed paths: source, tests, docs, dependencies,
+  ci, migrations and configuration;
+- an estimated review time from the changed lines, at 300 lines an hour
+  (the 200 to 400 lines an hour of the SmartBear/Cisco code review study),
+  rounded to a bucket. A change over an hour suggests splitting it;
 - a Mermaid graph from impact analysis of what the changed files reach.
   Solid edges were measured by parsing or a language server; dotted edges
   are heuristic, from name matches, packages or history;
@@ -156,8 +180,10 @@ On GitHub and GitLab, two more flags put Vee's verdict where the host's own tool
 it ([ADR 0024](../adr/0024-approval-and-risk-on-the-pull-request.md)). Both
 have matching Action inputs, `labels` and `approve`.
 
-- `--labels` keeps a `vee:gate:pass|block|incomplete` label and a
-  `vee:risk:low|elevated|high` label on the pull request.
+- `--labels` keeps a `vee:gate:pass|block|incomplete` label, a
+  `vee:risk:low|elevated|high` label and one `vee:topic:*` label per topic
+  (`source`, `tests`, `docs`, `dependencies`, `ci`, `migrations`,
+  `configuration`) on the pull request.
 - `--approve` decides on every review whether the head is eligible for
   approval without a person, and records the verdict in Vee's summary
   comment.
@@ -217,6 +243,7 @@ These hosts have no `vee ci run` integration yet. There,
 | --- | --- |
 | Bitbucket Cloud | An approval from the token's account |
 | Bitbucket Data Center | The token's user approves as a participant ([below](#bitbucket-data-center)) |
+| Gitea and Forgejo | An `APPROVED` review at the checked head; withdrawn by dismissing it ([below](#gitea-and-forgejo)) |
 | Azure DevOps | A reviewer vote of 10 ("approved") |
 | Gerrit | A `Code-Review` vote at the highest value the account may give, so the project's access rules decide between +1 and +2 |
 
@@ -225,9 +252,9 @@ These hosts have no `vee ci run` integration yet. There,
   In observe mode, it withdraws any approval it gave and gives none.
 - Each host refuses the approval when the pull request's head is no longer
   the reviewed one.
-- `approval.require_owner_approval` and `approval.max_per_day` can't be
-  evaluated on these hosts yet. When either is set, Vee approves nothing
-  there and a person approves.
+- `approval.require_owner_approval`, `approval.seats` and
+  `approval.max_per_day` can't be evaluated on these hosts yet. When any is
+  set, Vee approves nothing there and a person approves.
 - These approvals carry no commit. A later push leaves them standing until
   Vee publishes again, unless the host resets approvals on a push:
   - **Bitbucket:** turn on resetting approvals when the source branch changes
@@ -261,8 +288,23 @@ approval then adds to the owners' approval and never replaces it.
 - Bots and Vee's own approvals don't count. A push makes every earlier
   approval stale.
 
+`approval.seats` asks for a number of people per path
+([ADR 0058](../adr/0058-approval-seats-per-path.md)):
+
+```yaml
+approval:
+  seats:
+    - { paths: ["src/payments/**"], approvals: 2, from: ["@acme/payments"] }
+    - { paths: ["**"], approvals: 1 }
+```
+
+Vee approves only once every rule a changed file matches has that many
+people whose approval of the current head stands, counted as for owners
+above. `from` limits who counts to those users and team members. Vee's
+approval is the last one and never fills a seat.
+
 On GitHub, add `pull_request_review` to the workflow's triggers, so Vee
-looks again when an owner approves. A re-run whose files haven't changed
+looks again when an owner or a seat's approver approves. A re-run whose files haven't changed
 carries the earlier findings and makes no model calls:
 
 ```yaml
@@ -325,6 +367,111 @@ when you run it in a clone. Use a full clone (`fetch-depth: 0`) in CI so
 the history is there
 ([ADR 0037](../adr/0037-detecting-reverted-merges.md)).
 
+## Pull requests with screenshots
+
+Vee reviews text. A changed image inside the review scope cannot be read,
+so it is listed in `unreviewed_paths`, and the gate is `incomplete`
+([ADR 0010](../adr/0010-unreviewed-changes-leave-the-gate-incomplete.md)).
+That is deliberate: Vee does not pass what it did not see.
+
+When a team attaches screenshots as evidence for UI or release work, keep
+them out of the code review scope, as narrowly as possible:
+
+```yaml
+review:
+  include: ["**"]
+  # One directory that holds only screenshots.
+  exclude: ["docs/assets/screenshots/**"]
+```
+
+or, for a single file:
+
+```yaml
+review:
+  exclude: ["docs/assets/copy-full-sha.jpg"]
+```
+
+- Name a directory that holds only images, or the exact files. A broad
+  pattern such as `docs/**` or `**/*.png` also drops files reviewers
+  should read, such as an SVG with script or a generated document.
+- Source in the same pull request is still in scope, so a reviewer that
+  cannot finish still leaves the gate `incomplete`.
+- The screenshots stay in the pull request for people to look at; Vee
+  only stops treating them as code it failed to read.
+
+The test `a_screenshot_bearing_change_completes_with_a_narrow_exclude` in
+`crates/vee-cli/tests/cli.rs` covers both cases: a source change with a
+screenshot is `incomplete` by default, and passes with the narrow exclude.
+
+## Triage across repositories
+
+`vee triage` lists the open pull requests of one or more repositories as a
+queue, read from the host with your token; nothing is stored and no service
+runs ([ADR 0051](../adr/0051-pull-request-triage-without-a-server.md)):
+
+```sh
+vee triage --repository acme/api --repository acme/web --sla-hours 24
+```
+
+For each pull request it shows who acts next (the author is drafting, the
+author has changes to make, the review must run again, ready to merge,
+waiting on the reviewers asked, or needs a reviewer), a priority, its age,
+and Vee's gate. A pull request is high priority when Vee's gate blocks or
+its risk is high, and medium when its risk is elevated or it has waited
+longer than `--sla-hours` (default 24) for a review by a person. One with no
+update for `--stale-hours` (default 72) is marked inactive. Gate and risk
+come from the `vee:gate:*` and `vee:risk:*` labels that `vee ci run
+--labels` keeps. On GitLab pass `--provider gitlab --api-base
+https://gitlab.example.com/api/v4/ --token-env GITLAB_TOKEN`. JSON follows
+[triage-v1](../../schemas/triage-v1.schema.json); schedule it in CI to post
+or store the queue.
+
+## Analytics from pull requests
+
+`vee analytics pull-requests --repository acme/api --repository acme/web`
+reads the last 100 (`--limit`) closed pull requests of each repository and
+counts how people acted on Vee's findings: accepted (fixed by merge time or
+a thumbs-up), rejected (dismissed or a thumbs-down), the acted-on rate and
+the accepted rate, each with its denominator. Rows are per repository;
+`--by author` groups them by pull request author instead
+([ADR 0052](../adr/0052-analytics-by-repository-and-author.md)). It is the
+only analytics view that names people, it is opt-in on each run, and it
+ranks no one: a rate says how Vee's findings fared on those pull requests,
+not how good their author is. JSON follows
+[pull-request-analytics-v1](../../schemas/pull-request-analytics-v1.schema.json).
+
+### A weekly report
+
+`--markdown FILE` also appends the report as Markdown to a file. Copy
+[`integrations/github/vee-report.yml`](../../integrations/github/vee-report.yml)
+to `.github/workflows/` to get the report by repository and by author in
+the job summary every Monday, read with the workflow's token and without a
+model call ([ADR 0060](../adr/0060-trace-export-and-scheduled-reports.md)).
+
+## Traces in your observability stack
+
+`vee telemetry export` turns the newest saved review (or `--review ID`)
+into an OpenTelemetry trace: a `vee.review` span with the gate status and
+finding counts, and a `vee.reviewer` span per reviewer with its status,
+model, duration and token counts under the GenAI names
+(`gen_ai.request.model`, `gen_ai.usage.input_tokens`,
+`gen_ai.usage.output_tokens`). It sends the trace as OTLP/HTTP JSON to
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, or `OTEL_EXPORTER_OTLP_ENDPOINT` with
+`/v1/traces`, with headers from `OTEL_EXPORTER_OTLP_HEADERS`; `--file PATH`
+writes it instead. Run it after `vee review` or `vee ci run` in the same job:
+
+```sh
+export OTEL_EXPORTER_OTLP_ENDPOINT=https://otel.example.com:4318
+export OTEL_EXPORTER_OTLP_HEADERS="x-api-key=$OTEL_KEY"
+vee telemetry export
+```
+
+A trace holds counts, identifiers, models, statuses and durations, never
+source, finding text or paths. Nothing is exported unless the command runs,
+and offline mode allows only a file or a loopback collector. JSON output
+follows [trace-export-v1](../../schemas/trace-export-v1.schema.json)
+([ADR 0060](../adr/0060-trace-export-and-scheduled-reports.md)).
+
 ## Bitbucket Data Center
 
 Vee talks to a Bitbucket Data Center (or Server) instance as the
@@ -385,6 +532,82 @@ Vee reviews an opened pull request, a push to its source branch, and a
 change of its target branch. It acknowledges other events without
 reviewing.
 
+## Author self-review
+
+With `self_review: true` in `.vee.yaml`, Vee's summary on a GitHub pull
+request ends with a box for the pull request's author
+([ADR 0059](../adr/0059-author-self-review.md)):
+
+> - [ ] @ana: I read Vee's findings for `abc1234`.
+
+- Ticking it edits Vee's comment. The `vee-command` job (`issue_comment`
+  with `types: [created, edited]`, as `vee init --ci github` writes it)
+  checks that GitHub names the pull request's author as the editor, records
+  the confirmation for that head, and turns the **Vee self-review** check
+  green. Anyone else's tick is put back.
+- A push asks again: the confirmation is for the head it was given on.
+- Make **Vee self-review** a required check in branch protection to require
+  it before merging.
+- `approval.require_self_review: true` also makes Vee's own approval wait
+  for it.
+
+Self-review never changes the gate.
+
+## Gitea and Forgejo
+
+Vee talks to a Gitea (1.20 or later) or Forgejo server as the `gitea`
+provider ([ADR 0056](../adr/0056-gitea-and-forgejo-hosting.md)).
+
+1. Create an access token for a bot user with write access to the
+   repository's issues, pull requests and commit statuses (scopes
+   `write:repository` and `write:issue`, and `read:user`). Store it as
+   `GITEA_TOKEN`.
+2. Name the server. Vee sends the token only to a host named with
+   `--host`/`--api-base` or listed in `VEE_HOSTING_HOSTS`:
+
+   ```sh
+   export VEE_HOSTING_HOSTS=git.example.com
+   vee hosting publish --provider gitea --host git.example.com \
+     --repository team/service --number 42 --review <review-id> --approval
+   ```
+
+   The repository is `owner/repo`. When the server runs under a context
+   path, pass it: `--api-base https://example.com/gitea/`. HTTPS is
+   required.
+3. Optionally, set `provider: gitea` and the host under `hosting` in
+   `.vee.yaml`.
+
+A publication writes:
+
+- a commit status named "Vee" on the head commit: success, failure, or
+  warning for a neutral result;
+- one summary comment with the gate's reasons;
+- the new findings as inline comments, in one review.
+
+Publishing again edits these comments rather than adding new ones. Gitea's
+API cannot resolve a conversation, so a fixed finding's comment starts with
+**Fixed** and the publication lists it under `resolution_refused`; resolve
+it by hand. Vee only touches comments its own user wrote.
+
+With `--approval`, Vee submits an approving review at the head it checked.
+Withdrawing it dismisses that review, which Gitea allows only to repository
+administrators; give the bot user that role, or Vee reports the refusal.
+
+### Webhooks
+
+Run `vee hosting webhook-serve --provider gitea --host git.example.com
+--repository team/service`, with the secret in `VEE_GITEA_WEBHOOK_SECRET`.
+Add a **Gitea** (or **Forgejo**) webhook to the repository:
+
+- set the URL to `https://<your-proxy>/api/webhooks/gitea`, content type
+  `application/json`;
+- set the same secret, so the server signs each request
+  (`X-Gitea-Signature` or `X-Forgejo-Signature`);
+- trigger on **Pull Request** and **Pull Request Synchronized** events.
+
+Vee reviews an opened or reopened pull request and a push to its branch. It
+acknowledges other events without reviewing.
+
 ## Commands in comments
 
 On GitHub, people with write access can talk to Vee in a pull request's
@@ -396,10 +619,12 @@ Write the command on its own line:
 | `@vee review` | Reviews the pull request's head again and publishes the result. |
 | `@vee status` | Replies with its findings on the pull request and the waivers and dismissals in effect. |
 | `@vee explain` | Replies in the finding's thread with an explanation from the configured model. |
+| `@vee ask <question>` | Answers a question about the pull request from the configured model ([ADR 0049](../adr/0049-questions-in-pull-request-comments.md)). In a thread on a line it reads the code there, and the finding in Vee's own threads; elsewhere it reads the pull request's diff, up to 32 KiB. The question goes to the model as untrusted data, the model gets no tools, and the answer never affects the gate. |
 | `@vee fix all` | Fixes up to five open findings in turn, keeps each fix the review accepts, and pushes the kept fixes together ([ADR 0027](../adr/0027-fixing-every-open-finding.md)). |
 | `@vee steward` | Runs the steward on the head ([ADR 0042](../adr/0042-the-steward.md)). It takes on a conflict with the base, failing required verifications, blocking findings, and review comments on lines from people with write access. It keeps each fix a new review accepts and pushes the kept fixes together. A conflict is resolved only when a required verification passes on the result. Each addressed comment gets a reply with the commit and how to undo it; whether the change does what was asked is for the commenter to judge. `steward.max_fixes` (default 5) bounds a run. |
 | `@vee fix` | Asks the configured model for a fix to the finding's file, reviews the result, and pushes it as one commit only if the finding is gone and nothing new blocks ([ADR 0023](../adr/0023-fixes-from-pull-request-comments.md)). |
 | `@vee dismiss <reason>` | Records the finding as a false positive and resolves its thread. A finding that blocks keeps blocking. |
+| `@vee remember <guidance>` | Notes guidance for this repository's reviews, such as a convention the team follows. It changes no review: `vee rules candidates --pull-requests` lists it as a candidate, and it applies only once a person approves it with `vee rules approve`. In a finding's thread it takes the finding's category. |
 | `@vee waive <days>d <reason>` | Waives the finding on the current head, for 1 to 90 days, and reviews again so the check shows the new verdict. |
 | `@vee help` | Lists the commands. |
 
@@ -416,7 +641,7 @@ What Vee checks:
   owners, give the action a `github-token` that can read the organization's
   teams; the workflow's own token cannot, so Vee treats team owners as
   unconfirmed and refuses.
-- **No forks for `review`, `explain`, `fix` and `waive`.** These load the
+- **No forks for `review`, `explain`, `ask`, `fix` and `waive`.** These load the
   repository's configuration, which names programs Vee runs, so Vee refuses
   them on pull requests from forks. It fetches the head itself, after these
   checks.

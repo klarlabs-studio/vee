@@ -202,7 +202,7 @@ struct ReviewRequest {
     #[serde(default)]
     policy_profile: Option<String>,
     #[serde(default)]
-    effort: Option<vee_core::ReviewEffort>,
+    effort: Option<vee_core::EffortSetting>,
     /// Client-chosen label echoed by `GET /api/reviews/progress`, so a page
     /// can find its own run among reviews started elsewhere.
     #[serde(default)]
@@ -534,6 +534,9 @@ async fn start_review(
                 hosting: Default::default(),
                 progress: Some(&reporter),
                 carried: None,
+                pull_request_history: None,
+                linked_items: Vec::new(),
+                context_pages: Vec::new(),
             },
             None,
         )
@@ -1534,6 +1537,7 @@ mod tests {
                 }],
                 sample_agreement: None,
                 advisory: false,
+                sources: Vec::new(),
             })
             .collect::<Vec<_>>();
         store
@@ -1682,6 +1686,7 @@ mod tests {
             }],
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         };
         store
             .save_review(
@@ -1785,8 +1790,13 @@ mod tests {
             unreviewed_paths: Vec::new(),
             policy_profile: None,
             review_effort: None,
+            effort_routing: None,
+            finding_history: Default::default(),
             work_item: None,
             work_item_token_env: None,
+            linked_context: Vec::new(),
+            repository_index_digest: None,
+            documentation_context: Vec::new(),
         };
         let saved_payload = serde_json::to_string(&saved_review).unwrap();
         vee_application::deserialize_review_result(&saved_payload).unwrap();
@@ -2011,6 +2021,7 @@ mod tests {
                     rule_attributions: Vec::new(),
                     sample_agreement: None,
                     advisory: false,
+                    sources: Vec::new(),
                 }],
             )
             .unwrap();
@@ -2140,8 +2151,13 @@ mod tests {
             unreviewed_paths: Vec::new(),
             policy_profile: None,
             review_effort: None,
+            effort_routing: None,
+            finding_history: Default::default(),
             work_item: None,
             work_item_token_env: None,
+            linked_context: Vec::new(),
+            repository_index_digest: None,
+            documentation_context: Vec::new(),
         };
         open_store(root)
             .unwrap()
@@ -2194,6 +2210,7 @@ mod tests {
             rule_attributions: Vec::new(),
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         };
         saved_fixture_review(
             root,
@@ -2284,6 +2301,7 @@ mod tests {
             rule_attributions: Vec::new(),
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         };
         let review = ReviewResult {
             standards_digest: None,
@@ -2320,8 +2338,13 @@ mod tests {
             unreviewed_paths: Vec::new(),
             policy_profile: None,
             review_effort: None,
+            effort_routing: None,
+            finding_history: Default::default(),
             work_item: None,
             work_item_token_env: None,
+            linked_context: Vec::new(),
+            repository_index_digest: None,
+            documentation_context: Vec::new(),
         };
         let mut store = open_store(root).unwrap();
         store
@@ -2421,8 +2444,13 @@ mod tests {
             unreviewed_paths: Vec::new(),
             policy_profile: None,
             review_effort: None,
+            effort_routing: None,
+            finding_history: Default::default(),
             work_item: None,
             work_item_token_env: None,
+            linked_context: Vec::new(),
+            repository_index_digest: None,
+            documentation_context: Vec::new(),
         };
         let mut store = open_store(root).unwrap();
         store

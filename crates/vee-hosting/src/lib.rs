@@ -14,14 +14,16 @@ pub mod azure_devops;
 pub mod bitbucket;
 pub mod bitbucket_data_center;
 pub mod conversation;
+pub mod documents;
 pub mod gerrit;
+pub mod gitea;
 pub mod github;
 pub mod gitlab;
 pub mod trackers;
 pub use conversation::{
-    Approval, ConversationComment, ConversationKind, PullRequestConversationProvider,
-    PullRequestOrigin, PullRequestReview, PullRequestSummary, Reaction, ReplyTarget,
-    RepositoryPermission,
+    Approval, ConversationComment, ConversationKind, OpenPullRequest,
+    PullRequestConversationProvider, PullRequestOrigin, PullRequestReview, PullRequestSummary,
+    Reaction, ReplyTarget, RepositoryPermission,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]

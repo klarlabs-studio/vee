@@ -464,6 +464,10 @@ pub struct Finding {
     /// suggestion a person can commit. Not part of the finding's identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<FindingSuggestion>,
+    /// Web pages the reviewer cited for this finding (ADR 0054). Not part of
+    /// the finding's identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
 }
 
 /// Replace lines `line..=end_line` of the finding's file with `replacement`.
@@ -582,6 +586,9 @@ pub struct ProviderFinding {
     pub rule_attributions: Vec<ProviderRuleAttribution>,
     #[serde(default)]
     pub suggestion: Option<ProviderSuggestion>,
+    /// Web pages the finding relies on (ADR 0054); filtered on normalization.
+    #[serde(default)]
+    pub sources: Vec<String>,
 }
 
 /// Untrusted replacement text from a reviewer for the finding's lines.
@@ -828,6 +835,29 @@ pub fn fingerprint(category: &str, path: Option<&str>, anchor: &str) -> String {
 
 /// Normalize untrusted provider output into model-inference findings.
 /// Providers cannot self-assert static or reproduced evidence and cannot choose identity hashes.
+/// Most sources one finding keeps, and the longest source kept (ADR 0054).
+pub const MAX_FINDING_SOURCES: usize = 5;
+pub const MAX_SOURCE_CHARS: usize = 2_048;
+
+/// A finding's cited sources: distinct `https` URLs, in order, at most
+/// [`MAX_FINDING_SOURCES`]. Anything else is dropped.
+fn cited_sources(sources: Vec<String>) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for source in sources {
+        let source = source.trim();
+        let valid = source.chars().count() <= MAX_SOURCE_CHARS
+            && url::Url::parse(source)
+                .is_ok_and(|url| url.scheme() == "https" && url.host_str().is_some());
+        if valid && !kept.iter().any(|existing| existing == source) {
+            kept.push(source.to_owned());
+        }
+        if kept.len() == MAX_FINDING_SOURCES {
+            break;
+        }
+    }
+    kept
+}
+
 pub fn normalize_provider_findings(
     findings: Vec<Finding>,
     repository_root: &Path,
@@ -848,6 +878,7 @@ where
     use std::path::Component;
     let mut normalized = Vec::with_capacity(findings.len());
     for mut finding in findings {
+        finding.sources = cited_sources(std::mem::take(&mut finding.sources));
         if finding.category.trim().is_empty() || finding.rationale.trim().is_empty() {
             return Err("provider finding must include category and rationale".into());
         }
@@ -963,6 +994,7 @@ where
                 }
                 _ => None,
             },
+            sources: finding.sources,
         })
         .collect();
     normalize_provider_findings_with_anchor(findings, repository_root, resolve_anchor)
@@ -1430,6 +1462,7 @@ mod tests {
             rule_attributions: Vec::new(),
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         }
     }
 
@@ -2313,6 +2346,36 @@ mod tests {
     }
 
     #[test]
+    fn provider_findings_keep_only_https_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut candidate = finding("id", Severity::High, Some(80));
+        candidate.rationale = "uses a deprecated API".into();
+        candidate.sources = vec![
+            "https://docs.example.com/api#deprecated".into(),
+            "http://insecure.example.com/".into(),
+            "javascript:alert(1)".into(),
+            format!("https://example.com/{}", "a".repeat(MAX_SOURCE_CHARS)),
+            "https://docs.example.com/api#deprecated".into(),
+            "https://a.example/".into(),
+            "https://b.example/".into(),
+            "https://c.example/".into(),
+            "https://d.example/".into(),
+            "https://e.example/".into(),
+        ];
+        let output = normalize_provider_findings(vec![candidate], dir.path()).unwrap();
+        assert_eq!(
+            output[0].sources,
+            [
+                "https://docs.example.com/api#deprecated",
+                "https://a.example/",
+                "https://b.example/",
+                "https://c.example/",
+                "https://d.example/",
+            ]
+        );
+    }
+
+    #[test]
     fn provider_findings_reject_invalid_confidence_and_paths() {
         let dir = tempfile::tempdir().unwrap();
         let mut candidate = finding("id", Severity::High, Some(101));
@@ -2778,6 +2841,212 @@ policy_profiles:
         }
     }
 
+    /// The design reviewer the best-results guide gives is a valid
+    /// configuration, so the guide cannot drift from what Vee accepts.
+    #[test]
+    fn the_guides_design_reviewer_recipe_loads() {
+        // A Windows checkout may turn the guide's line endings into CRLF.
+        let guide = include_str!("../../../docs/guides/best-results.md").replace("\r\n", "\n");
+        let section = guide
+            .split("## Check a UI change against its design")
+            .nth(1)
+            .expect("the guide has the design reviewer section");
+        let yaml = section
+            .split("```yaml\n")
+            .nth(1)
+            .and_then(|rest| rest.split("```").next())
+            .expect("the section has a YAML block");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("design.md"), "Compare.\n").unwrap();
+        let file = dir.path().join(".vee.yaml");
+        std::fs::write(
+            &file,
+            format!(
+                "version: 1\nproviders:\n  default: {{ kind: cli, executable: provider }}\ndocumentation: {{ figma: {{}} }}\n{}",
+                yaml.replace(".vee/reviewers/design.md", "design.md")
+            ),
+        )
+        .unwrap();
+        let config = RepositoryConfig::load(&file).unwrap();
+        let design = &config.reviewers["design"];
+        assert!(design.advisory);
+        assert!(config.documentation.unwrap().figma.is_some());
+    }
+
+    #[test]
+    fn reviewer_mcp_servers_are_defined_listed_and_for_claude_code_only() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("r.md"), "Review.\n").unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let load = |kind: &str, rest: &str| {
+            std::fs::write(
+                &file,
+                format!("version: 1\nproviders:\n  p: {{ kind: {kind}, executable: tool }}\nreviewers:\n  r: {{ provider: p, instructions_file: r.md, mcp_servers: [docs] }}\n{rest}"),
+            )
+            .unwrap();
+            RepositoryConfig::load(&file)
+        };
+        let server = "mcp_servers:\n  docs: { command: docs-mcp, args: [--read-only], env_allowlist: [DOCS_TOKEN], tools: [search_docs, get_page] }\n";
+        let config = load("claude_cli", server).unwrap();
+        assert_eq!(
+            config.mcp_servers["docs"].tools,
+            ["search_docs", "get_page"]
+        );
+        assert_eq!(config.reviewers["r"].mcp_servers, ["docs"]);
+        for (kind, rest, expected) in [
+            ("codex_cli", server, "claude_cli provider"),
+            ("claude_cli", "", "does not define"),
+            (
+                "claude_cli",
+                "mcp_servers:\n  docs: { command: x, tools: ['*'] }\n",
+                "without wildcards",
+            ),
+            (
+                "claude_cli",
+                "mcp_servers:\n  docs: { command: x, tools: [] }\n",
+                "without wildcards",
+            ),
+            (
+                "claude_cli",
+                "mcp_servers:\n  vee_snapshot: { command: x, tools: [a] }\n",
+                "lowercase identifier",
+            ),
+            (
+                "claude_cli",
+                "mcp_servers:\n  docs: { command: x, tools: [a], env_allowlist: ['A=B'] }\n",
+                "env_allowlist",
+            ),
+        ] {
+            let error = load(kind, rest).unwrap_err();
+            assert!(error.contains(expected), "{rest}: {error}");
+        }
+    }
+
+    #[test]
+    fn requiring_self_review_needs_the_checkbox() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let load = |yaml: &str| {
+            std::fs::write(&file, format!("version: 1\n{yaml}")).unwrap();
+            RepositoryConfig::load(&file)
+        };
+        let config = load("self_review: true\napproval:\n  require_self_review: true\n").unwrap();
+        assert!(config.self_review && config.approval.require_self_review);
+        assert!(load("approval:\n  require_self_review: true\n")
+            .unwrap_err()
+            .contains("self_review: true"));
+    }
+
+    #[test]
+    fn approval_seats_name_paths_a_count_and_who_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let load = |seats: &str| {
+            std::fs::write(&file, format!("version: 1\napproval:\n  seats: {seats}\n")).unwrap();
+            RepositoryConfig::load(&file)
+        };
+        let config = load(
+            "[{ paths: ['src/payments/**'], approvals: 2, from: ['@acme/payments', '@ana'] }, { paths: ['**'], approvals: 1 }]",
+        )
+        .unwrap();
+        assert_eq!(config.approval.seats.len(), 2);
+        assert_eq!(config.approval.seats[0].approvals, 2);
+        for (seats, expected) in [
+            ("[{ paths: [], approvals: 1 }]", "paths"),
+            ("[{ paths: ['**'], approvals: 0 }]", "approvals"),
+            ("[{ paths: ['**'], approvals: 11 }]", "approvals"),
+            ("[{ paths: ['**'], approvals: 1, from: [ana] }]", "@user"),
+            (
+                "[{ paths: ['**'], approvals: 1, from: ['@a/b/c'] }]",
+                "@user",
+            ),
+            (
+                "[{ paths: ['**'], approvals: 1, other: 1 }]",
+                "unknown field",
+            ),
+        ] {
+            let error = load(seats).unwrap_err();
+            assert!(error.contains(expected), "{seats}: {error}");
+        }
+    }
+
+    #[test]
+    fn rule_mining_names_a_configured_reviewer_and_bounded_instructions() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("r.md"), "Review.\n").unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let load = |mining: &str| {
+            std::fs::write(
+                &file,
+                format!("version: 1\nproviders:\n  p: {{ kind: cli, executable: provider }}\nreviewers:\n  correctness: {{ provider: p, instructions_file: r.md }}\nrule_mining: {mining}\n"),
+            )
+            .unwrap();
+            RepositoryConfig::load(&file)
+        };
+        let config =
+            load("{ instructions: 'Only error handling.', reviewer: correctness }").unwrap();
+        assert_eq!(
+            config.rule_mining.unwrap().instructions,
+            "Only error handling."
+        );
+        assert!(load("{ reviewer: missing }")
+            .unwrap_err()
+            .contains("not a configured reviewer"));
+        assert!(
+            load(&format!("{{ instructions: '{}' }}", "x".repeat(4_001)))
+                .unwrap_err()
+                .contains("at most")
+        );
+        assert!(load("{ other: 1 }").is_err());
+    }
+
+    #[test]
+    fn documentation_names_only_documentation_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let load = |documentation: &str| {
+            std::fs::write(
+                &file,
+                format!("version: 1\ndocumentation: {documentation}\n"),
+            )
+            .unwrap();
+            RepositoryConfig::load(&file)
+        };
+        assert!(load(
+            "{ confluence: { host: acme.atlassian.net, user_env: CONFLUENCE_EMAIL }, notion: {} }"
+        )
+        .is_ok());
+        assert!(load("{ notion: { token_env: VEE_NOTION } }").is_ok());
+        assert!(load("{ figma: {} }").is_ok());
+        assert!(load("{ figma: { token_env: FIGMA_TOKEN } }").is_ok());
+        for (documentation, expected) in [
+            (
+                "{ confluence: { host: acme.atlassian.net, token_env: AWS_SECRET_ACCESS_KEY } }",
+                "documentation credential",
+            ),
+            (
+                "{ confluence: { host: acme.atlassian.net, user_env: HOME } }",
+                "documentation credential",
+            ),
+            (
+                "{ notion: { token_env: GH_TOKEN } }",
+                "documentation credential",
+            ),
+            (
+                "{ figma: { token_env: OPENAI_API_KEY } }",
+                "documentation credential",
+            ),
+            ("{ confluence: { host: \"evil/x\" } }", "host name"),
+            (
+                "{ confluence: { host: a.example, api_base: \"http://a.example/\" } }",
+                "HTTPS",
+            ),
+        ] {
+            let error = load(documentation).unwrap_err();
+            assert!(error.contains(expected), "{documentation}: {error}");
+        }
+    }
+
     #[test]
     fn work_items_name_a_tracker_and_only_tracker_credentials() {
         let dir = tempfile::tempdir().unwrap();
@@ -2787,12 +3056,14 @@ policy_profiles:
             RepositoryConfig::load(&file)
         };
         assert!(load("{ provider: linear }").is_ok());
+        assert!(load("{ provider: monday }").is_ok());
+        assert!(load("{ provider: monday, token_env: MONDAY_API_TOKEN }").is_ok());
         assert!(load(
             "{ provider: jira, host: acme.atlassian.net, acceptance_field: customfield_10050 }"
         )
         .is_ok());
         for (work_items, expected) in [
-            ("{ provider: asana }", "jira or linear"),
+            ("{ provider: asana }", "jira, linear or monday"),
             ("{ provider: jira }", "Jira site"),
             ("{ provider: jira, host: \"evil/x\" }", "host name"),
             (
@@ -3044,6 +3315,7 @@ policy_profiles:
             ("  r: { provider: cli, instructions_file: r.md, effort: low, sample_quorum: 1 }\n", "reviewer r sets sample_quorum without samples"),
             ("  r: { provider: cli, instructions_file: r.md, effort: medium, sample_quorum: 4 }\n", "reviewer r sample_quorum must be 1..=3"),
             ("  r: { provider: cli, instructions_file: r.md, effort: max }\n", "unknown variant"),
+            ("  r: { provider: cli, instructions_file: r.md, web_search: true }\n", "reviewer r web_search needs a claude_cli or codex_cli provider"),
         ] {
             write(reviewers);
             let error = RepositoryConfig::load(&file).unwrap_err();
@@ -3121,6 +3393,62 @@ policy_profiles:
             assert_eq!(strict.enabled, enabled, "{effort}");
             assert_eq!(strict.sample_count(), 3, "{effort}");
         }
+    }
+
+    #[test]
+    fn an_automatic_machine_effort_waits_for_the_change_and_then_applies_like_a_fixed_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let user = dir.path().join("user.yaml");
+        std::fs::write(
+            &file,
+            "version: 1\nproviders:\n  cli: { kind: cli, executable: reviewer, egress: local }\nreviewers:\n  plain: { provider: cli, instructions_file: r.md }\n  fixed: { provider: cli, instructions_file: r.md, samples: 5 }\n  strict: { provider: cli, instructions_file: r.md, samples: 3, sample_quorum: 3, min_effort: medium }\n",
+        )
+        .unwrap();
+        std::fs::write(&user, "version: 1\nreview:\n  effort: auto\n").unwrap();
+        let mut config = RepositoryConfig::load_with_provider_defaults(&file, Some(&user)).unwrap();
+        assert!(config.machine_effort_auto);
+        assert_eq!(config.reviewers["plain"].effort, None);
+        assert!(config.reviewers["strict"].enabled);
+
+        config.apply_machine_effort(ReviewEffort::Low);
+        assert_eq!(config.reviewers["plain"].effort, Some(ReviewEffort::Low));
+        assert_eq!(config.reviewers["fixed"].sample_count(), 5);
+        assert!(!config.reviewers["strict"].enabled);
+        assert_eq!(config.active_review_effort, None, "not a review override");
+    }
+
+    #[test]
+    fn a_review_effort_override_decides_eligibility_over_this_machines_effort() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let user = dir.path().join("user.yaml");
+        std::fs::write(
+            &file,
+            "version: 1\nproviders:\n  cli: { kind: cli, executable: reviewer, egress: local }\nreviewers:\n  plain: { provider: cli, instructions_file: r.md }\n  strict: { provider: cli, instructions_file: r.md, samples: 3, sample_quorum: 3, min_effort: medium }\n  off: { provider: cli, instructions_file: r.md, enabled: false, min_effort: medium }\n",
+        )
+        .unwrap();
+        let load = |machine: &str| {
+            std::fs::write(&user, format!("version: 1\nreview:\n  effort: {machine}\n")).unwrap();
+            RepositoryConfig::load_with_provider_defaults(&file, Some(&user)).unwrap()
+        };
+
+        // A low machine default skips the reviewer; medium for this review brings it back
+        // with its own runs and agreement rule. A reviewer the repository disabled stays off.
+        let mut config = load("low");
+        assert!(!config.reviewers["strict"].enabled);
+        config.override_review_effort(ReviewEffort::Medium);
+        let strict = &config.reviewers["strict"];
+        assert!(strict.enabled);
+        assert_eq!(strict.sample_count(), 3);
+        assert_eq!(strict.effective_sample_quorum(), 3);
+        assert!(!config.reviewers["off"].enabled);
+
+        // The other direction still skips it.
+        let mut config = load("medium");
+        config.override_review_effort(ReviewEffort::Low);
+        assert!(!config.reviewers["strict"].enabled);
+        assert!(!config.reviewers["off"].enabled);
     }
 
     #[test]
@@ -3424,6 +3752,20 @@ pub struct RepositoryConfig {
     /// Jira or Linear (ADR 0033). Absent, work items come from `hosting`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_items: Option<WorkItemsConfig>,
+    /// Where `--context-page` reads documentation pages: Confluence and
+    /// Notion (ADR 0055).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documentation: Option<DocumentationConfig>,
+    /// How `vee rules mine` mines rules from merged pull requests (ADR 0057).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_mining: Option<RuleMiningConfig>,
+    /// MCP servers reviewers may call, by name (ADR 0061).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub mcp_servers: std::collections::BTreeMap<String, McpServerConfig>,
+    /// On GitHub, ask the pull request's author to confirm, with a checkbox
+    /// in Vee's summary, that they read the findings (ADR 0059).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub self_review: bool,
     /// Guards on when a passing change is eligible for approval without a
     /// human. Absent when unset, so existing configuration digests stay the same.
     #[serde(default, skip_serializing_if = "ApprovalConfig::is_unset")]
@@ -3442,6 +3784,14 @@ pub struct RepositoryConfig {
     /// The effort a single review applied to every reviewer, if any.
     #[serde(skip)]
     pub active_review_effort: Option<ReviewEffort>,
+    /// This machine's effort is `auto`: the review picks it from the change's
+    /// risk once the change is captured, then applies it with
+    /// [`RepositoryConfig::apply_machine_effort`].
+    #[serde(skip)]
+    pub machine_effort_auto: bool,
+    /// How an automatic effort was chosen for this review, if one was.
+    #[serde(skip)]
+    pub effort_routing: Option<EffortRouting>,
     /// Policies from pinned packs. They are merged into `policy` and into any
     /// selected policy profile, so a profile cannot drop a pack's baseline.
     #[serde(skip)]
@@ -3529,6 +3879,14 @@ pub struct ApprovalConfig {
     /// assigns, one of its owners has approved the current head (ADR 0034).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub require_owner_approval: bool,
+    /// Approve only once, for every rule whose paths a changed file matches,
+    /// that many people approve the current head (ADR 0058).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seats: Vec<ApprovalSeat>,
+    /// Approve only once the pull request's author confirmed they read the
+    /// findings for the current head; needs `self_review: true` (ADR 0059).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_self_review: bool,
     /// Natural-language conditions a reviewer's model checks; a change for
     /// which one holds needs a person (ADR 0035). Never part of the gate.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3544,6 +3902,71 @@ pub struct ApprovalConfig {
     /// approve and approves nothing. `enforce`: it approves eligible changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+}
+
+/// How many people must approve a change to some paths before Vee may
+/// approve it (ADR 0058).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalSeat {
+    /// Globs, matched as `never_paths` are.
+    pub paths: Vec<String>,
+    /// Distinct people whose approval of the current head must stand.
+    pub approvals: u32,
+    /// Who counts: `@user` or `@org/team`. Anyone, when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from: Vec<String>,
+}
+
+pub const MAX_APPROVAL_SEATS: usize = 20;
+pub const MAX_SEAT_APPROVALS: u32 = 10;
+
+fn validate_approval_seats(seats: &[ApprovalSeat]) -> Result<(), String> {
+    if seats.len() > MAX_APPROVAL_SEATS {
+        return Err(format!(
+            "approval.seats allows at most {MAX_APPROVAL_SEATS} rules"
+        ));
+    }
+    let plain = |name: &str| {
+        !name.is_empty()
+            && name.len() <= 100
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    };
+    for (index, seat) in seats.iter().enumerate() {
+        if seat.paths.is_empty()
+            || seat.paths.len() > 50
+            || seat.paths.iter().any(|pattern| {
+                pattern.trim().is_empty()
+                    || pattern.len() > 512
+                    || pattern.chars().any(char::is_control)
+            })
+        {
+            return Err(format!(
+                "approval.seats[{index}].paths needs 1 to 50 non-empty globs"
+            ));
+        }
+        if !(1..=MAX_SEAT_APPROVALS).contains(&seat.approvals) {
+            return Err(format!(
+                "approval.seats[{index}].approvals must be 1 to {MAX_SEAT_APPROVALS}"
+            ));
+        }
+        for who in &seat.from {
+            let valid = who
+                .strip_prefix('@')
+                .is_some_and(|name| match name.split_once('/') {
+                    Some((org, team)) => plain(org) && plain(team),
+                    None => plain(name),
+                });
+            if !valid {
+                return Err(format!(
+                    "approval.seats[{index}].from entries must be @user or @org/team, not {who:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A labelled condition, such as `auth_flow`: "changes the authentication
@@ -3655,9 +4078,167 @@ pub struct HostingConfig {
     #[serde(default)]
     pub username: Option<String>,
 }
+/// Documentation sources for `--context-page` (ADR 0055). Secrets are read
+/// from the named environment variables.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentationConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confluence: Option<ConfluenceConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notion: Option<NotionConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figma: Option<FigmaConfig>,
+}
+
+/// A Confluence site whose pages reviewers may read.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ConfluenceConfig {
+    /// The site, such as `acme.atlassian.net`; page URLs must be on it.
+    pub host: String,
+    /// API base; `https://HOST/` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_base: Option<String>,
+    /// Variable holding the API token; `CONFLUENCE_API_TOKEN` by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_env: Option<String>,
+    /// Confluence Cloud: variable holding the account email. Without it,
+    /// the token is sent as a Data Center personal access token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_env: Option<String>,
+}
+
+/// Notion pages shared with an integration.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct NotionConfig {
+    /// Variable holding the integration token; `NOTION_TOKEN` by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_env: Option<String>,
+}
+
+/// An MCP server a reviewer may call (ADR 0061). The reviewer's CLI starts
+/// it; it gets only the variables `env_allowlist` names, and the reviewer
+/// may call only the tools `tools` lists.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct McpServerConfig {
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// Variables passed to the server, by name; values come from the
+    /// environment Vee runs in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_allowlist: Vec<String>,
+    /// The tools the reviewer may call, by name. No wildcards: list
+    /// read-only tools.
+    pub tools: Vec<String>,
+}
+
+pub const MAX_MCP_SERVERS: usize = 10;
+pub const MAX_MCP_TOOLS: usize = 20;
+
+fn validate_mcp_servers(config: &RepositoryConfig) -> Result<(), String> {
+    if config.mcp_servers.len() > MAX_MCP_SERVERS {
+        return Err(format!(
+            "mcp_servers allows at most {MAX_MCP_SERVERS} servers"
+        ));
+    }
+    let token = |value: &str, max: usize| {
+        !value.is_empty()
+            && value.len() <= max
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    };
+    for (name, server) in &config.mcp_servers {
+        if !token(name, 32)
+            || !name.as_bytes()[0].is_ascii_lowercase()
+            || name.contains('-')
+            || name == EXPLORATION_SERVER_NAME
+        {
+            return Err(format!(
+                "mcp_servers name {name:?} must be a lowercase identifier of letters, digits and _, other than {EXPLORATION_SERVER_NAME}"
+            ));
+        }
+        if server.command.trim().is_empty() || server.command.chars().any(char::is_control) {
+            return Err(format!("mcp_servers.{name}.command is empty or invalid"));
+        }
+        if server.tools.is_empty()
+            || server.tools.len() > MAX_MCP_TOOLS
+            || server.tools.iter().any(|tool| !token(tool, 64))
+        {
+            return Err(format!(
+                "mcp_servers.{name}.tools must list 1 to {MAX_MCP_TOOLS} tool names, without wildcards"
+            ));
+        }
+        resolve_environment_allowlist(&server.env_allowlist, |_| None)
+            .map_err(|error| format!("mcp_servers.{name}.env_allowlist: {error}"))?;
+        if server.env_allowlist.iter().any(|variable| {
+            !variable
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        }) {
+            return Err(format!(
+                "mcp_servers.{name}.env_allowlist names variables of letters, digits and _ only"
+            ));
+        }
+    }
+    for (id, reviewer) in &config.reviewers {
+        if reviewer.mcp_servers.is_empty() {
+            continue;
+        }
+        let kind = config
+            .providers
+            .get(&reviewer.provider)
+            .map(|provider| provider.kind);
+        if kind != Some(ProviderKind::ClaudeCli) {
+            return Err(format!(
+                "reviewer {id} mcp_servers needs a claude_cli provider; Vee cannot give other providers' reviewers MCP servers without exposing their secrets"
+            ));
+        }
+        // Offline mode already refuses the Claude Code provider, which
+        // always uses the network.
+        for name in &reviewer.mcp_servers {
+            if !config.mcp_servers.contains_key(name) {
+                return Err(format!(
+                    "reviewer {id} names MCP server {name}, which mcp_servers does not define"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How rules are mined from merged pull requests (ADR 0057).
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RuleMiningConfig {
+    /// What to look for and what to leave out, in the team's words.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
+    /// The reviewer whose provider mines; the first enabled blocking
+    /// reviewer when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
+}
+
+/// The most characters `rule_mining.instructions` may hold.
+pub const MAX_RULE_MINING_INSTRUCTIONS_CHARS: usize = 4_000;
+
+/// Figma frames readable with a personal access token.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FigmaConfig {
+    /// Variable holding the token; `FIGMA_TOKEN` by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_env: Option<String>,
+}
+
 /// An issue tracker for `--work-item` (ADR 0033). Secrets are read from the
 /// named environment variables.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct WorkItemsConfig {
     /// `jira` or `linear`.
@@ -3928,6 +4509,14 @@ pub struct ReviewerConfig {
     /// Advisory reviewers report findings that are shown but never block the gate.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub advisory: bool,
+    /// Let the reviewer search the web through its provider, citing the
+    /// pages its findings rely on (ADR 0054). Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub web_search: bool,
+    /// MCP servers from `mcp_servers` the reviewer may call, with only the
+    /// tools each lists (ADR 0061). Claude Code reviewers only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<String>,
     /// How hard the reviewer works: a preset for `samples`. Mutually exclusive with `samples`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<ReviewEffort>,
@@ -3947,6 +4536,11 @@ pub struct ReviewerConfig {
     /// reviewer's own `samples` and `sample_quorum` alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_effort: Option<ReviewEffort>,
+    /// Set when an effort below `min_effort` turned the reviewer off, so a
+    /// higher effort chosen later for the same review can turn it back on. A
+    /// reviewer the configuration disabled is never turned on by effort.
+    #[serde(skip)]
+    pub skipped_below_min_effort: bool,
 }
 impl ReviewerConfig {
     /// Apply an effort level chosen for the whole review or for this machine.
@@ -3956,7 +4550,13 @@ impl ReviewerConfig {
         match self.min_effort {
             Some(minimum) => {
                 if effort < minimum {
-                    self.enabled = false;
+                    if self.enabled {
+                        self.enabled = false;
+                        self.skipped_below_min_effort = true;
+                    }
+                } else if self.skipped_below_min_effort {
+                    self.enabled = true;
+                    self.skipped_below_min_effort = false;
                 }
                 false
             }
@@ -4149,8 +4749,73 @@ pub struct UserReviewDefaults {
     /// `effort` nor `samples`. Effort trades review time and tokens for
     /// quality, so it is a choice for whoever runs the review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<ReviewEffort>,
+    pub effort: Option<EffortSetting>,
 }
+
+/// An effort level, or `auto` to pick one from the change's risk tier.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EffortSetting {
+    Low,
+    Medium,
+    High,
+    /// Low, medium or high effort for a low, elevated or high risk change.
+    Auto,
+}
+
+impl EffortSetting {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Auto => "auto",
+        }
+    }
+
+    /// The fixed level, or `None` for `auto`.
+    pub fn fixed(self) -> Option<ReviewEffort> {
+        match self {
+            Self::Low => Some(ReviewEffort::Low),
+            Self::Medium => Some(ReviewEffort::Medium),
+            Self::High => Some(ReviewEffort::High),
+            Self::Auto => None,
+        }
+    }
+}
+
+impl From<ReviewEffort> for EffortSetting {
+    fn from(effort: ReviewEffort) -> Self {
+        match effort {
+            ReviewEffort::Low => Self::Low,
+            ReviewEffort::Medium => Self::Medium,
+            ReviewEffort::High => Self::High,
+        }
+    }
+}
+
+/// Where an automatic effort came from.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EffortRoutingSource {
+    /// `vee review --effort auto`: applied to every reviewer, as an override.
+    Review,
+    /// This machine's `review.effort: auto`: applied to reviewers that set
+    /// neither `effort` nor `samples`.
+    Machine,
+}
+
+/// The effort an automatic setting chose, and the risk tier it chose it from.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct EffortRouting {
+    pub source: EffortRoutingSource,
+    /// `low`, `elevated` or `high`; `unassessed` when the risk could not be
+    /// measured, in which case the effort is high.
+    pub risk_tier: String,
+    pub effort: ReviewEffort,
+}
+
 /// Credential variables a repository's `hosting` configuration may name, besides
 /// any `VEE_`-prefixed variable. Other variables must come from a command-line flag.
 pub const HOSTING_CREDENTIAL_NAMES: &[&str] = &[
@@ -4162,21 +4827,90 @@ pub const HOSTING_CREDENTIAL_NAMES: &[&str] = &[
     "BB_TOKEN",
     "BITBUCKET_TOKEN",
     "BITBUCKET_DC_TOKEN",
+    "GITEA_TOKEN",
     "AZURE_DEVOPS_EXT_PAT",
     "SYSTEM_ACCESSTOKEN",
     "GERRIT_TOKEN",
     "JIRA_API_TOKEN",
     "JIRA_EMAIL",
     "LINEAR_API_KEY",
+    "MONDAY_API_TOKEN",
 ];
 
 pub fn is_hosting_credential_name(name: &str) -> bool {
     HOSTING_CREDENTIAL_NAMES.contains(&name) || name.starts_with("VEE_")
 }
 
+/// Credentials `documentation` may name (ADR 0055).
+pub const DOCUMENTATION_CREDENTIAL_NAMES: &[&str] = &[
+    "CONFLUENCE_API_TOKEN",
+    "CONFLUENCE_EMAIL",
+    "NOTION_TOKEN",
+    "FIGMA_TOKEN",
+];
+
+fn validate_documentation(documentation: &DocumentationConfig) -> Result<(), String> {
+    let credential = |field: &str, value: Option<&str>| -> Result<(), String> {
+        match value {
+            Some(name)
+                if !(DOCUMENTATION_CREDENTIAL_NAMES.contains(&name) || name.starts_with("VEE_")) =>
+            {
+                Err(format!(
+                    "{field} must name a documentation credential (CONFLUENCE_API_TOKEN, CONFLUENCE_EMAIL, NOTION_TOKEN, FIGMA_TOKEN or a VEE_ variable)"
+                ))
+            }
+            _ => Ok(()),
+        }
+    };
+    if let Some(confluence) = &documentation.confluence {
+        let host = &confluence.host;
+        let valid = !host.is_empty()
+            && host.len() <= 253
+            && host
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b".-:".contains(&byte));
+        if !valid {
+            return Err("documentation.confluence.host must be a host name".into());
+        }
+        if let Some(api_base) = &confluence.api_base {
+            let url = url::Url::parse(api_base).map_err(|_| {
+                "documentation.confluence.api_base must be an absolute HTTPS URL".to_string()
+            })?;
+            let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
+            if !(url.scheme() == "https" || url.scheme() == "http" && loopback)
+                || url.host().is_none()
+                || !url.username().is_empty()
+                || url.password().is_some()
+                || url.query().is_some()
+                || url.fragment().is_some()
+            {
+                return Err("documentation.confluence.api_base must be an HTTPS URL without credentials, a query or a fragment".into());
+            }
+        }
+        credential(
+            "documentation.confluence.token_env",
+            confluence.token_env.as_deref(),
+        )?;
+        credential(
+            "documentation.confluence.user_env",
+            confluence.user_env.as_deref(),
+        )?;
+    }
+    if let Some(notion) = &documentation.notion {
+        credential(
+            "documentation.notion.token_env",
+            notion.token_env.as_deref(),
+        )?;
+    }
+    if let Some(figma) = &documentation.figma {
+        credential("documentation.figma.token_env", figma.token_env.as_deref())?;
+    }
+    Ok(())
+}
+
 fn validate_work_items(tracker: &WorkItemsConfig) -> Result<(), String> {
-    if !matches!(tracker.provider.as_str(), "jira" | "linear") {
-        return Err("work_items.provider must be jira or linear".into());
+    if !matches!(tracker.provider.as_str(), "jira" | "linear" | "monday") {
+        return Err("work_items.provider must be jira, linear or monday".into());
     }
     if tracker.provider == "jira" && tracker.host.is_none() && tracker.api_base.is_none() {
         return Err("work_items.host must name the Jira site, such as acme.atlassian.net".into());
@@ -4211,7 +4945,7 @@ fn validate_work_items(tracker: &WorkItemsConfig) -> Result<(), String> {
     ] {
         if value.is_some_and(|name| !is_hosting_credential_name(name)) {
             return Err(format!(
-                "{field} must name a tracker credential (JIRA_API_TOKEN, JIRA_EMAIL, LINEAR_API_KEY or a VEE_ variable)"
+                "{field} must name a tracker credential (JIRA_API_TOKEN, JIRA_EMAIL, LINEAR_API_KEY, MONDAY_API_TOKEN or a VEE_ variable)"
             ));
         }
     }
@@ -4305,6 +5039,19 @@ impl RepositoryConfig {
         }
     }
 
+    /// Apply this machine's effort: to reviewers that set neither `effort` nor
+    /// `samples`, and to the eligibility of reviewers with `min_effort`.
+    pub fn apply_machine_effort(&mut self, effort: ReviewEffort) {
+        for reviewer in self.reviewers.values_mut() {
+            if reviewer.effort_applies(effort)
+                && reviewer.effort.is_none()
+                && reviewer.samples.is_none()
+            {
+                reviewer.effort = Some(effort);
+            }
+        }
+    }
+
     /// Merge a pack's policy into the repository policy, and remember it for
     /// any policy profile selected later.
     pub fn add_pack_policy(&mut self, pack: &PolicyConfig) {
@@ -4388,15 +5135,10 @@ impl RepositoryConfig {
             return Err(format!("unsupported config version {}", config.version));
         }
         packs::apply_packs(&mut config, root)?;
-        if let Some(effort) = user_effort {
-            for reviewer in config.reviewers.values_mut() {
-                if reviewer.effort_applies(effort)
-                    && reviewer.effort.is_none()
-                    && reviewer.samples.is_none()
-                {
-                    reviewer.effort = Some(effort);
-                }
-            }
+        match user_effort.map(EffortSetting::fixed) {
+            Some(Some(effort)) => config.apply_machine_effort(effort),
+            Some(None) => config.machine_effort_auto = true,
+            None => {}
         }
         config.offline |= force_offline;
         if !(1..=32).contains(&config.review.max_concurrency) {
@@ -4502,6 +5244,7 @@ impl RepositoryConfig {
                     | "gitlab"
                     | "bitbucket"
                     | "bitbucket-data-center"
+                    | "gitea"
                     | "azure-devops"
                     | "gerrit"
             ) {
@@ -4546,7 +5289,32 @@ impl RepositoryConfig {
         if let Some(tracker) = &config.work_items {
             validate_work_items(tracker)?;
         }
+        if let Some(documentation) = &config.documentation {
+            validate_documentation(documentation)?;
+        }
+        if let Some(mining) = &config.rule_mining {
+            if mining.instructions.chars().count() > MAX_RULE_MINING_INSTRUCTIONS_CHARS {
+                return Err(format!(
+                    "rule_mining.instructions must be at most {MAX_RULE_MINING_INSTRUCTIONS_CHARS} characters"
+                ));
+            }
+            if let Some(reviewer) = &mining.reviewer {
+                if !config.reviewers.contains_key(reviewer) {
+                    return Err(format!(
+                        "rule_mining.reviewer `{reviewer}` is not a configured reviewer"
+                    ));
+                }
+            }
+        }
         validate_approval_conditions(&config.approval)?;
+        validate_approval_seats(&config.approval.seats)?;
+        validate_mcp_servers(&config)?;
+        if config.approval.require_self_review && !config.self_review {
+            return Err(
+                "approval.require_self_review needs self_review: true, so the author has a box to tick"
+                    .into(),
+            );
+        }
         if let Some(reviewer) = &config.approval.condition_reviewer {
             if !config.reviewers.contains_key(reviewer) {
                 return Err(format!(
@@ -4883,6 +5651,21 @@ impl RepositoryConfig {
             if reviewer.instructions_file.trim().is_empty() {
                 return Err(format!("reviewer {id} has an empty instructions_file"));
             }
+            if reviewer.web_search {
+                if !matches!(
+                    config.providers[&reviewer.provider].kind,
+                    ProviderKind::ClaudeCli | ProviderKind::CodexCli
+                ) {
+                    return Err(format!(
+                        "reviewer {id} web_search needs a claude_cli or codex_cli provider; other providers have no search Vee can turn on"
+                    ));
+                }
+                if config.offline {
+                    return Err(format!(
+                        "offline mode rejects reviewer {id} with web_search"
+                    ));
+                }
+            }
             if reviewer.strategy == ReviewStrategy::Focused
                 && config.providers[&reviewer.provider].kind != ProviderKind::OllamaNative
             {
@@ -5101,6 +5884,23 @@ pub struct ProviderRequest {
     /// The snapshot tool server a CLI reviewer may start (ADR 0017); absent
     /// when exploration is off or the provider cannot use it.
     pub exploration: Option<ExplorationLaunch>,
+    /// Let the provider's own web search run (ADR 0054); only the Claude
+    /// Code and Codex CLIs accept it.
+    pub web_search: bool,
+    /// MCP servers the reviewer may call (ADR 0061); Claude Code only.
+    pub mcp_servers: Vec<McpLaunch>,
+}
+
+/// How a reviewer CLI starts a team's MCP server (ADR 0061). Variable
+/// values are in the request's `environment`; the server's configuration
+/// refers to them by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct McpLaunch {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env_names: Vec<String>,
+    pub tools: Vec<String>,
 }
 
 /// How a reviewer CLI starts Vee's snapshot tool server.

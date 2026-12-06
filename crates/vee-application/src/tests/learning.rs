@@ -124,6 +124,7 @@ fn attributed_record(index: usize, approval_id: &str) -> vee_core::FindingRecord
             }],
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         },
         assessments: vec![],
         status: vee_core::FindingStatus::Open,

@@ -247,6 +247,8 @@ printf '%s\n' '{{"type":"item.completed","item":{{"type":"agent_message","text":
         reasoning_effort: Some(vee_core::ReasoningEffort::Low),
         sample: None,
         exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
     };
     let result = CliReviewProvider.execute(&request, None).unwrap();
     assert_eq!(
@@ -394,6 +396,8 @@ fn gemini_cli_adapter_uses_headless_json_and_extracts_only_response() {
         reasoning_effort: None,
         sample: None,
         exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
     };
     let result = CliReviewProvider.execute(&request, None).unwrap();
     let extracted: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
@@ -479,6 +483,8 @@ fn claude_cli_adapter_uses_restricted_schema_validated_json_contract() {
         reasoning_effort: Some(vee_core::ReasoningEffort::Low),
         sample: None,
         exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
     };
     let result = CliReviewProvider.execute(&request, None).unwrap();
     let extracted: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
@@ -635,6 +641,8 @@ fn openai_compatible_adapter_sends_schema_and_extracts_content() {
                 reasoning_effort: Some(vee_core::ReasoningEffort::High),
                 sample: None,
                 exploration: None,
+                web_search: false,
+                mcp_servers: Vec::new(),
             },
             None,
         )
@@ -718,6 +726,8 @@ fn ollama_native_adapter_sets_context_window_schema_and_extracts_usage() {
                 reasoning_effort: Some(vee_core::ReasoningEffort::Medium),
                 sample: None,
                 exploration: None,
+                web_search: false,
+                mcp_servers: Vec::new(),
             },
             None,
         )
@@ -765,6 +775,8 @@ fn openai_compatible_adapter_rejects_http_errors_and_oversized_response() {
         reasoning_effort: None,
         sample: None,
         exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
     };
     let error = execute_openai_compatible(&request(serve("401 Unauthorized", b"nope"), 4096), None)
         .unwrap_err();
@@ -850,6 +862,8 @@ fn openai_compatible_adapter_does_not_forward_credentials_or_context_across_redi
             reasoning_effort: None,
             sample: None,
             exploration: None,
+            web_search: false,
+            mcp_servers: Vec::new(),
         },
         None,
     )
@@ -933,6 +947,8 @@ fn openai_compatible_adapter_honors_cancellation_while_waiting_for_response() {
         reasoning_effort: None,
         sample: None,
         exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
     };
     let error = execute_openai_compatible(&request, Some(&cancellation)).unwrap_err();
     thread.join().unwrap();
@@ -1060,6 +1076,8 @@ fn ollama_native_focused_strategy_reasons_then_structures_each_changed_file() {
             reasoning_effort: None,
             sample: None,
             exploration: None,
+            web_search: false,
+            mcp_servers: Vec::new(),
         },
         None,
     )
@@ -1137,6 +1155,8 @@ fn provider_cache_keys_distinguish_samples_and_keep_unsampled_keys() {
         reasoning_effort: None,
         sample,
         exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
     };
     let key = |sample| {
         provider_cache_key(&request(sample), "1.0", &mut Default::default())
@@ -1193,6 +1213,8 @@ fn exploration_keys_the_cache_by_its_contract_not_its_per_run_paths() {
             reasoning_effort: None,
             sample: None,
             exploration,
+            web_search: false,
+            mcp_servers: Vec::new(),
         };
         provider_cache_key(&request, "1.0", &mut Default::default())
             .unwrap()
@@ -1211,11 +1233,17 @@ fn exploration_keys_the_cache_by_its_contract_not_its_per_run_paths() {
 
 #[test]
 fn claude_reviewers_get_only_the_snapshot_server_and_its_tools() {
-    let args = claude_exploration_args(&vee_core::ExplorationLaunch {
-        program: "/usr/local/bin/vee".into(),
-        args: vec!["mcp".into(), "snapshot".into()],
-        descriptor: String::new(),
-    });
+    let all = claude_tool_args(
+        false,
+        Some(&vee_core::ExplorationLaunch {
+            program: "/usr/local/bin/vee".into(),
+            args: vec!["mcp".into(), "snapshot".into()],
+            descriptor: String::new(),
+        }),
+        &[],
+    );
+    assert_eq!(all[..2], ["--tools", ""]);
+    let args = &all[2..];
     assert_eq!(args[0], "--strict-mcp-config");
     assert_eq!(args[1], "--mcp-config");
     let config: serde_json::Value = serde_json::from_str(&args[2]).unwrap();
@@ -1229,6 +1257,77 @@ fn claude_reviewers_get_only_the_snapshot_server_and_its_tools() {
         args[4],
         "mcp__vee_snapshot__list_files,mcp__vee_snapshot__read_file,mcp__vee_snapshot__search"
     );
+}
+
+#[test]
+fn web_search_adds_only_the_web_tools_and_keeps_exploration() {
+    assert_eq!(claude_tool_args(false, None, &[]), ["--tools", ""]);
+    assert_eq!(
+        claude_tool_args(true, None, &[]),
+        [
+            "--tools",
+            "WebSearch,WebFetch",
+            "--allowedTools",
+            "WebSearch,WebFetch"
+        ]
+    );
+    let exploration = vee_core::ExplorationLaunch {
+        program: "/usr/local/bin/vee".into(),
+        args: vec!["mcp".into(), "snapshot".into()],
+        descriptor: String::new(),
+    };
+    let args = claude_tool_args(true, Some(&exploration), &[]);
+    assert_eq!(args[..2], ["--tools", "WebSearch,WebFetch"]);
+    assert_eq!(args[2], "--strict-mcp-config");
+    let allowed = args.last().unwrap();
+    assert!(
+        allowed.starts_with("mcp__vee_snapshot__list_files,"),
+        "{allowed}"
+    );
+    assert!(allowed.ends_with(",WebSearch,WebFetch"), "{allowed}");
+    let without = claude_tool_args(false, Some(&exploration), &[]);
+    assert_eq!(without[..2], ["--tools", ""]);
+    assert!(!without.last().unwrap().contains("WebSearch"));
+
+    assert!(codex_leading_args(false).is_empty());
+    assert_eq!(codex_leading_args(true), ["--search"]);
+}
+
+/// A team's MCP servers join Vee's snapshot server in one strict
+/// configuration, with exactly their listed tools, and their secrets are
+/// referenced by name, never put on the command line (ADR 0061).
+#[test]
+fn team_mcp_servers_get_their_listed_tools_and_secrets_by_name() {
+    let docs = vee_core::McpLaunch {
+        name: "docs".into(),
+        command: "docs-mcp".into(),
+        args: vec!["--read-only".into()],
+        env_names: vec!["DOCS_TOKEN".into()],
+        tools: vec!["search_docs".into(), "get_page".into()],
+    };
+    let exploration = vee_core::ExplorationLaunch {
+        program: "/usr/local/bin/vee".into(),
+        args: vec!["mcp".into(), "snapshot".into()],
+        descriptor: String::new(),
+    };
+    let args = claude_tool_args(false, Some(&exploration), std::slice::from_ref(&docs));
+    let config: serde_json::Value = serde_json::from_str(&args[4]).unwrap();
+    assert_eq!(args[2..4], ["--strict-mcp-config", "--mcp-config"]);
+    assert_eq!(
+        config["mcpServers"]["docs"],
+        serde_json::json!({"command": "docs-mcp", "args": ["--read-only"], "env": {"DOCS_TOKEN": "${DOCS_TOKEN}"}})
+    );
+    assert!(config["mcpServers"]["vee_snapshot"].is_object());
+    assert_eq!(args[5], "--allowedTools");
+    assert_eq!(
+        args[6],
+        "mcp__vee_snapshot__list_files,mcp__vee_snapshot__read_file,mcp__vee_snapshot__search,mcp__docs__search_docs,mcp__docs__get_page"
+    );
+    // Without exploration, only the team's server.
+    let alone = claude_tool_args(false, None, &[docs]);
+    let config: serde_json::Value = serde_json::from_str(&alone[4]).unwrap();
+    assert_eq!(config["mcpServers"].as_object().unwrap().len(), 1);
+    assert_eq!(alone[6], "mcp__docs__search_docs,mcp__docs__get_page");
 }
 
 #[cfg(unix)]
@@ -1264,6 +1363,8 @@ fn failing_cli_request(
         reasoning_effort: None,
         sample: None,
         exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
     }
 }
 
@@ -1507,6 +1608,8 @@ fn a_cli_provider_that_exits_on_a_usage_limit_is_reported_as_rate_limited() {
             reasoning_effort: None,
             sample: None,
             exploration: None,
+            web_search: false,
+            mcp_servers: Vec::new(),
         };
         let result = CliReviewProvider.execute(&request, None);
         assert!(result.is_err(), "{kind:?}");

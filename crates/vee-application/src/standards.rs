@@ -83,6 +83,8 @@ pub fn resolve(root: &Path, target: Option<&Path>) -> Result<StandardsReport, St
     for (file, kind, precedence) in [
         ("REVIEW.md", "review_instructions", 50),
         (".cursorrules", "editor_rule", 50),
+        (".windsurfrules", "editor_rule", 50),
+        ("best_practices.md", "review_instructions", 50),
         ("AGENTS.md", "agent_instructions", 50),
         ("CLAUDE.md", "agent_instructions", 50),
         ("GEMINI.md", "agent_instructions", 50),
@@ -151,6 +153,7 @@ pub fn resolve(root: &Path, target: Option<&Path>) -> Result<StandardsReport, St
         (".vee/reviewers", "md", "reviewer_instructions", 80),
         (".cursor/rules", "mdc", "editor_rule", 50),
         (".claude/rules", "md", "agent_instructions", 50),
+        (".windsurf/rules", "md", "editor_rule", 50),
     ] {
         let base = root.join(directory);
         if has_symlink_parent(&root, Path::new(directory))
@@ -191,6 +194,61 @@ pub fn resolve(root: &Path, target: Option<&Path>) -> Result<StandardsReport, St
                 precedence,
                 "repository-wide; editor frontmatter scope is not interpreted".into(),
             )?;
+        }
+    }
+
+    // Path-scoped instructions, by the paths their `applyTo` names.
+    let instructions = Path::new(".github/instructions");
+    if let Ok(entries) = std::fs::read_dir(root.join(instructions)) {
+        let mut paths = std::collections::BTreeSet::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".instructions.md") {
+                paths.insert(instructions.join(name));
+            }
+        }
+        for relative in paths.into_iter().take(MAX_DISCOVERY_PER_DIRECTORY) {
+            let text = std::fs::read_to_string(root.join(&relative))
+                .unwrap_or_default()
+                .replace("\r\n", "\n");
+            let scope = match crate::review_standards::apply_to(&text) {
+                None => Some("repository-wide".to_owned()),
+                Some(globs) if globs.iter().any(|glob| glob == "**" || glob == "**/*") => {
+                    Some("repository-wide".to_owned())
+                }
+                Some(globs) => {
+                    let applies = target.as_ref().is_none_or(|target| {
+                        let target = target.to_string_lossy().replace('\\', "/");
+                        globs
+                            .iter()
+                            .any(|glob| vee_core::glob_matches(glob, &target))
+                    });
+                    applies.then(|| format!("applies to {}", globs.join(", ")))
+                }
+            };
+            if let Some(scope) = scope {
+                add(relative, "agent_instructions", 50, scope)?;
+            }
+        }
+    }
+
+    // Repository skills: one `<name>/SKILL.md` per skill directory.
+    for directory in [".agents/skills", ".claude/skills"] {
+        let Ok(entries) = std::fs::read_dir(root.join(directory)) else {
+            continue;
+        };
+        let mut paths = std::collections::BTreeSet::new();
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                paths.insert(
+                    Path::new(directory)
+                        .join(entry.file_name())
+                        .join("SKILL.md"),
+                );
+            }
+        }
+        for relative in paths.into_iter().take(MAX_DISCOVERY_PER_DIRECTORY) {
+            add(relative, "repository_skill", 45, "repository skill".into())?;
         }
     }
 

@@ -43,6 +43,32 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
+        "if": {
+          "properties": { "source_kind": { "const": "pull_request_remember" } }
+        },
+        "then": {
+          "properties": {
+            "feedback_count": { "const": 1 },
+            "feedback_event_count": { "const": 1 }
+          }
+        },
+        "else": {
+          "if": {
+            "properties": { "source_kind": { "const": "mined_pull_request_reviews" } }
+          },
+          "then": {
+            "properties": {
+              "feedback_count": { "minimum": 2 },
+              "feedback_event_count": { "minimum": 2 }
+            }
+          },
+          "else": {
+            "properties": {
+              "feedback_count": { "minimum": 3 },
+              "feedback_event_count": { "minimum": 3 }
+            }
+          }
+        },
         "required": [
           "candidate_id",
           "source_kind",
@@ -64,7 +90,9 @@
             "enum": [
               "finding_feedback",
               "provider_discussions",
-              "pull_request_feedback"
+              "pull_request_feedback",
+              "pull_request_remember",
+              "mined_pull_request_reviews"
             ]
           },
           "category": {
@@ -81,11 +109,12 @@
           },
           "feedback_count": {
             "type": "integer",
-            "minimum": 3
+            "minimum": 1,
+            "description": "At least 3; exactly 1 for a pull_request_remember candidate; at least 2, on two pull requests, for a mined_pull_request_reviews candidate (ADR 0057)."
           },
           "feedback_event_count": {
             "type": "integer",
-            "minimum": 3
+            "minimum": 1
           },
           "evidence_digest": {
             "type": "string",
@@ -244,6 +273,85 @@
                       "maxLength": 501
                     }
                   }
+                },
+                {
+                  "additionalProperties": false,
+                  "required": [
+                    "source_kind",
+                    "external_comment_id",
+                    "provider",
+                    "pull_request",
+                    "snapshot_id",
+                    "reviewer",
+                    "reason"
+                  ],
+                  "properties": {
+                    "source_kind": {
+                      "const": "pull_request_review_comment",
+                      "description": "A person's review comment on a merged pull request, which a mined rule rests on (ADR 0057)."
+                    },
+                    "external_comment_id": {
+                      "type": "string"
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "pull_request": {
+                      "type": "object"
+                    },
+                    "snapshot_id": {
+                      "type": "string"
+                    },
+                    "reviewer": {
+                      "type": "string",
+                      "description": "Who wrote the comment."
+                    },
+                    "reason": {
+                      "type": "string",
+                      "maxLength": 501,
+                      "description": "The comment's text, cut at 500 characters."
+                    }
+                  }
+                },
+                {
+                  "additionalProperties": false,
+                  "required": [
+                    "source_kind",
+                    "external_comment_id",
+                    "pull_request",
+                    "snapshot_id",
+                    "reviewer",
+                    "reason"
+                  ],
+                  "properties": {
+                    "source_kind": {
+                      "const": "remembered",
+                      "description": "`@vee remember <guidance>` by a person with write access."
+                    },
+                    "finding_id": {
+                      "type": "string",
+                      "description": "The finding whose thread the guidance was given in, if any."
+                    },
+                    "external_comment_id": {
+                      "type": "string",
+                      "description": "The comment that holds the guidance."
+                    },
+                    "pull_request": {
+                      "type": "object"
+                    },
+                    "snapshot_id": {
+                      "type": "string"
+                    },
+                    "reviewer": {
+                      "type": "string",
+                      "description": "Who asked Vee to remember."
+                    },
+                    "reason": {
+                      "type": "string",
+                      "maxLength": 501,
+                      "description": "The guidance."
+                    }
+                  }
                 }
               ]
             }
@@ -253,6 +361,10 @@
     },
     "weak_candidates": {
       "description": "Candidates from weak labels on pull requests, kept apart from explicit feedback (ADR 0031).",
+      "$ref": "#/properties/candidates"
+    },
+    "mined_candidates": {
+      "description": "Candidates the last `vee rules mine` proposed from the review comments on merged pull requests (ADR 0057).",
       "$ref": "#/properties/candidates"
     },
     "pull_requests": {
@@ -283,7 +395,8 @@
               "dismissed",
               "fixed",
               "thumbs_up",
-              "thumbs_down"
+              "thumbs_down",
+              "remembered"
             ]
           }
         },

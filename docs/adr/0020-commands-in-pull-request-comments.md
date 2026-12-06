@@ -1,6 +1,6 @@
 # ADR 0020: Commands in pull request comments
 
-- **Status:** Accepted
+- **Status:** Accepted; `ask` added by [ADR 0049](0049-questions-in-pull-request-comments.md)
 - **Date:** 2026-11-25
 
 ## Context

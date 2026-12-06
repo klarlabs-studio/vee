@@ -1,0 +1,36 @@
+# A weekly report of what Vee found on this repository's pull requests and
+# what people did with it, in the run's job summary (ADR 0060). Copy it to
+# .github/workflows/vee-report.yml and pin VEE_VERSION to a release.
+#
+# It reads the pull requests with the workflow's own token and calls no
+# model. For several repositories, repeat --repository with a token that can
+# read them all.
+name: Vee weekly report
+on:
+  schedule:
+    # Mondays at 07:00 UTC.
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+env:
+  VEE_VERSION: v0.2.0-alpha.1
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Vee
+        run: |
+          # The installer checks the archive against the checksum built into it.
+          curl --proto '=https' --tlsv1.2 -LsSf \
+            "https://github.com/klarlabs-studio/vee/releases/download/${VEE_VERSION}/vee-installer.sh" \
+            | VEE_NO_MODIFY_PATH=1 sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Report by repository and by author
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          vee analytics pull-requests --repository "$GITHUB_REPOSITORY" --limit 100 --markdown "$GITHUB_STEP_SUMMARY"
+          vee analytics pull-requests --repository "$GITHUB_REPOSITORY" --limit 100 --by author --markdown "$GITHUB_STEP_SUMMARY"

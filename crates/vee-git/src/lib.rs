@@ -386,13 +386,36 @@ pub fn list_tree_directory(
     treeish: &str,
     directory: &Path,
 ) -> Result<Vec<String>, String> {
+    list_tree(root, treeish, directory, false)
+}
+
+/// Regular files anywhere below `directory` in `treeish`, sorted.
+pub fn list_tree_directory_recursive(
+    root: &Path,
+    treeish: &str,
+    directory: &Path,
+) -> Result<Vec<String>, String> {
+    list_tree(root, treeish, directory, true)
+}
+
+fn list_tree(
+    root: &Path,
+    treeish: &str,
+    directory: &Path,
+    recursive: bool,
+) -> Result<Vec<String>, String> {
     validate_revision(treeish)?;
     validate_relative_path(directory)?;
     let spec = format!("{}/", directory.to_string_lossy().trim_end_matches('/'));
+    let mut arguments = vec!["ls-tree", "-z", "--full-tree"];
+    if recursive {
+        arguments.push("-r");
+    }
+    arguments.extend([treeish, "--", spec.as_str()]);
     let output = Command::new("git")
         .arg("-C")
         .arg(root)
-        .args(["ls-tree", "-z", "--full-tree", treeish, "--", spec.as_str()])
+        .args(&arguments)
         .output()
         .map_err(git_spawn_error)?;
     if !output.status.success() {

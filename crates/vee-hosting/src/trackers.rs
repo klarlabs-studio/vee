@@ -1,5 +1,5 @@
-//! Issue trackers that hold work items but not code: Jira and Linear
-//! (ADR 0033).
+//! Issue trackers that hold work items but not code: Jira, Linear and
+//! Monday.com (ADR 0033).
 //!
 //! A work item `KEY-123` is the reference `{repository: KEY, number: 123}`
 //! on the tracker's host. Snapshots are bounded and digest-bound like every
@@ -34,7 +34,7 @@ pub fn parse_tracker_key(key: &str) -> Option<(String, u64)> {
     valid_project.then(|| (project.to_owned(), number))
 }
 
-fn checked_api_base(api_base: &str, what: &str) -> Result<Url, String> {
+pub(crate) fn checked_api_base(api_base: &str, what: &str) -> Result<Url, String> {
     let url = Url::parse(api_base).map_err(|error| format!("{what} API URL: {error}"))?;
     let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
     if !(url.scheme() == "https" || url.scheme() == "http" && loopback)
@@ -51,7 +51,7 @@ fn checked_api_base(api_base: &str, what: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-fn client() -> Result<Client, String> {
+pub(crate) fn client() -> Result<Client, String> {
     Client::builder()
         .user_agent(crate::USER_AGENT)
         .timeout(Duration::from_secs(30))
@@ -60,7 +60,10 @@ fn client() -> Result<Client, String> {
         .map_err(|error| error.to_string())
 }
 
-fn bounded_json(response: reqwest::blocking::Response, what: &str) -> Result<Value, HostingError> {
+pub(crate) fn bounded_json(
+    response: reqwest::blocking::Response,
+    what: &str,
+) -> Result<Value, HostingError> {
     match response.status() {
         StatusCode::OK => {}
         StatusCode::NOT_FOUND => return Err(HostingError::NotFound),
@@ -375,6 +378,135 @@ impl WorkItemProvider for LinearAdapter {
     }
 }
 
+/// The reference's project for a Monday item: items are named by ID alone.
+pub const MONDAY_ITEMS: &str = "MONDAY";
+
+/// Monday.com work management, with a personal or app API token.
+pub struct MondayAdapter {
+    api_base: Url,
+    token: String,
+    client: Client,
+}
+
+impl MondayAdapter {
+    pub fn new(api_base: &str, token: &str) -> Result<Self, String> {
+        if token.trim().is_empty() {
+            return Err("the Monday.com API token is empty".into());
+        }
+        Ok(Self {
+            api_base: checked_api_base(api_base, "Monday.com")?,
+            token: token.to_owned(),
+            client: client()?,
+        })
+    }
+}
+
+/// The Monday.com API version Vee speaks.
+pub const MONDAY_API_VERSION: &str = "2024-10";
+const MONDAY_QUERY: &str = "query VeeItem($ids: [ID!]) { items(ids: $ids) { id name url updated_at column_values { id type text } } }";
+
+impl WorkItemProvider for MondayAdapter {
+    fn work_item_provider_id(&self) -> &'static str {
+        "monday"
+    }
+
+    fn get_work_item(&self, reference: &WorkItemRef) -> Result<WorkItemSnapshot, HostingError> {
+        reference
+            .validate()
+            .map_err(HostingError::InvalidResponse)?;
+        let id = reference.number.to_string();
+        let response = self
+            .client
+            .post(self.api_base.clone())
+            .header(header::AUTHORIZATION, &self.token)
+            .header("API-Version", MONDAY_API_VERSION)
+            .header(header::ACCEPT, "application/json")
+            .json(&serde_json::json!({"query": MONDAY_QUERY, "variables": {"ids": [id]}}))
+            .send()
+            .map_err(|error| {
+                HostingError::Transport(format!("requesting Monday.com item: {error}"))
+            })?;
+        let answer = bounded_json(response, "Monday.com")?;
+        if let Some(message) = answer.pointer("/errors/0/message").and_then(Value::as_str) {
+            return Err(HostingError::InvalidResponse(format!(
+                "Monday.com: {message}"
+            )));
+        }
+        let item = answer
+            .pointer("/data/items/0")
+            .filter(|item| !item.is_null())
+            .ok_or(HostingError::NotFound)?;
+        let text = |pointer: &str| item.pointer(pointer).and_then(Value::as_str);
+        if text("/id") != Some(id.as_str()) {
+            return Err(HostingError::InvalidResponse(format!(
+                "Monday.com answered for another item than {id}"
+            )));
+        }
+        let title = text("/name")
+            .filter(|title| !title.trim().is_empty())
+            .ok_or_else(|| HostingError::InvalidResponse("the Monday.com item has no name".into()))?
+            .to_owned();
+        let url = text("/url")
+            .filter(|url| {
+                Url::parse(url).is_ok_and(|url| {
+                    url.scheme() == "https"
+                        && url.host_str().is_some_and(|host| {
+                            host == "monday.com" || host.ends_with(".monday.com")
+                        })
+                })
+            })
+            .ok_or_else(|| {
+                HostingError::InvalidResponse("the Monday.com item URL is not on monday.com".into())
+            })?
+            .to_owned();
+        let columns: Vec<(&str, &str)> = item
+            .pointer("/column_values")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|column| {
+                let kind = column.get("type").and_then(Value::as_str)?;
+                let text = column.get("text").and_then(Value::as_str)?;
+                (!text.trim().is_empty()).then_some((kind, text))
+            })
+            .collect();
+        let of_kind = |wanted: &str| -> Vec<&str> {
+            columns
+                .iter()
+                .filter(|(kind, _)| *kind == wanted)
+                .map(|(_, text)| *text)
+                .collect()
+        };
+        let body = of_kind("long_text");
+        let labels = of_kind("tags")
+            .into_iter()
+            .flat_map(|text| text.split(','))
+            .map(|tag| tag.trim().to_owned())
+            .filter(|tag| !tag.is_empty())
+            .collect();
+        snapshot(
+            self.work_item_provider_id(),
+            &self.api_base,
+            reference,
+            title,
+            (!body.is_empty()).then(|| body.join("\n\n")),
+            None,
+            url,
+            of_kind("status")
+                .first()
+                .copied()
+                .unwrap_or("unknown")
+                .to_owned(),
+            text("/updated_at")
+                .ok_or_else(|| {
+                    HostingError::InvalidResponse("the Monday.com item has no update time".into())
+                })?
+                .to_owned(),
+            labels,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,5 +646,69 @@ mod tests {
         );
         let adapter = LinearAdapter::new(&api_base, "lin_api_key").unwrap();
         assert!(adapter.get_work_item(&reference("ENG", 42)).is_err());
+    }
+
+    #[test]
+    fn a_monday_item_is_read_by_id_from_its_columns() {
+        let (api_base, seen) = serve(
+            serde_json::json!({"data": {"items": [{
+                "id": "1234567890",
+                "name": "Retry failed webhooks",
+                "url": "https://acme.monday.com/boards/42/pulses/1234567890",
+                "updated_at": "2026-11-26T10:00:00Z",
+                "column_values": [
+                    {"id": "status", "type": "status", "text": "Working on it"},
+                    {"id": "long_text", "type": "long_text", "text": "Acceptance criteria: retries three times."},
+                    {"id": "tags", "type": "tags", "text": "backend, webhooks"},
+                    {"id": "person", "type": "people", "text": "Ana"}
+                ]
+            }]}})
+            .to_string(),
+        );
+        let adapter = MondayAdapter::new(&api_base, "monday_token").unwrap();
+        let item = adapter
+            .get_work_item(&reference(MONDAY_ITEMS, 1_234_567_890))
+            .unwrap();
+        assert_eq!(item.provider, "monday");
+        assert_eq!(item.title, "Retry failed webhooks");
+        assert_eq!(item.state, "Working on it");
+        assert_eq!(item.labels, ["backend", "webhooks"]);
+        assert_eq!(
+            item.body.as_deref(),
+            Some("Acceptance criteria: retries three times.")
+        );
+        let request = seen.lock().unwrap().clone();
+        assert!(request.starts_with("POST / "), "{request}");
+        assert!(request.contains("\"ids\":[\"1234567890\"]"), "{request}");
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("api-version: 2024-10"),
+            "{request}"
+        );
+        assert!(
+            request
+                .to_ascii_lowercase()
+                .contains("authorization: monday_token"),
+            "{request}"
+        );
+
+        // An item URL off monday.com, or another item than asked, is refused.
+        for answer in [
+            serde_json::json!({"data": {"items": [{"id": "1234567890", "name": "x", "url": "https://evil.example/x", "updated_at": "t", "column_values": []}]}}),
+            serde_json::json!({"data": {"items": [{"id": "1", "name": "x", "url": "https://acme.monday.com/boards/1/pulses/1", "updated_at": "t", "column_values": []}]}}),
+        ] {
+            let (api_base, _) = serve(answer.to_string());
+            let adapter = MondayAdapter::new(&api_base, "monday_token").unwrap();
+            assert!(adapter
+                .get_work_item(&reference(MONDAY_ITEMS, 1_234_567_890))
+                .is_err());
+        }
+        let (api_base, _) = serve(serde_json::json!({"data": {"items": []}}).to_string());
+        let adapter = MondayAdapter::new(&api_base, "monday_token").unwrap();
+        assert!(matches!(
+            adapter.get_work_item(&reference(MONDAY_ITEMS, 1_234_567_890)),
+            Err(HostingError::NotFound)
+        ));
     }
 }

@@ -10,13 +10,16 @@ mod hosting;
 mod insights;
 mod lists;
 mod patch;
+mod pull_request_analytics;
 mod quorum;
 mod records;
 mod repos;
+mod repository_index;
 pub mod review;
 mod setup;
 mod steward;
 mod team;
+mod triage;
 
 pub use setup::BEST_RESULTS_GUIDE;
 mod tests_gen;

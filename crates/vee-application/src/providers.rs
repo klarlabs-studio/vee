@@ -144,6 +144,8 @@ pub fn run_provider_task(
         reasoning_effort: provider.reasoning_effort,
         sample: None,
         exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
     };
     let result = provider_adapter.execute(&request, None)?;
     if result.exit_code != Some(0) {
@@ -406,6 +408,14 @@ pub struct ReviewRunOptions<'a> {
     pub progress: Option<&'a dyn crate::ReviewProgressSink>,
     /// An earlier review of the same change to build on (ADR 0022).
     pub carried: Option<crate::incremental::CarriedReview>,
+    /// Outcomes of Vee's threads on earlier pull requests, for each
+    /// finding's history.
+    pub pull_request_history: Option<&'a crate::finding_history::PullRequestOutcomes>,
+    /// Pull requests and issues the change's description links to, sent to
+    /// reviewers as untrusted context (ADR 0050).
+    pub linked_items: Vec<vee_hosting::WorkItemSnapshot>,
+    /// Documentation pages named with `--context-page` (ADR 0055).
+    pub documentation_pages: Vec<vee_hosting::documents::DocumentPage>,
 }
 
 #[derive(Clone)]
@@ -472,6 +482,11 @@ pub(crate) fn provider_cache_key(
     // Keys of requests without exploration stay as they were.
     if let Some(exploration) = &request.exploration {
         key_material["exploration"] = serde_json::json!(exploration.descriptor);
+    }
+    // So are keys of requests without MCP servers (ADR 0061); their
+    // variables' values are in the environment digest.
+    if !request.mcp_servers.is_empty() {
+        key_material["mcp_servers"] = serde_json::json!(request.mcp_servers);
     }
     // Unsampled keys keep their earlier shape, so existing cache entries stay valid.
     if let Some(sample) = request.sample {
@@ -1114,8 +1129,6 @@ pub(crate) fn execute_claude_cli(
         CLAUDE_REVIEW_SETTINGS.into(),
         "--permission-mode".into(),
         "plan".into(),
-        "--tools".into(),
-        "".into(),
         "--print".into(),
         "--output-format".into(),
         "json".into(),
@@ -1130,9 +1143,11 @@ pub(crate) fn execute_claude_cli(
         args.push("--effort".into());
         args.push(effort.as_str().into());
     }
-    if let Some(exploration) = &request.exploration {
-        args.extend(claude_exploration_args(exploration));
-    }
+    args.extend(claude_tool_args(
+        request.web_search,
+        request.exploration.as_ref(),
+        &request.mcp_servers,
+    ));
     // The prompt carries the whole review payload. As an argument it hits the
     // OS limit (128 KiB per argument on Linux, 1 MiB in total on macOS);
     // `claude --print` reads it from stdin instead.
@@ -1151,6 +1166,8 @@ pub(crate) fn execute_claude_cli(
         reasoning_effort: None,
         sample: None,
         exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
     };
     let mut result = vee_process::execute_provider_reporting_exit(&claude_request, cancellation)?;
     // On failure the CLI still prints its JSON envelope, whose `result` says
@@ -1187,26 +1204,78 @@ pub(crate) fn execute_claude_cli(
     Ok(result)
 }
 
-/// Claude CLI arguments that make Vee's snapshot server the reviewer's only
-/// MCP server and allow exactly its read-only tools (ADR 0017). Built-in
-/// tools stay disabled by `--tools ""`.
-pub(crate) fn claude_exploration_args(exploration: &vee_core::ExplorationLaunch) -> Vec<String> {
-    let server = vee_core::EXPLORATION_SERVER_NAME;
-    let config = serde_json::json!({
-        "mcpServers": { server: { "command": exploration.program, "args": exploration.args } }
-    });
-    let allowed = vee_core::EXPLORATION_TOOLS
-        .iter()
-        .map(|tool| format!("mcp__{server}__{tool}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    vec![
-        "--strict-mcp-config".into(),
-        "--mcp-config".into(),
-        config.to_string(),
-        "--allowedTools".into(),
-        allowed,
-    ]
+/// Built-in Claude CLI tools a reviewer with web search may use (ADR 0054).
+pub(crate) const CLAUDE_WEB_TOOLS: [&str; 2] = ["WebSearch", "WebFetch"];
+
+/// The Claude CLI's built-in tools and permissions for a review: none, or
+/// only the web tools with `web_search`, plus the snapshot server's tools
+/// with exploration (ADR 0017).
+pub(crate) fn claude_tool_args(
+    web_search: bool,
+    exploration: Option<&vee_core::ExplorationLaunch>,
+    mcp_servers: &[vee_core::McpLaunch],
+) -> Vec<String> {
+    let web: &[&str] = if web_search { &CLAUDE_WEB_TOOLS } else { &[] };
+    let mut args = vec!["--tools".to_owned(), web.join(",")];
+    let mut allowed: Vec<String> = Vec::new();
+    // One strict MCP configuration: Vee's snapshot server and the team's
+    // servers, and none of the user's own (ADRs 0017, 0061).
+    let mut servers = serde_json::Map::new();
+    if let Some(exploration) = exploration {
+        servers.insert(
+            vee_core::EXPLORATION_SERVER_NAME.into(),
+            serde_json::json!({ "command": exploration.program, "args": exploration.args }),
+        );
+        allowed.extend(
+            vee_core::EXPLORATION_TOOLS
+                .iter()
+                .map(|tool| format!("mcp__{}__{tool}", vee_core::EXPLORATION_SERVER_NAME)),
+        );
+    }
+    for server in mcp_servers {
+        // Claude Code expands `${NAME}` from its own environment, so secrets
+        // never appear on its command line.
+        let env: serde_json::Map<String, serde_json::Value> = server
+            .env_names
+            .iter()
+            .map(|name| {
+                (
+                    name.clone(),
+                    serde_json::Value::from(format!("${{{name}}}")),
+                )
+            })
+            .collect();
+        servers.insert(
+            server.name.clone(),
+            serde_json::json!({ "command": server.command, "args": server.args, "env": env }),
+        );
+        allowed.extend(
+            server
+                .tools
+                .iter()
+                .map(|tool| format!("mcp__{}__{tool}", server.name)),
+        );
+    }
+    if !servers.is_empty() {
+        args.push("--strict-mcp-config".into());
+        args.push("--mcp-config".into());
+        args.push(serde_json::json!({ "mcpServers": servers }).to_string());
+    }
+    allowed.extend(web.iter().map(|tool| (*tool).to_owned()));
+    if !allowed.is_empty() {
+        args.push("--allowedTools".into());
+        args.push(allowed.join(","));
+    }
+    args
+}
+
+/// Codex CLI arguments that come before `exec`: `--search` with web search.
+pub(crate) fn codex_leading_args(web_search: bool) -> Vec<String> {
+    if web_search {
+        vec!["--search".into()]
+    } else {
+        Vec::new()
+    }
 }
 
 /// The reason in a Claude CLI error envelope, or `None` when it reports success.
@@ -1313,6 +1382,8 @@ pub(crate) fn execute_antigravity_cli(
         reasoning_effort: None,
         sample: None,
         exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
     };
     let mut result = vee_process::execute_provider_reporting_exit(&agy_request, cancellation)?;
     let envelope = serde_json::from_slice::<serde_json::Value>(&result.stdout).ok();
@@ -1433,6 +1504,8 @@ pub(crate) fn execute_gemini_cli(
         reasoning_effort: None,
         sample: None,
         exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
     };
     let mut result = vee_process::execute_provider_reporting_exit(&gemini_request, cancellation)?;
     if result.exit_code != Some(0) {
@@ -1561,7 +1634,8 @@ pub(crate) fn execute_codex_cli(
     serde_json::to_writer(schema_file.as_file(), &schema)
         .map_err(|error| format!("writing temporary Codex schema: {error}"))?;
 
-    let mut args = vec![
+    let mut args = codex_leading_args(request.web_search);
+    args.extend([
         "exec".to_string(),
         "--json".to_string(),
         "--ephemeral".to_string(),
@@ -1571,7 +1645,7 @@ pub(crate) fn execute_codex_cli(
         "read-only".to_string(),
         "--output-schema".to_string(),
         schema_file.path().to_string_lossy().into_owned(),
-    ];
+    ]);
     if let Some(model) = &request.model {
         args.push("--model".into());
         args.push(model.clone());
@@ -1597,6 +1671,8 @@ pub(crate) fn execute_codex_cli(
         reasoning_effort: None,
         sample: None,
         exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
     };
     let mut result = vee_process::execute_provider_reporting_exit(&codex_request, cancellation)?;
     if result.exit_code != Some(0) {
@@ -1738,6 +1814,8 @@ pub(crate) fn probe_provider_version(
             reasoning_effort: None,
             sample: None,
             exploration: None,
+            web_search: false,
+            mcp_servers: Vec::new(),
         },
         cancellation,
     )?;

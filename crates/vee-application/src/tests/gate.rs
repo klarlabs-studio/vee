@@ -322,6 +322,69 @@ fn owner_approval_needs_an_owner_of_every_owned_changed_file() {
 }
 
 #[test]
+fn approval_seats_need_enough_approvers_for_every_matched_path() {
+    let file = |path: &str| vee_core::SnapshotFile {
+        path: path.into(),
+        mode: 0o100644,
+        content_digest: "sha256:x".into(),
+        status: "modified".into(),
+    };
+    let change = |paths: &[&str]| vee_core::ChangeSet {
+        schema_version: 1,
+        base_oid: Some("b".into()),
+        head_oid: Some("h".into()),
+        scope: "commit".into(),
+        files: paths.iter().map(|path| file(path)).collect(),
+        warnings: vec![],
+        digest: "sha256:c".into(),
+    };
+    let seats = vec![
+        vee_core::ApprovalSeat {
+            paths: vec!["src/payments/**".into()],
+            approvals: 2,
+            from: vec!["@acme/payments".into(), "@dana".into()],
+        },
+        vee_core::ApprovalSeat {
+            paths: vec!["**".into()],
+            approvals: 1,
+            from: vec![],
+        },
+    ];
+    let members = |team: &str, login: &str| team == "acme/payments" && login == "bob";
+    let stage = |paths: &[&str], approvers: &[&str]| {
+        let approvers: Vec<String> = approvers.iter().map(|login| (*login).to_owned()).collect();
+        crate::approval::approval_seats_stage(&change(paths), &seats, &approvers, &members)
+    };
+
+    let none = stage(&["src/payments/charge.rs", "README.md"], &[]);
+    assert_eq!(none.id, crate::approval::APPROVAL_SEATS_STAGE);
+    assert!(!none.passed);
+    assert!(
+        none.detail
+            .contains("src/payments/** needs 2 approvals from @acme/payments, @dana; has 0"),
+        "{}",
+        none.detail
+    );
+    assert!(
+        none.detail.contains("** needs 1 approval; has 0"),
+        "{}",
+        none.detail
+    );
+    // Carol counts for anything, but not for the payments seats.
+    let carol = stage(&["src/payments/charge.rs"], &["carol"]);
+    assert!(!carol.passed, "{}", carol.detail);
+    assert!(carol.detail.contains("has 0"), "{}", carol.detail);
+    assert!(!stage(&["src/payments/charge.rs"], &["bob"]).passed);
+    assert!(stage(&["src/payments/charge.rs"], &["bob", "DANA"]).passed);
+    // Only the rules a changed file matches apply.
+    let docs = stage(&["README.md"], &["carol"]);
+    assert!(docs.passed, "{}", docs.detail);
+    let unmatched =
+        crate::approval::approval_seats_stage(&change(&["README.md"]), &seats[..1], &[], &members);
+    assert!(unmatched.passed, "{}", unmatched.detail);
+}
+
+#[test]
 fn standing_approvers_are_people_whose_latest_review_approves_the_head() {
     let review =
         |author: &str, bot: bool, state: &str, commit: &str| vee_hosting::PullRequestReview {

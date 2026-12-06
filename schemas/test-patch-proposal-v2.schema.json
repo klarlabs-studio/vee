@@ -71,6 +71,17 @@
     "post_application_snapshot_id": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
     "tests_executed": { "type": "boolean" },
     "last_verification_run_id": { "type": "string", "minLength": 1 },
+    "end_to_end": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["framework", "evidence", "roots"],
+      "description": "For end-to-end tests (ADR 0062): the repository's own framework, the file that shows it is set up, and the directories its tests may be written in. Vee finds them again before applying.",
+      "properties": {
+        "framework": { "enum": ["playwright", "cypress", "webdriverio", "selenium", "detox", "maestro"] },
+        "evidence": { "type": "string", "minLength": 1 },
+        "roots": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+      }
+    },
     "refinement": {
       "type": "object",
       "additionalProperties": false,

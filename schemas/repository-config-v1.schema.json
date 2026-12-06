@@ -121,15 +121,90 @@
     "hosting": {
       "$ref": "#/$defs/hosting"
     },
+    "self_review": {
+      "type": "boolean",
+      "default": false,
+      "description": "On GitHub, add a box to Vee's summary that the pull request's author ticks to confirm they read the findings, and a 'Vee self-review' check that turns green when they do. Only the author's tick counts (ADR 0059)."
+    },
+    "mcp_servers": {
+      "type": "object",
+      "maxProperties": 10,
+      "description": "MCP servers reviewers may call, by name (ADR 0061). The reviewer's Claude Code starts each one; its secrets come from the environment by name and never appear on a command line.",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,31}$", "not": { "const": "vee_snapshot" } },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command", "tools"],
+        "properties": {
+          "command": { "type": "string", "minLength": 1 },
+          "args": { "type": "array", "items": { "type": "string" } },
+          "env_allowlist": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9_]+$" },
+            "description": "Variables passed to the server, by name; their values come from the environment Vee runs in."
+          },
+          "tools": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+            "description": "The tools a reviewer may call, by name. No wildcards: list read-only tools."
+          }
+        }
+      }
+    },
+    "rule_mining": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How `vee rules mine` proposes rules from the review comments on merged pull requests (ADR 0057). Proposals take effect only once approved.",
+      "properties": {
+        "instructions": { "type": "string", "maxLength": 4000, "description": "What to look for and what to leave out, for example 'Only error handling and security; ignore naming.'" },
+        "reviewer": { "type": "string", "description": "The reviewer whose provider mines; the first enabled blocking reviewer when unset." }
+      }
+    },
+    "documentation": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Where `vee review --context-page URL` reads documentation pages (ADR 0055). Page URLs must be on the named Confluence site, on Notion or Figma frame links. A Confluence token is sent only once the site is listed in VEE_HOSTING_HOSTS.",
+      "properties": {
+        "confluence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["host"],
+          "properties": {
+            "host": { "type": "string", "minLength": 1 },
+            "api_base": { "type": "string" },
+            "token_env": { "type": "string", "description": "Defaults to CONFLUENCE_API_TOKEN." },
+            "user_env": { "type": "string", "description": "Confluence Cloud: the account email variable. Without it the token is a Data Center personal access token." }
+          }
+        },
+        "notion": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "token_env": { "type": "string", "description": "Defaults to NOTION_TOKEN." }
+          }
+        },
+        "figma": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "token_env": { "type": "string", "description": "Defaults to FIGMA_TOKEN. The token is sent only to https://api.figma.com/." }
+          }
+        }
+      }
+    },
     "work_items": {
       "type": "object",
       "additionalProperties": false,
       "required": ["provider"],
       "description": "The issue tracker `--work-item` reads when it is not the code host (ADR 0033). A Jira site must also be listed in VEE_HOSTING_HOSTS before Vee sends it a token.",
       "properties": {
-        "provider": { "enum": ["jira", "linear"] },
+        "provider": { "enum": ["jira", "linear", "monday"] },
         "host": { "type": "string", "minLength": 1, "maxLength": 253, "description": "Jira's site, such as acme.atlassian.net, or a Data Center host." },
-        "api_base": { "type": "string", "format": "uri", "description": "API base URL; https://<host>/ for Jira and https://api.linear.app/graphql for Linear when unset." },
+        "api_base": { "type": "string", "format": "uri", "description": "API base URL; https://<host>/ for Jira and https://api.linear.app/graphql for Linear and https://api.monday.com/v2 for Monday.com when unset." },
         "token_env": { "type": "string", "description": "Variable holding the token: JIRA_API_TOKEN or LINEAR_API_KEY by default." },
         "user_env": { "type": "string", "description": "Jira Cloud: variable holding the account email (JIRA_EMAIL by default). When it is unset, the token is sent as a Data Center personal access token." },
         "acceptance_field": { "type": "string", "pattern": "^[A-Za-z0-9_]{1,64}$", "description": "Jira: the field holding acceptance criteria, such as customfield_10050." }
@@ -189,7 +264,23 @@
           }
         },
         "condition_reviewer": { "type": "string", "minLength": 1, "description": "The reviewer whose model classifies the conditions; the review's first reviewer when unset." },
+        "require_self_review": { "type": "boolean", "default": false, "description": "Approve only once the pull request's author ticked the self-review box in Vee's summary for the current head; needs self_review: true (ADR 0059)." },
         "require_owner_approval": { "type": "boolean", "default": false, "description": "Approve only once, for every changed file CODEOWNERS on the base assigns, one of its owners has approved the current head; owners that are teams are checked for membership, and email owners cannot be matched (ADR 0034)." },
+        "seats": {
+          "type": "array",
+          "maxItems": 20,
+          "description": "Approve only once, for every rule whose paths a changed file matches, that many people approve the current head; Vee's own approval never fills a seat (ADR 0058).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["paths", "approvals"],
+            "properties": {
+              "paths": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "string", "minLength": 1, "maxLength": 512 } },
+              "approvals": { "type": "integer", "minimum": 1, "maximum": 10 },
+              "from": { "type": "array", "items": { "type": "string", "pattern": "^@[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?$" }, "description": "Who counts: @user or @org/team. Anyone, when absent." }
+            }
+          }
+        },
         "max_per_day": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "At most this many approvals by Vee in any 24 hours, in enforce mode (GitHub)." },
         "max_risk": { "enum": ["low", "elevated"], "default": "low", "description": "Highest change-risk tier still eligible." },
         "mode": { "enum": ["observe", "enforce"], "default": "observe", "description": "observe: `vee ci run --approve` records what it would approve on the pull request and approves nothing. enforce: it approves eligible changes." }
@@ -390,6 +481,17 @@
           "default": false,
           "description": "Findings from this reviewer are shown but never block the gate. A finding another, non-advisory reviewer also reports can still block."
         },
+        "web_search": {
+          "type": "boolean",
+          "default": false,
+          "description": "Let a claude_cli or codex_cli reviewer search the web and cite the pages its findings rely on (ADR 0054). Rejected in offline mode."
+        },
+        "mcp_servers": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string" },
+          "description": "Names from the top-level mcp_servers this reviewer may call, with only the tools each lists (ADR 0061). claude_cli reviewers only."
+        },
         "effort": {
           "enum": ["low", "medium", "high"],
           "description": "Preset for samples: low runs the reviewer once, medium three times, high five times. Cannot be combined with samples. `vee review --effort` overrides it for one review."
@@ -512,6 +614,7 @@
             "gitlab",
             "bitbucket",
             "bitbucket-data-center",
+            "gitea",
             "azure-devops",
             "gerrit"
           ]
