@@ -710,6 +710,8 @@ fn a_finding_shows_how_its_category_fared_on_earlier_pull_requests() {
         .args([
             "--api-base",
             &format!("http://{address}/"),
+            "--markdown",
+            outside.path().join("summary.md").to_str().unwrap(),
             "--output",
             "json",
         ])
@@ -719,6 +721,10 @@ fn a_finding_shows_how_its_category_fared_on_earlier_pull_requests() {
         .unwrap();
     let report: serde_json::Value = serde_json::from_slice(&analytics.stdout)
         .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&analytics.stderr)));
+    // The scheduled report's Markdown, appended as to a job summary (ADR 0060).
+    let markdown = std::fs::read_to_string(outside.path().join("summary.md")).unwrap();
+    assert!(markdown.starts_with('#'), "{markdown}");
+    assert!(markdown.contains("bob"), "{markdown}");
     let schema: serde_json::Value = serde_json::from_str(include_str!(
         "../../../schemas/pull-request-analytics-v1.schema.json"
     ))
@@ -2760,4 +2766,202 @@ fn the_author_confirms_reading_the_findings_and_only_the_author_can() {
     );
     stop.store(true, Ordering::SeqCst);
     server.join().unwrap();
+}
+
+/// `vee telemetry export` turns a saved review into an OTLP/HTTP JSON
+/// trace: to a file, or to the standard endpoint with its headers; no
+/// finding text leaves (ADR 0060).
+#[test]
+fn a_review_is_exported_as_an_opentelemetry_trace() {
+    use std::os::unix::fs::PermissionsExt;
+    let outside = tempfile::tempdir().unwrap();
+    let provider = outside.path().join("provider");
+    std::fs::write(
+        &provider,
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"schema_version\":1,\"findings\":[{\"category\":\"correctness\",\"severity\":\"high\",\"confidence\":90,\"rationale\":\"SECRET-RATIONALE drops the result.\",\"path\":\"src/lib.rs\",\"line\":1}]}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "pub fn initial() {}\n").unwrap();
+    std::fs::write(root.join("reviewer.md"), "Review the change.\n").unwrap();
+    std::fs::write(
+        root.join(".vee.yaml"),
+        format!(
+            "version: 1\noffline: false\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\n",
+            provider.display()
+        ),
+    )
+    .unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    std::fs::write(root.join("src/lib.rs"), "pub fn changed() {}\n").unwrap();
+    let reviewed = vee()
+        .args(["review", "--working-tree", "--output", "json"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let review: serde_json::Value = serde_json::from_slice(&reviewed.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&reviewed.stderr)));
+    let review_id = review["review_id"].as_str().unwrap().to_owned();
+
+    // To a file.
+    let file = outside.path().join("trace.json");
+    let exported = vee()
+        .args([
+            "telemetry",
+            "export",
+            "--file",
+            file.to_str().unwrap(),
+            "--output",
+            "json",
+        ])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        exported.status.success(),
+        "{}",
+        String::from_utf8_lossy(&exported.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&exported.stdout).unwrap();
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../schemas/trace-export-v1.schema.json")).unwrap();
+    let errors: Vec<String> = jsonschema::validator_for(&schema)
+        .unwrap()
+        .iter_errors(&result)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(result["review_id"], review_id.as_str());
+    assert_eq!(result["spans"], 2);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        !text.contains("SECRET-RATIONALE") && !text.contains("src/lib.rs"),
+        "{text}"
+    );
+    let trace: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let spans = &trace["resourceSpans"][0]["scopeSpans"][0]["spans"];
+    assert_eq!(spans[0]["name"], "vee.review");
+    assert_eq!(spans[1]["name"], "vee.reviewer");
+    assert_eq!(spans[0]["traceId"], result["trace_id"]);
+
+    // To a collector, with the configured header.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let collector = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0u8; 8192];
+        let (head, length) = loop {
+            let count = stream.read(&mut chunk).unwrap();
+            request.extend_from_slice(&chunk[..count]);
+            if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&request[..end]).to_string();
+                let length = head
+                    .to_ascii_lowercase()
+                    .lines()
+                    .find_map(|line| line.strip_prefix("content-length: ").map(str::to_owned))
+                    .and_then(|value| value.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                break (head, end + 4 + length);
+            }
+        };
+        while request.len() < length {
+            let count = stream.read(&mut chunk).unwrap();
+            request.extend_from_slice(&chunk[..count]);
+        }
+        let body = String::from_utf8_lossy(&request[head.len() + 4..]).to_string();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+        )
+        .unwrap();
+        (head, body)
+    });
+    let sent = vee()
+        .args([
+            "telemetry",
+            "export",
+            "--review",
+            &review_id,
+            "--output",
+            "json",
+        ])
+        .env("OTEL_EXPORTER_OTLP_ENDPOINT", format!("http://{address}"))
+        .env("OTEL_EXPORTER_OTLP_HEADERS", "x-api-key=collector-secret")
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        sent.status.success(),
+        "{}",
+        String::from_utf8_lossy(&sent.stderr)
+    );
+    let (head, body) = collector.join().unwrap();
+    assert!(head.starts_with("POST /v1/traces "), "{head}");
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("x-api-key: collector-secret"),
+        "{head}"
+    );
+    let posted: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(posted, trace, "the same review gives the same trace");
+
+    // Without an endpoint or a file, nothing is sent.
+    let refused = vee()
+        .args(["telemetry", "export"])
+        .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .env_remove("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
+}
+
+/// The scheduled report template runs commands this Vee accepts (ADR 0060).
+#[test]
+fn the_report_template_runs_commands_vee_accepts() {
+    let template = include_str!("../../../integrations/github/vee-report.yml");
+    let commands: Vec<&str> = template
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("vee "))
+        .collect();
+    assert_eq!(commands.len(), 2, "{template}");
+    let summary = tempfile::NamedTempFile::new().unwrap();
+    for command in commands {
+        let args: Vec<String> = command
+            .split_whitespace()
+            .skip(1)
+            .map(|word| {
+                word.trim_matches('"')
+                    .replace("$GITHUB_REPOSITORY", "team/repo")
+                    .replace("$GITHUB_STEP_SUMMARY", summary.path().to_str().unwrap())
+            })
+            .collect();
+        // Nothing listens there: the report says the repository could not
+        // be read, and is still written.
+        let output = vee()
+            .args(&args)
+            .args(["--api-base", "http://127.0.0.1:9/"])
+            .env("GH_TOKEN", "fixture-token")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{command}: {stderr}");
+    }
+    let written = std::fs::read_to_string(summary.path()).unwrap();
+    assert_eq!(
+        written
+            .lines()
+            .filter(|line| line.starts_with("## Vee's findings on closed pull requests"))
+            .count(),
+        2,
+        "{written}"
+    );
+    assert!(written.contains("hosting transport failed"), "{written}");
 }

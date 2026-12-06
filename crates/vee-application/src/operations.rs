@@ -3076,3 +3076,78 @@ mod effort_routing_tests {
         assert_eq!(effort_for_risk(crate::RiskTier::High), ReviewEffort::High);
     }
 }
+
+/// Export a saved review, the newest when `review_id` is `None`, as an
+/// OpenTelemetry trace: to `file`, or to the endpoint the standard
+/// `OTEL_EXPORTER_OTLP_*` variables name (ADR 0060).
+pub fn export_trace(
+    workspace: &Workspace,
+    review_id: Option<&str>,
+    file: Option<&Path>,
+) -> Result<crate::telemetry::TraceExport> {
+    let store = workspace.store()?;
+    let reviews = store.list_reviews().map_err(anyhow::Error::msg)?;
+    let summary = match review_id {
+        Some(id) => reviews.iter().find(|review| review.review_id == id),
+        None => reviews
+            .iter()
+            .max_by(|a, b| a.created_at.cmp(&b.created_at)),
+    }
+    .ok_or_else(|| match review_id {
+        Some(id) => usage_failure(format!("review {id} was not found")),
+        None => usage_failure("there is no saved review to export; run `vee review` first"),
+    })?;
+    let payload = store
+        .get(&summary.review_id)
+        .map_err(anyhow::Error::msg)?
+        .ok_or_else(|| usage_failure(format!("review {} was not found", summary.review_id)))?;
+    let review = crate::deserialize_review_result(&payload).map_err(anyhow::Error::msg)?;
+    let ended = crate::telemetry::store_time_nanos(&summary.created_at).ok_or_else(|| {
+        configuration_failure(format!(
+            "the review's save time {:?} is not a UTC time",
+            summary.created_at
+        ))
+    })?;
+    let input = crate::telemetry::TraceInput::from_review(&review, ended);
+    let trace = crate::telemetry::trace(&input);
+    let spans = trace["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        .as_array()
+        .map_or(0, Vec::len);
+    let trace_id = trace["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["traceId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let (destination, target) = match file {
+        Some(path) => {
+            std::fs::write(path, serde_json::to_vec_pretty(&trace)?)
+                .with_context(|| format!("writing {}", path.display()))?;
+            ("file", path.display().to_string())
+        }
+        None => {
+            let endpoint =
+                crate::telemetry::endpoint_from_env(&|name| std::env::var(name).ok())?
+                    .ok_or_else(|| {
+                        usage_failure(
+                            "set OTEL_EXPORTER_OTLP_ENDPOINT (or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT), or pass --file",
+                        )
+                    })?;
+            if workspace.effective_config(None)?.offline
+                && !crate::telemetry::is_loopback(&endpoint)
+            {
+                return Err(configuration_failure(
+                    "offline mode exports traces only to a file or a loopback endpoint",
+                ));
+            }
+            crate::telemetry::send(&endpoint, &trace)?;
+            ("otlp", endpoint.url.to_string())
+        }
+    };
+    Ok(crate::telemetry::TraceExport {
+        schema_version: 1,
+        review_id: review.review_id,
+        trace_id,
+        spans,
+        destination: destination.into(),
+        target,
+    })
+}

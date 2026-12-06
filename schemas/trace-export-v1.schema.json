@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/klarlabs/vee/schemas/trace-export-v1.schema.json",
+  "title": "Vee trace export",
+  "description": "What `vee telemetry export` did: the review it exported as an OTLP/HTTP JSON trace, and where the trace went (ADR 0060).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "review_id", "trace_id", "spans", "destination", "target"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "review_id": { "type": "string", "minLength": 1 },
+    "trace_id": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "spans": { "type": "integer", "minimum": 1, "description": "The review span and one span per reviewer." },
+    "destination": { "enum": ["file", "otlp"] },
+    "target": { "type": "string", "description": "The file written, or the endpoint posted to." }
+  }
+}

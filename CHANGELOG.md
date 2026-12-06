@@ -6,6 +6,17 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Trace export and a weekly report
+
+- `vee telemetry export` sends a saved review as an OpenTelemetry trace
+  (OTLP/HTTP JSON) to the standard `OTEL_EXPORTER_OTLP_*` endpoint, or
+  writes it with `--file`: a review span and a span per reviewer with
+  model, duration and token counts, and no source or finding text
+  (ADR 0060, `trace-export-v1`).
+- `vee analytics pull-requests --markdown FILE` appends the report as
+  Markdown; `integrations/github/vee-report.yml` runs it every Monday into
+  the job summary.
+
 ### Author self-review on GitHub
 
 - `self_review: true` adds a box to Vee's summary that the pull request's

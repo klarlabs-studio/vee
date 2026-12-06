@@ -238,6 +238,11 @@ enum Command {
         #[command(subcommand)]
         command: RulesCommand,
     },
+    /// Export saved reviews as OpenTelemetry traces (ADR 0060).
+    Telemetry {
+        #[command(subcommand)]
+        command: TelemetryCommand,
+    },
     /// Review a change scope with the configured reviewers and save the result.
     Review {
         /// Use changes since the merge base with this Git ref.
@@ -607,6 +612,26 @@ impl PullRequestFeedbackArgs {
                 limit: usize::from(self.limit),
             })
     }
+}
+
+#[derive(Subcommand)]
+enum TelemetryCommand {
+    /// Send a saved review as an OTLP/HTTP JSON trace to the endpoint
+    /// OTEL_EXPORTER_OTLP_ENDPOINT (or OTEL_EXPORTER_OTLP_TRACES_ENDPOINT)
+    /// names, with headers from OTEL_EXPORTER_OTLP_HEADERS, or write it to a
+    /// file. Counts, models, statuses and durations only; no source or
+    /// finding text.
+    Export {
+        /// The review; the newest saved review when omitted.
+        #[arg(long)]
+        review: Option<String>,
+        /// Write the trace to this file instead of sending it.
+        #[arg(long, value_name = "FILE")]
+        file: Option<std::path::PathBuf>,
+        /// Output format.
+        #[arg(long, value_enum, default_value = "text")]
+        output: Output,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1212,6 +1237,10 @@ enum AnalyticsCommand {
         /// The account Vee published as; on GitLab, the token's user when omitted.
         #[arg(long, default_value = "github-actions[bot]")]
         actor_login: String,
+        /// Also append the report as Markdown to this file, such as
+        /// `$GITHUB_STEP_SUMMARY` in a scheduled workflow (ADR 0060).
+        #[arg(long, value_name = "FILE")]
+        markdown: Option<std::path::PathBuf>,
         /// Output format.
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
@@ -3688,6 +3717,7 @@ fn run() -> Result<u8> {
                     api_base,
                     token_env,
                     actor_login,
+                    markdown,
                     output,
                 }),
             ..
@@ -3716,9 +3746,41 @@ fn run() -> Result<u8> {
                     },
                 },
             )?;
+            if let Some(path) = &markdown {
+                use std::io::Write as _;
+                let text = vee_present::markdown::render(&vee_present::ToView::to_view(&report));
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .and_then(|mut file| writeln!(file, "{text}"))
+                    .with_context(|| format!("writing {}", path.display()))?;
+            }
             match output {
                 Output::Json => emit_json(&report)?,
                 Output::Text => print_view(&report)?,
+            }
+            Ok(0)
+        }
+        Command::Telemetry {
+            command:
+                TelemetryCommand::Export {
+                    review,
+                    file,
+                    output,
+                },
+        } => {
+            let exported = operations::export_trace(
+                &operations::Workspace::discover(crate::local_stores())?,
+                review.as_deref(),
+                file.as_deref(),
+            )?;
+            match output {
+                Output::Json => emit_json(&exported)?,
+                Output::Text => println!(
+                    "Exported review {} as trace {} ({} spans) to {}",
+                    exported.review_id, exported.trace_id, exported.spans, exported.target
+                ),
             }
             Ok(0)
         }

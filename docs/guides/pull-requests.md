@@ -440,6 +440,38 @@ ranks no one: a rate says how Vee's findings fared on those pull requests,
 not how good their author is. JSON follows
 [pull-request-analytics-v1](../../schemas/pull-request-analytics-v1.schema.json).
 
+### A weekly report
+
+`--markdown FILE` also appends the report as Markdown to a file. Copy
+[`integrations/github/vee-report.yml`](../../integrations/github/vee-report.yml)
+to `.github/workflows/` to get the report by repository and by author in
+the job summary every Monday, read with the workflow's token and without a
+model call ([ADR 0060](../adr/0060-trace-export-and-scheduled-reports.md)).
+
+## Traces in your observability stack
+
+`vee telemetry export` turns the newest saved review (or `--review ID`)
+into an OpenTelemetry trace: a `vee.review` span with the gate status and
+finding counts, and a `vee.reviewer` span per reviewer with its status,
+model, duration and token counts under the GenAI names
+(`gen_ai.request.model`, `gen_ai.usage.input_tokens`,
+`gen_ai.usage.output_tokens`). It sends the trace as OTLP/HTTP JSON to
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, or `OTEL_EXPORTER_OTLP_ENDPOINT` with
+`/v1/traces`, with headers from `OTEL_EXPORTER_OTLP_HEADERS`; `--file PATH`
+writes it instead. Run it after `vee review` or `vee ci run` in the same job:
+
+```sh
+export OTEL_EXPORTER_OTLP_ENDPOINT=https://otel.example.com:4318
+export OTEL_EXPORTER_OTLP_HEADERS="x-api-key=$OTEL_KEY"
+vee telemetry export
+```
+
+A trace holds counts, identifiers, models, statuses and durations, never
+source, finding text or paths. Nothing is exported unless the command runs,
+and offline mode allows only a file or a loopback collector. JSON output
+follows [trace-export-v1](../../schemas/trace-export-v1.schema.json)
+([ADR 0060](../adr/0060-trace-export-and-scheduled-reports.md)).
+
 ## Bitbucket Data Center
 
 Vee talks to a Bitbucket Data Center (or Server) instance as the
