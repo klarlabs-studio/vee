@@ -6,6 +6,13 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Monday.com work items
+
+- `work_items: { provider: monday }` reads a Monday.com board item by ID
+  (`--work-item 1234567890`) with `MONDAY_API_TOKEN`: its name, long-text
+  columns, status and tags. The gate reads it again and stops an earlier
+  decision when it changed (ADR 0033).
+
 ### Confluence and Notion pages as review context
 
 - `vee review --context-page URL` (up to five) reads a Confluence (Cloud or

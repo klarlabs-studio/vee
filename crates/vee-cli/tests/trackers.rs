@@ -192,3 +192,103 @@ fn a_jira_work_item_is_read_traced_and_revalidated_by_the_gate() {
         .to_ascii_lowercase()
         .contains("authorization: basic "));
 }
+
+fn monday_item(text: &str, updated: &str) -> String {
+    serde_json::json!({"data": {"items": [{
+        "id": "1234567890",
+        "name": "Keep the export format",
+        "url": "https://acme.monday.com/boards/42/pulses/1234567890",
+        "updated_at": updated,
+        "column_values": [
+            {"id": "status", "type": "status", "text": "Working on it"},
+            {"id": "notes", "type": "long_text", "text": text}
+        ]
+    }]}})
+    .to_string()
+}
+
+#[test]
+fn a_monday_item_is_read_by_id_and_revalidated_by_the_gate() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let outside = tempfile::tempdir().unwrap();
+    let provider = outside.path().join("provider");
+    std::fs::write(
+        &provider,
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"schema_version\":1,\"findings\":[]}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(root, &["init", "-q"]);
+    git(root, &["config", "user.email", "vee@example.invalid"]);
+    git(root, &["config", "user.name", "Vee test"]);
+    std::fs::write(root.join("export.rs"), "fn export() {}\n").unwrap();
+    std::fs::write(root.join("reviewer.md"), "Review the change.\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "initial"]);
+    std::fs::write(root.join("export.rs"), "fn export() { let _ = 1; }\n").unwrap();
+
+    let (api_base, server) = fake_jira(vec![
+        monday_item("Exports must stay compatible.", "2026-11-26T10:00:00Z"),
+        monday_item("Exports may change.", "2026-11-26T10:05:00Z"),
+    ]);
+    std::fs::write(
+        root.join(".vee.yaml"),
+        format!(
+            "version: 1\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\nwork_items: {{ provider: monday, host: 127.0.0.1, api_base: \"{api_base}\" }}\npolicy:\n  required_reviewers: [correctness]\n  on_incomplete: block\n",
+            provider.display()
+        ),
+    )
+    .unwrap();
+
+    let review = vee(
+        root,
+        &[
+            "review",
+            "--working-tree",
+            "--gate",
+            "--output",
+            "json",
+            "--work-item",
+            "1234567890",
+        ],
+    )
+    .env("MONDAY_API_TOKEN", "fixture-token")
+    .env("VEE_HOSTING_HOSTS", "127.0.0.1")
+    .output()
+    .unwrap();
+    assert_eq!(
+        review.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&review.stderr)
+    );
+    let review: serde_json::Value = serde_json::from_slice(&review.stdout).unwrap();
+    assert_eq!(review["work_item"]["provider"], "monday");
+    assert_eq!(review["work_item"]["title"], "Keep the export format");
+    assert_eq!(review["work_item"]["body"], "Exports must stay compatible.");
+    let review_id = review["review_id"].as_str().unwrap();
+
+    // The item changed since the review: the gate no longer trusts it.
+    let gate = vee(
+        root,
+        &["gate", "check", "--review", review_id, "--output", "json"],
+    )
+    .env("MONDAY_API_TOKEN", "fixture-token")
+    .env("VEE_HOSTING_HOSTS", "127.0.0.1")
+    .output()
+    .unwrap();
+    assert_eq!(
+        gate.status.code(),
+        Some(2),
+        "{}{}",
+        String::from_utf8_lossy(&gate.stdout),
+        String::from_utf8_lossy(&gate.stderr)
+    );
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[0].starts_with("POST / "), "{}", requests[0]);
+    assert!(requests[0]
+        .to_ascii_lowercase()
+        .contains("authorization: fixture-token"));
+}

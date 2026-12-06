@@ -2850,12 +2850,14 @@ policy_profiles:
             RepositoryConfig::load(&file)
         };
         assert!(load("{ provider: linear }").is_ok());
+        assert!(load("{ provider: monday }").is_ok());
+        assert!(load("{ provider: monday, token_env: MONDAY_API_TOKEN }").is_ok());
         assert!(load(
             "{ provider: jira, host: acme.atlassian.net, acceptance_field: customfield_10050 }"
         )
         .is_ok());
         for (work_items, expected) in [
-            ("{ provider: asana }", "jira or linear"),
+            ("{ provider: asana }", "jira, linear or monday"),
             ("{ provider: jira }", "Jira site"),
             ("{ provider: jira, host: \"evil/x\" }", "host name"),
             (
@@ -4418,6 +4420,7 @@ pub const HOSTING_CREDENTIAL_NAMES: &[&str] = &[
     "JIRA_API_TOKEN",
     "JIRA_EMAIL",
     "LINEAR_API_KEY",
+    "MONDAY_API_TOKEN",
 ];
 
 pub fn is_hosting_credential_name(name: &str) -> bool {
@@ -4425,8 +4428,8 @@ pub fn is_hosting_credential_name(name: &str) -> bool {
 }
 
 fn validate_work_items(tracker: &WorkItemsConfig) -> Result<(), String> {
-    if !matches!(tracker.provider.as_str(), "jira" | "linear") {
-        return Err("work_items.provider must be jira or linear".into());
+    if !matches!(tracker.provider.as_str(), "jira" | "linear" | "monday") {
+        return Err("work_items.provider must be jira, linear or monday".into());
     }
     if tracker.provider == "jira" && tracker.host.is_none() && tracker.api_base.is_none() {
         return Err("work_items.host must name the Jira site, such as acme.atlassian.net".into());
@@ -4461,7 +4464,7 @@ fn validate_work_items(tracker: &WorkItemsConfig) -> Result<(), String> {
     ] {
         if value.is_some_and(|name| !is_hosting_credential_name(name)) {
             return Err(format!(
-                "{field} must name a tracker credential (JIRA_API_TOKEN, JIRA_EMAIL, LINEAR_API_KEY or a VEE_ variable)"
+                "{field} must name a tracker credential (JIRA_API_TOKEN, JIRA_EMAIL, LINEAR_API_KEY, MONDAY_API_TOKEN or a VEE_ variable)"
             ));
         }
     }

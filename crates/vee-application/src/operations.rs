@@ -1013,7 +1013,7 @@ pub fn current_review_config(
                 "offline mode prevents revalidating the work item used by this review",
             ))
         }
-        Some(item) if matches!(item.provider.as_str(), "jira" | "linear") => {
+        Some(item) if matches!(item.provider.as_str(), "jira" | "linear" | "monday") => {
             let tracker = config.work_items.as_ref().ok_or_else(|| {
                 configuration_failure(format!(
                     "this review used a {} work item, but .vee.yaml no longer configures work_items",

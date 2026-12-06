@@ -52,3 +52,14 @@ task-alignment reviewer and acceptance traceability had nothing to read.
   criteria work.
 - Rich-text custom fields that Jira returns as document objects are left
   out; plain-text fields are read.
+
+## Update: Monday.com
+
+`provider: monday` reads one board item by its numeric ID
+(`--work-item 1234567890`) from `https://api.monday.com/v2`, with
+`MONDAY_API_TOKEN` and the `API-Version` header. Monday.com items have no
+description field, so the item's long-text columns are its body, its first
+status column its state and its tags columns its labels. The item URL must
+be on monday.com. Like Linear, the public API may receive its token; a
+configured `api_base` elsewhere needs `VEE_HOSTING_HOSTS`. The gate reads
+the item again, as for the other trackers.

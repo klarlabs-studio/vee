@@ -97,6 +97,7 @@ fn public_hosts(provider: &str) -> &'static [&'static str] {
         "azure-devops" => &["dev.azure.com"],
         "bitbucket" => &["bitbucket.org", "api.bitbucket.org"],
         "linear" => &["linear.app", "api.linear.app"],
+        "monday" => &["monday.com", "api.monday.com"],
         _ => &[],
     }
 }
@@ -205,6 +206,7 @@ pub fn tracker_settings(tracker: &vee_core::WorkItemsConfig) -> anyhow::Result<T
     let (default_token, default_user) = match tracker.provider.as_str() {
         "jira" => ("JIRA_API_TOKEN", Some("JIRA_EMAIL")),
         "linear" => ("LINEAR_API_KEY", None),
+        "monday" => ("MONDAY_API_TOKEN", None),
         other => {
             return Err(configuration_failure(format!(
                 "unsupported work item tracker `{other}`"
@@ -214,6 +216,7 @@ pub fn tracker_settings(tracker: &vee_core::WorkItemsConfig) -> anyhow::Result<T
     let host = match (&tracker.host, tracker.provider.as_str()) {
         (Some(host), _) => host.clone(),
         (None, "linear") => "linear.app".to_owned(),
+        (None, "monday") => "monday.com".to_owned(),
         (None, _) => tracker
             .api_base
             .as_deref()
@@ -224,6 +227,7 @@ pub fn tracker_settings(tracker: &vee_core::WorkItemsConfig) -> anyhow::Result<T
     let api_base = match (&tracker.api_base, tracker.provider.as_str()) {
         (Some(api_base), _) => api_base.clone(),
         (None, "linear") => "https://api.linear.app/graphql".to_owned(),
+        (None, "monday") => "https://api.monday.com/v2".to_owned(),
         (None, _) => format!("https://{host}/"),
     };
     Ok(TrackerSettings {
@@ -249,13 +253,7 @@ pub fn fetch_tracker_item(
     settings: &TrackerSettings,
     specification: &str,
 ) -> anyhow::Result<vee_hosting::WorkItemSnapshot> {
-    let (project, number) =
-        vee_hosting::trackers::parse_tracker_key(specification).ok_or_else(|| {
-            usage_failure(format!(
-                "--work-item must be a {} key such as PROJ-123",
-                settings.provider
-            ))
-        })?;
+    let (project, number) = tracker_reference(settings, specification)?;
     ensure_credential_destination(
         &settings.provider,
         &settings.host,
@@ -272,6 +270,31 @@ pub fn fetch_tracker_item(
     };
     reference.validate().map_err(configuration_failure)?;
     get_tracker_item(settings, &reference)
+}
+
+/// The project and number `--work-item` names: `PROJ-123` on Jira and
+/// Linear, a numeric item ID on Monday.com.
+pub fn tracker_reference(
+    settings: &TrackerSettings,
+    specification: &str,
+) -> anyhow::Result<(String, u64)> {
+    if settings.provider == "monday" {
+        return specification
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|id| *id > 0)
+            .map(|id| (vee_hosting::trackers::MONDAY_ITEMS.to_owned(), id))
+            .ok_or_else(|| {
+                usage_failure("--work-item must be a Monday.com item ID such as 1234567890")
+            });
+    }
+    vee_hosting::trackers::parse_tracker_key(specification).ok_or_else(|| {
+        usage_failure(format!(
+            "--work-item must be a {} key such as PROJ-123",
+            settings.provider
+        ))
+    })
 }
 
 /// Read a tracker item with the settings' credentials.
@@ -303,6 +326,11 @@ pub fn get_tracker_item(
         }
         "linear" => {
             let adapter = vee_hosting::trackers::LinearAdapter::new(&settings.api_base, &token)
+                .map_err(configuration_failure)?;
+            vee_hosting::WorkItemProvider::get_work_item(&adapter, reference)
+        }
+        "monday" => {
+            let adapter = vee_hosting::trackers::MondayAdapter::new(&settings.api_base, &token)
                 .map_err(configuration_failure)?;
             vee_hosting::WorkItemProvider::get_work_item(&adapter, reference)
         }
@@ -372,6 +400,48 @@ pub fn get_work_item(
 #[cfg(test)]
 mod credential_destination_tests {
     use super::*;
+
+    #[test]
+    fn a_monday_board_item_is_read_from_the_public_api_by_its_id() {
+        let settings = tracker_settings(&vee_core::WorkItemsConfig {
+            provider: "monday".into(),
+            host: None,
+            api_base: None,
+            token_env: None,
+            user_env: None,
+            acceptance_field: None,
+        })
+        .unwrap();
+        assert_eq!(
+            (
+                settings.host.as_str(),
+                settings.api_base.as_str(),
+                settings.token_env.as_str()
+            ),
+            (
+                "monday.com",
+                "https://api.monday.com/v2",
+                "MONDAY_API_TOKEN"
+            )
+        );
+        assert!(ensure_credential_destination(
+            "monday",
+            &settings.host,
+            &settings.api_base,
+            false,
+            &[]
+        )
+        .is_ok());
+        assert_eq!(
+            tracker_reference(&settings, "1234567890").unwrap(),
+            (
+                vee_hosting::trackers::MONDAY_ITEMS.to_owned(),
+                1_234_567_890
+            )
+        );
+        assert!(tracker_reference(&settings, "PROJ-1").is_err());
+        assert!(tracker_reference(&settings, "0").is_err());
+    }
 
     #[test]
     fn bitbucket_data_center_needs_a_named_host_and_its_own_token() {
