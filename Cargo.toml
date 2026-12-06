@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/vee-core", "crates/vee-store-sqlite", "crates/vee-process", "crates/vee-application", "crates/vee-git", "crates/vee-hosting", "crates/vee-http", "crates/vee-present", "crates/vee-cli"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0-alpha.1"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/klarlabs-studio/vee"

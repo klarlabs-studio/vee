@@ -157,7 +157,10 @@ fn installed_binary_version_flag_is_a_successful_cli_call() {
         "--version failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "vee 0.1.0");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        format!("vee {}", env!("CARGO_PKG_VERSION"))
+    );
 }
 
 #[test]

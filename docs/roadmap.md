@@ -168,6 +168,7 @@ and `CLAUDE.md`. Teams keep standards elsewhere too.
   - cost;
   - rule effectiveness, with denominators stated.
 - [x] No server, no identity, and no per-person scores
+- [x] Counts by pull request author, opt-in on each run and ranking no one: `vee analytics pull-requests --by author` ([ADR 0052](adr/0052-analytics-by-repository-and-author.md))
 
 ### 14. Natural-language policy conditions (M)
 
@@ -197,6 +198,6 @@ Vee's review quality is measured on a public offline benchmark
 ## Not planned
 
 - **An IDE extension.** MCP and the agent plugins already reach editors and coding agents.
-- **A hosted, cross-repository semantic index.** It conflicts with local-first.
+- **A hosted, cross-repository semantic index.** It conflicts with local-first. Vee builds and stores its cross-repository index locally instead ([ADR 0053](adr/0053-a-local-cross-repository-index.md)).
 - **SSO and role-based access.** Vee has no server to sign in to.
 - **Merge queues and stacked pull requests.** They belong to the host.

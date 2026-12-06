@@ -4,7 +4,11 @@ All notable changes to Vee are recorded here. Vee follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change configuration and output contracts.
 
-## Unreleased
+## 0.2.0-alpha.1 — Unreleased
+
+An alpha of 0.2.0. Its new features are tested against HTTP fixtures and
+fake providers; real-account acceptance beyond GitHub is still open (see
+`docs/release.md`). The release date is set when it is tagged.
 
 ### End-to-end test generation
 

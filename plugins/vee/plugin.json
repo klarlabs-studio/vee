@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "vee",
-  "version": "0.1.0",
+  "version": "0.2.0-alpha.1",
   "description": "Local, bring-your-own-model code review: evidence-backed findings, change impact and risk, and a deterministic, replayable merge gate.",
   "author": {
     "name": "Klarlabs",
