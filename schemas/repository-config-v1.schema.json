@@ -121,6 +121,31 @@
     "hosting": {
       "$ref": "#/$defs/hosting"
     },
+    "documentation": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Where `vee review --context-page URL` reads documentation pages (ADR 0055). Page URLs must be on the named Confluence site or on Notion.",
+      "properties": {
+        "confluence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["host"],
+          "properties": {
+            "host": { "type": "string", "minLength": 1 },
+            "api_base": { "type": "string" },
+            "token_env": { "type": "string", "description": "Defaults to CONFLUENCE_API_TOKEN." },
+            "user_env": { "type": "string", "description": "Confluence Cloud: the account email variable. Without it the token is a Data Center personal access token." }
+          }
+        },
+        "notion": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "token_env": { "type": "string", "description": "Defaults to NOTION_TOKEN." }
+          }
+        }
+      }
+    },
     "work_items": {
       "type": "object",
       "additionalProperties": false,

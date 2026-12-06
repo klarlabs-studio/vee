@@ -99,6 +99,7 @@ fn review(findings: Vec<Finding>, blocking: Vec<String>, complete: bool) -> Revi
         work_item_token_env: None,
         linked_context: Vec::new(),
         repository_index_digest: None,
+        documentation_context: Vec::new(),
     }
 }
 

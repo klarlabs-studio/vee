@@ -385,6 +385,7 @@ pub(crate) fn review(
             carried,
             pull_request_history,
             linked_items,
+            context_pages: Vec::new(),
         },
         None,
     )?;

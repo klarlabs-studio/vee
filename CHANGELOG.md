@@ -6,6 +6,14 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Confluence and Notion pages as review context
+
+- `vee review --context-page URL` (up to five) reads a Confluence (Cloud or
+  Data Center) or Notion page named under `documentation` in `.vee.yaml`
+  and sends its text to reviewers as untrusted context. Pages on other
+  hosts are refused before any request; the review records each page's
+  URL, title and digest under `documentation_context` (ADR 0055).
+
 ### Web search during review, opt-in and cited
 
 - `web_search: true` on a reviewer lets a Claude Code or Codex reviewer

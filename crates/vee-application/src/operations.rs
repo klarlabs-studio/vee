@@ -264,6 +264,8 @@ pub struct ReviewRequest<'a> {
     /// Pull requests and issues the change's description links to, sent to
     /// reviewers as untrusted context (ADR 0050).
     pub linked_items: Vec<vee_hosting::WorkItemSnapshot>,
+    /// Confluence or Notion page URLs to read as context (ADR 0055).
+    pub context_pages: Vec<String>,
 }
 
 /// Capture the requested scope, run the configured reviewers, and persist the review.
@@ -285,6 +287,14 @@ pub fn review(
             "offline mode prevents fetching work item context",
         ));
     }
+    if !request.context_pages.is_empty() && config.offline {
+        return Err(configuration_failure(
+            "offline mode prevents reading documentation pages",
+        ));
+    }
+    let documentation_pages =
+        crate::documentation::fetch_pages(config.documentation.as_ref(), &request.context_pages)
+            .map_err(usage_failure)?;
     // Every transport records the credential variable, so a later gate check
     // re-fetches the work item the same way whichever transport started the review.
     let hosting = crate::work_items::resolve_hosting(request.hosting, &config.hosting);
@@ -333,6 +343,7 @@ pub fn review(
             carried: request.carried,
             pull_request_history: request.pull_request_history.as_ref(),
             linked_items: request.linked_items,
+            documentation_pages,
         },
     )
     .map_err(anyhow::Error::msg)

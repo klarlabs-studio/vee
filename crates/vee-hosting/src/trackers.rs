@@ -34,7 +34,7 @@ pub fn parse_tracker_key(key: &str) -> Option<(String, u64)> {
     valid_project.then(|| (project.to_owned(), number))
 }
 
-fn checked_api_base(api_base: &str, what: &str) -> Result<Url, String> {
+pub(crate) fn checked_api_base(api_base: &str, what: &str) -> Result<Url, String> {
     let url = Url::parse(api_base).map_err(|error| format!("{what} API URL: {error}"))?;
     let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]"));
     if !(url.scheme() == "https" || url.scheme() == "http" && loopback)
@@ -51,7 +51,7 @@ fn checked_api_base(api_base: &str, what: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-fn client() -> Result<Client, String> {
+pub(crate) fn client() -> Result<Client, String> {
     Client::builder()
         .user_agent(crate::USER_AGENT)
         .timeout(Duration::from_secs(30))
@@ -60,7 +60,10 @@ fn client() -> Result<Client, String> {
         .map_err(|error| error.to_string())
 }
 
-fn bounded_json(response: reqwest::blocking::Response, what: &str) -> Result<Value, HostingError> {
+pub(crate) fn bounded_json(
+    response: reqwest::blocking::Response,
+    what: &str,
+) -> Result<Value, HostingError> {
     match response.status() {
         StatusCode::OK => {}
         StatusCode::NOT_FOUND => return Err(HostingError::NotFound),

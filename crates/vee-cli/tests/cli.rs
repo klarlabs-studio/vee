@@ -11042,6 +11042,149 @@ fn review_effort_flag_sets_the_runs_per_reviewer_and_is_recorded_in_the_config_d
     assert!(!rejected.status.success());
 }
 
+/// ADR 0055: `--context-page` reads a Confluence page from the configured
+/// site and sends its text to reviewers as untrusted context.
+#[cfg(unix)]
+#[test]
+fn a_review_reads_a_confluence_page_as_untrusted_context() {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let recorded = std::sync::Arc::clone(&requests);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut buffer = [0u8; 8192];
+            let read = stream.read(&mut buffer).unwrap();
+            let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+            let found = request.starts_with("GET /wiki/api/v2/pages/123?body-format=storage ");
+            recorded.lock().unwrap().push(request);
+            let (status, body) = if found {
+                (
+                    "200 OK",
+                    r#"{"id":"123","title":"Retry policy","body":{"storage":{"value":"<p>Retries use exponential backoff, at most 5 tries.</p>"}}}"#,
+                )
+            } else {
+                ("404 Not Found", "{}")
+            };
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "user.name=Vee test",
+                "-c",
+                "user.email=vee@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    let seen = root.join("seen.json");
+    let provider = root.join("provider");
+    fs::write(
+        &provider,
+        format!(
+            "#!/bin/sh\ncat > '{}'\nprintf '%s' '{{\"schema_version\":1,\"findings\":[]}}'\n",
+            seen.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(root.join("reviewer.md"), "Review the change.\n").unwrap();
+    fs::write(
+        root.join(".gitignore"),
+        "/.vee/\n/provider\n/reviewer.md\n/seen.json\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join(".vee.yaml"),
+        format!(
+            "version: 1\noffline: false\nreview:\n  include: ['**']\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\ndocumentation:\n  confluence: {{ host: acme.atlassian.net, api_base: 'http://{address}/', user_env: CONFLUENCE_EMAIL }}\n",
+            provider.display()
+        ),
+    )
+    .unwrap();
+    fs::write(root.join("retry.rs"), "pub fn tries() -> u32 { 3 }\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    fs::write(root.join("retry.rs"), "pub fn tries() -> u32 { 9 }\n").unwrap();
+
+    let page = "https://acme.atlassian.net/wiki/spaces/ENG/pages/123/Retry+policy";
+    let output = vee()
+        .args([
+            "review",
+            "--working-tree",
+            "--output",
+            "json",
+            "--context-page",
+            page,
+        ])
+        .env("CONFLUENCE_API_TOKEN", "secret")
+        .env("CONFLUENCE_EMAIL", "ana@example.com")
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let review: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+    assert_eq!(
+        review["documentation_context"][0]["title"], "Retry policy",
+        "{review:#}"
+    );
+    assert_eq!(review["documentation_context"][0]["url"], page);
+    assert_matches_schema(
+        &review,
+        include_str!("../../../schemas/review-output-v2.schema.json"),
+        "review",
+    );
+    let input = fs::read_to_string(&seen).unwrap();
+    assert!(input.contains("untrusted_documentation_context"), "{input}");
+    assert!(input.contains("at most 5 tries"), "{input}");
+    assert!(
+        requests.lock().unwrap()[0]
+            .to_ascii_lowercase()
+            .contains("authorization: basic "),
+        "the Cloud token is sent with the account email"
+    );
+
+    // A page on another site is refused before anything is sent.
+    let elsewhere = vee()
+        .args(["review", "--working-tree", "--context-page"])
+        .arg("https://other.atlassian.net/wiki/spaces/ENG/pages/123/x")
+        .env("CONFLUENCE_API_TOKEN", "secret")
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(!elsewhere.status.success());
+    assert!(
+        String::from_utf8_lossy(&elsewhere.stderr)
+            .contains("not on the configured Confluence site"),
+        "{}",
+        String::from_utf8_lossy(&elsewhere.stderr)
+    );
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
 /// Issue #95: a change with source and a screenshot fails closed under the
 /// default scope, and completes when the screenshot directory is excluded.
 #[cfg(unix)]

@@ -493,6 +493,22 @@
       "enum": ["low", "medium", "high"],
       "description": "The effort `vee review --effort` applied to every reviewer; a gate check reapplies it."
     },
+    "documentation_context": {
+      "type": "array",
+      "description": "Documentation pages reviewers read with --context-page (ADR 0055). Context only: never part of the gate.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["provider", "url", "title", "truncated", "content_digest"],
+        "properties": {
+          "provider": { "enum": ["confluence", "notion"] },
+          "url": { "type": "string" },
+          "title": { "type": "string" },
+          "truncated": { "type": "boolean" },
+          "content_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+        }
+      }
+    },
     "repository_index_digest": {
       "type": "string",
       "description": "Digest of the local repository index whose cross-repository references reviewers received (ADR 0053)."

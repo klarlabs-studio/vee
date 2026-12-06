@@ -501,6 +501,7 @@ fn run_review(
             carried: None,
             pull_request_history: None,
             linked_items: Vec::new(),
+            context_pages: Vec::new(),
         },
         Some(cancellation),
     )

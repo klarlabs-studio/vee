@@ -413,6 +413,8 @@ pub struct ReviewRunOptions<'a> {
     /// Pull requests and issues the change's description links to, sent to
     /// reviewers as untrusted context (ADR 0050).
     pub linked_items: Vec<vee_hosting::WorkItemSnapshot>,
+    /// Documentation pages named with `--context-page` (ADR 0055).
+    pub documentation_pages: Vec<vee_hosting::documents::DocumentPage>,
 }
 
 #[derive(Clone)]

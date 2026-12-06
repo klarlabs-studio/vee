@@ -1,0 +1,51 @@
+# ADR 0055: Documentation pages as review context
+
+- **Status:** Accepted
+- **Date:** 2026-12-06
+
+## Context
+
+The intent behind a change often lives outside the repository: a design
+note, a runbook, an architecture decision in Confluence or Notion. Hosted
+reviewers connect to these and read the pages a team points them at. Vee
+reads work items (ADR 0033) and linked pull requests (ADR 0050), but no
+documentation.
+
+## Decision
+
+**Named pages only.** `vee review --context-page URL`, up to five, reads
+each page once and sends its text to reviewers. Vee does not crawl or
+search a space.
+
+**Configured sources.** `.vee.yaml` names them under `documentation`:
+
+- `confluence`: the site's host, and optionally its API base and the
+  variables holding the token (`CONFLUENCE_API_TOKEN`) and, for Confluence
+  Cloud, the account email. With an email Vee reads the Cloud v2 pages API
+  with basic authentication; without one, the Data Center content API with
+  a personal access token.
+- `notion`: the variable holding an integration token (`NOTION_TOKEN`).
+  Vee reads the page and its first 100 blocks from `api.notion.com`.
+
+A Confluence URL on any other host is refused before a request is made, so
+a token only goes to the site it belongs to. Offline mode refuses
+`--context-page`.
+
+**Untrusted and bounded.** Page text is kept as plain text, at most 64 KiB
+per page and 16 KiB per page in a reviewer request, marked
+`untrusted_documentation_context`. The review records each page's URL,
+title, provider and digest under `documentation_context`. A page that
+cannot be read fails the review: one someone asked for is not silently
+left out.
+
+**The gate is unchanged.** Pages are context; findings still rest on the
+change.
+
+## Consequences
+
+- Reviewers can check a change against the design or runbook it should
+  follow.
+- Pages are read at review time; a later edit to a page is a different
+  digest, not a stale review.
+- Real-account acceptance against Confluence and Notion is the owner's;
+  the adapters are covered by HTTP fixture tests.

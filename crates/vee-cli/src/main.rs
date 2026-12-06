@@ -268,6 +268,10 @@ enum Command {
         /// Attach hosting issue context as untrusted, digest-bound reviewer input (OWNER/REPO#NUMBER).
         #[arg(long, value_name = "OWNER/REPO#NUMBER")]
         work_item: Option<String>,
+        /// Read a Confluence or Notion page as untrusted reviewer context; repeat
+        /// for up to five. The site is named under `documentation` in .vee.yaml.
+        #[arg(long = "context-page", value_name = "URL")]
+        context_pages: Vec<String>,
         /// Git hosting provider for --work-item context.
         #[arg(long, value_parser = ["github", "gitlab", "azure-devops"])]
         hosting_provider: Option<String>,
@@ -2818,6 +2822,7 @@ fn run() -> Result<u8> {
             reviewer_ids,
             effort,
             work_item,
+            context_pages,
             hosting_provider,
             hosting_host,
             hosting_api_base,
@@ -2852,6 +2857,7 @@ fn run() -> Result<u8> {
                     carried: None,
                     pull_request_history: None,
                     linked_items: Vec::new(),
+                    context_pages,
                 },
                 None,
             );

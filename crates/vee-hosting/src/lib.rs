@@ -14,6 +14,7 @@ pub mod azure_devops;
 pub mod bitbucket;
 pub mod bitbucket_data_center;
 pub mod conversation;
+pub mod documents;
 pub mod gerrit;
 pub mod github;
 pub mod gitlab;

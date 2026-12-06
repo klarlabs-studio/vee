@@ -3544,6 +3544,10 @@ pub struct RepositoryConfig {
     /// Jira or Linear (ADR 0033). Absent, work items come from `hosting`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_items: Option<WorkItemsConfig>,
+    /// Where `--context-page` reads documentation pages: Confluence and
+    /// Notion (ADR 0055).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub documentation: Option<DocumentationConfig>,
     /// Guards on when a passing change is eligible for approval without a
     /// human. Absent when unset, so existing configuration digests stay the same.
     #[serde(default, skip_serializing_if = "ApprovalConfig::is_unset")]
@@ -3783,9 +3787,47 @@ pub struct HostingConfig {
     #[serde(default)]
     pub username: Option<String>,
 }
+/// Documentation sources for `--context-page` (ADR 0055). Secrets are read
+/// from the named environment variables.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DocumentationConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confluence: Option<ConfluenceConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notion: Option<NotionConfig>,
+}
+
+/// A Confluence site whose pages reviewers may read.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ConfluenceConfig {
+    /// The site, such as `acme.atlassian.net`; page URLs must be on it.
+    pub host: String,
+    /// API base; `https://HOST/` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_base: Option<String>,
+    /// Variable holding the API token; `CONFLUENCE_API_TOKEN` by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_env: Option<String>,
+    /// Confluence Cloud: variable holding the account email. Without it,
+    /// the token is sent as a Data Center personal access token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_env: Option<String>,
+}
+
+/// Notion pages shared with an integration.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct NotionConfig {
+    /// Variable holding the integration token; `NOTION_TOKEN` by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_env: Option<String>,
+}
+
 /// An issue tracker for `--work-item` (ADR 0033). Secrets are read from the
 /// named environment variables.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct WorkItemsConfig {
     /// `jira` or `linear`.
