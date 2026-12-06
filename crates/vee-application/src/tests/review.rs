@@ -103,6 +103,7 @@ fn source_evidence_marks_unchanged_finding_lines_as_unknown() {
             rule_attributions: Vec::new(),
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         },
         vee_core::Finding {
             suggestion: None,
@@ -120,6 +121,7 @@ fn source_evidence_marks_unchanged_finding_lines_as_unknown() {
             rule_attributions: Vec::new(),
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         },
     ];
 
@@ -196,6 +198,7 @@ fn invalid_finding_line_preserves_other_source_evidence_and_is_reported() {
         rule_attributions: Vec::new(),
         sample_agreement: None,
         advisory: false,
+        sources: Vec::new(),
     };
     let mut findings = vec![make_finding("valid", 1), make_finding("invalid", 292)];
 
@@ -240,6 +243,7 @@ fn legacy_review_without_policy_findings_falls_back_to_display_findings() {
         rule_attributions: Vec::new(),
         sample_agreement: None,
         advisory: false,
+        sources: Vec::new(),
     };
     let evidence = Evidence {
         id: "ev_legacy_source".into(),
@@ -1486,6 +1490,7 @@ fn reviewer_scope_globs_match_and_exclude_paths() {
         sample_grouping: None,
         min_effort: None,
         skipped_below_min_effort: false,
+        web_search: false,
     };
 
     assert!(reviewer_path_is_included("src/lib.rs", &reviewer));
@@ -1540,6 +1545,7 @@ fn reviewer_context_manifest_distinguishes_supplied_filtered_and_omitted_paths()
         sample_grouping: None,
         min_effort: None,
         skipped_below_min_effort: false,
+        web_search: false,
     };
     let context_files = vec![
         serde_json::json!({"path":"src/full.rs","content":"source", "base_content":"base", "truncated":false}),

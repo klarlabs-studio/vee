@@ -5958,6 +5958,7 @@ fn rule_candidate_report_uses_versioned_schema_and_does_not_mutate_policy() {
             rule_attributions: Vec::new(),
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         };
         store
             .save_review(
@@ -7316,6 +7317,7 @@ fn mcp_stdio_exposes_findings_tool_over_the_pinned_protocol() {
             rule_attributions: Vec::new(),
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         }],
     )
     .unwrap();
@@ -7336,6 +7338,7 @@ fn mcp_stdio_exposes_findings_tool_over_the_pinned_protocol() {
             rule_attributions: Vec::new(),
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         };
         db.save_review(
             &format!("rule-review-{index}"),
@@ -9256,6 +9259,113 @@ printf '%s' '{"schema_version":1,"findings":[]}'
             .contains("effective configuration changed"),
         "{check_value}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reviewer_with_web_search_runs_codex_with_search_and_keeps_cited_sources() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    let root = root.as_path();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "user.name=Vee test",
+                "-c",
+                "user.email=vee@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    fs::write(root.join("tracked.rs"), "fn main() {}\n").unwrap();
+    git(&["add", "tracked.rs"]);
+    git(&["commit", "-qm", "initial"]);
+    fs::write(
+        root.join("tracked.rs"),
+        "fn main() { std::env::home_dir(); }\n",
+    )
+    .unwrap();
+    fs::write(root.join("reviewer.md"), "Review correctness.\n").unwrap();
+    let args_log = dir.path().join("args.txt");
+    let prompt_log = dir.path().join("prompt.txt");
+    let provider = dir.path().join("fake-codex");
+    fs::write(
+        &provider,
+        format!(
+            r##"#!/bin/sh
+if [ "$1" = '--version' ]; then printf '%s\n' 'codex-cli 0.99.1-test'; exit 0; fi
+printf '%s\n' "$@" > '{}'
+cat > '{}'
+printf '%s\n' '{{"type":"item.completed","item":{{"type":"agent_message","text":"{{\"schema_version\":1,\"findings\":[{{\"category\":\"correctness\",\"severity\":\"medium\",\"confidence\":80,\"rationale\":\"home_dir is deprecated.\",\"path\":\"tracked.rs\",\"line\":1,\"sources\":[\"https://doc.rust-lang.org/std/env/fn.home_dir.html\",\"http://insecure.example/\"]}}]}}"}}}}' '{{"type":"turn.completed","usage":{{"input_tokens":40,"output_tokens":8}}}}'
+"##,
+            args_log.display(),
+            prompt_log.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+    let config = |web_search: &str| {
+        format!(
+            "version: 1\nproviders:\n  codex:\n    kind: codex_cli\n    executable: {}\n    model: test-model\nreviewers:\n  correctness:\n    provider: codex\n    instructions_file: reviewer.md\n{web_search}",
+            provider.display()
+        )
+    };
+    let review = || {
+        let output = vee()
+            .args(["review", "--working-tree", "--output", "json"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&output.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
+    };
+
+    // Off by default: no search flag, no instruction.
+    fs::write(root.join(".vee.yaml"), config("")).unwrap();
+    review();
+    let args = fs::read_to_string(&args_log).unwrap();
+    assert_eq!(args.lines().next(), Some("exec"), "{args}");
+    let prompt = fs::read_to_string(&prompt_log).unwrap();
+    assert!(!prompt.contains("web_search"), "{prompt}");
+    assert!(
+        !prompt.contains("\"sources\""),
+        "a reviewer without web search is not offered sources"
+    );
+
+    fs::write(root.join(".vee.yaml"), config("    web_search: true\n")).unwrap();
+    let result = review();
+    let args = fs::read_to_string(&args_log).unwrap();
+    assert_eq!(
+        args.lines().take(2).collect::<Vec<_>>(),
+        ["--search", "exec"],
+        "{args}"
+    );
+    let prompt = fs::read_to_string(&prompt_log).unwrap();
+    assert!(prompt.contains("web_search"), "{prompt}");
+    assert!(prompt.contains("\"sources\""), "{prompt}");
+    let findings = vee()
+        .args(["findings", "list", "--output", "json"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let findings = String::from_utf8_lossy(&findings.stdout);
+    assert!(
+        findings.contains("https://doc.rust-lang.org/std/env/fn.home_dir.html"),
+        "{findings}\n{result:#}"
+    );
+    assert!(!findings.contains("insecure.example"), "{findings}");
 }
 
 #[cfg(unix)]

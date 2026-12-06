@@ -89,6 +89,15 @@
               "additionalProperties": false
             }
           },
+          "sources": {
+            "type": "array",
+            "maxItems": 5,
+            "description": "https URLs of the web pages the reviewer cited for this finding (ADR 0054).",
+            "items": {
+              "type": "string",
+              "maxLength": 2048
+            }
+          },
           "suggestion": {
             "type": "object",
             "description": "A reviewer's replacement for lines line..=end_line of the finding's file, published as a committable suggestion where the host supports one. Absent when the reviewer gave none or it could not be used.",

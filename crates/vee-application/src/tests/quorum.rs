@@ -23,6 +23,7 @@ fn record(index: usize, reviewer: &str, reported: u32, samples: u32) -> vee_core
                 quorum: samples / 2 + 1,
             }),
             advisory: false,
+            sources: Vec::new(),
         },
         assessments: vec![],
         status: vee_core::FindingStatus::Open,

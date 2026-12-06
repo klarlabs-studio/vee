@@ -144,6 +144,7 @@ pub fn run_provider_task(
         reasoning_effort: provider.reasoning_effort,
         sample: None,
         exploration: None,
+        web_search: false,
     };
     let result = provider_adapter.execute(&request, None)?;
     if result.exit_code != Some(0) {
@@ -1120,8 +1121,6 @@ pub(crate) fn execute_claude_cli(
         CLAUDE_REVIEW_SETTINGS.into(),
         "--permission-mode".into(),
         "plan".into(),
-        "--tools".into(),
-        "".into(),
         "--print".into(),
         "--output-format".into(),
         "json".into(),
@@ -1136,9 +1135,10 @@ pub(crate) fn execute_claude_cli(
         args.push("--effort".into());
         args.push(effort.as_str().into());
     }
-    if let Some(exploration) = &request.exploration {
-        args.extend(claude_exploration_args(exploration));
-    }
+    args.extend(claude_tool_args(
+        request.web_search,
+        request.exploration.as_ref(),
+    ));
     // The prompt carries the whole review payload. As an argument it hits the
     // OS limit (128 KiB per argument on Linux, 1 MiB in total on macOS);
     // `claude --print` reads it from stdin instead.
@@ -1157,6 +1157,7 @@ pub(crate) fn execute_claude_cli(
         reasoning_effort: None,
         sample: None,
         exploration: None,
+        web_search: false,
     };
     let mut result = vee_process::execute_provider_reporting_exit(&claude_request, cancellation)?;
     // On failure the CLI still prints its JSON envelope, whose `result` says
@@ -1191,6 +1192,45 @@ pub(crate) fn execute_claude_cli(
         .then_some(usage)
     });
     Ok(result)
+}
+
+/// Built-in Claude CLI tools a reviewer with web search may use (ADR 0054).
+pub(crate) const CLAUDE_WEB_TOOLS: [&str; 2] = ["WebSearch", "WebFetch"];
+
+/// The Claude CLI's built-in tools and permissions for a review: none, or
+/// only the web tools with `web_search`, plus the snapshot server's tools
+/// with exploration (ADR 0017).
+pub(crate) fn claude_tool_args(
+    web_search: bool,
+    exploration: Option<&vee_core::ExplorationLaunch>,
+) -> Vec<String> {
+    let web: &[&str] = if web_search { &CLAUDE_WEB_TOOLS } else { &[] };
+    let mut args = vec!["--tools".to_owned(), web.join(",")];
+    let mut allowed: Vec<String> = Vec::new();
+    if let Some(exploration) = exploration {
+        let mut exploring = claude_exploration_args(exploration);
+        // The last two are `--allowedTools` and its list, merged below.
+        if let Some(tools) = exploring.pop() {
+            allowed.push(tools);
+        }
+        exploring.pop();
+        args.extend(exploring);
+    }
+    allowed.extend(web.iter().map(|tool| (*tool).to_owned()));
+    if !allowed.is_empty() {
+        args.push("--allowedTools".into());
+        args.push(allowed.join(","));
+    }
+    args
+}
+
+/// Codex CLI arguments that come before `exec`: `--search` with web search.
+pub(crate) fn codex_leading_args(web_search: bool) -> Vec<String> {
+    if web_search {
+        vec!["--search".into()]
+    } else {
+        Vec::new()
+    }
 }
 
 /// Claude CLI arguments that make Vee's snapshot server the reviewer's only
@@ -1319,6 +1359,7 @@ pub(crate) fn execute_antigravity_cli(
         reasoning_effort: None,
         sample: None,
         exploration: None,
+        web_search: false,
     };
     let mut result = vee_process::execute_provider_reporting_exit(&agy_request, cancellation)?;
     let envelope = serde_json::from_slice::<serde_json::Value>(&result.stdout).ok();
@@ -1439,6 +1480,7 @@ pub(crate) fn execute_gemini_cli(
         reasoning_effort: None,
         sample: None,
         exploration: None,
+        web_search: false,
     };
     let mut result = vee_process::execute_provider_reporting_exit(&gemini_request, cancellation)?;
     if result.exit_code != Some(0) {
@@ -1567,7 +1609,8 @@ pub(crate) fn execute_codex_cli(
     serde_json::to_writer(schema_file.as_file(), &schema)
         .map_err(|error| format!("writing temporary Codex schema: {error}"))?;
 
-    let mut args = vec![
+    let mut args = codex_leading_args(request.web_search);
+    args.extend([
         "exec".to_string(),
         "--json".to_string(),
         "--ephemeral".to_string(),
@@ -1577,7 +1620,7 @@ pub(crate) fn execute_codex_cli(
         "read-only".to_string(),
         "--output-schema".to_string(),
         schema_file.path().to_string_lossy().into_owned(),
-    ];
+    ]);
     if let Some(model) = &request.model {
         args.push("--model".into());
         args.push(model.clone());
@@ -1603,6 +1646,7 @@ pub(crate) fn execute_codex_cli(
         reasoning_effort: None,
         sample: None,
         exploration: None,
+        web_search: false,
     };
     let mut result = vee_process::execute_provider_reporting_exit(&codex_request, cancellation)?;
     if result.exit_code != Some(0) {
@@ -1744,6 +1788,7 @@ pub(crate) fn probe_provider_version(
             reasoning_effort: None,
             sample: None,
             exploration: None,
+            web_search: false,
         },
         cancellation,
     )?;

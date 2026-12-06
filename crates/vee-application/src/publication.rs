@@ -165,11 +165,12 @@ pub fn finding_thread(
         line: u64::from(line),
         side: DiffSide::New,
         body: format!(
-            "**{:?} · {}** (confidence: {}%)\n\n{}\n\nVee finding `{}` · snapshot `{}`",
+            "**{:?} · {}** (confidence: {}%)\n\n{}{}\n\nVee finding `{}` · snapshot `{}`",
             finding.severity,
             finding.category,
             finding.confidence.unwrap_or(0),
             finding.rationale,
+            sources_line(&finding.sources),
             finding.id,
             snapshot_id
         ),
@@ -177,6 +178,19 @@ pub fn finding_thread(
         snapshot_id: snapshot_id.to_owned(),
         idempotency_key: format!("{key_prefix}:{}", finding.fingerprint),
     }
+}
+
+/// The pages a finding cites, as autolinks (ADR 0054); empty without any.
+fn sources_line(sources: &[String]) -> String {
+    if sources.is_empty() {
+        return String::new();
+    }
+    let links: Vec<String> = sources
+        .iter()
+        // Sources are https URLs; drop any character that could end an autolink.
+        .map(|source| format!("<{}>", source.replace(['<', '>', ' '], "")))
+        .collect();
+    format!("\n\nSources: {}", links.join(", "))
 }
 
 /// Add each finding's history line to its thread, before Vee's trailer.
@@ -542,6 +556,42 @@ where
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_thread_lists_the_pages_its_finding_cites() {
+        let mut finding = Finding {
+            suggestion: None,
+            id: "f".into(),
+            fingerprint: "sha256:f".into(),
+            category: "correctness".into(),
+            severity: Severity::Medium,
+            confidence: Some(80),
+            rationale: "home_dir is deprecated.".into(),
+            path: Some("src/lib.rs".into()),
+            line: Some(1),
+            provenance: "model_inference".into(),
+            reviewer_ids: vec![],
+            evidence_ids: vec![],
+            rule_attributions: vec![],
+            sample_agreement: None,
+            advisory: false,
+            sources: vec!["https://doc.rust-lang.org/std/env/fn.home_dir.html".into()],
+        };
+        let pull_request = PullRequestRef {
+            repository: vee_hosting::RepositoryRef {
+                host: "github.com".into(),
+                full_name: "o/r".into(),
+            },
+            number: 1,
+        };
+        let body = finding_thread(&finding, "src/lib.rs", 1, &pull_request, "s", "k").body;
+        assert!(
+            body.contains("home_dir is deprecated.\n\nSources: <https://doc.rust-lang.org/std/env/fn.home_dir.html>\n\nVee finding"),
+            "{body}"
+        );
+        finding.sources.clear();
+        let body = finding_thread(&finding, "src/lib.rs", 1, &pull_request, "s", "k").body;
+        assert!(!body.contains("Sources:"), "{body}");
+    }
 
     #[test]
     fn threads_vee_published_are_read_back_and_resolved_when_no_longer_reported() {
@@ -595,6 +645,7 @@ mod tests {
             rule_attributions: vec![],
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         };
         let pull_request = PullRequestRef {
             repository: vee_hosting::RepositoryRef {
@@ -658,6 +709,7 @@ mod tests {
             rule_attributions: vec![],
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         };
         let published = findings_for_publication(
             &[
@@ -705,6 +757,7 @@ mod tests {
             rule_attributions: Vec::new(),
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         }
     }
 

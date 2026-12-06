@@ -464,6 +464,10 @@ pub struct Finding {
     /// suggestion a person can commit. Not part of the finding's identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggestion: Option<FindingSuggestion>,
+    /// Web pages the reviewer cited for this finding (ADR 0054). Not part of
+    /// the finding's identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
 }
 
 /// Replace lines `line..=end_line` of the finding's file with `replacement`.
@@ -582,6 +586,9 @@ pub struct ProviderFinding {
     pub rule_attributions: Vec<ProviderRuleAttribution>,
     #[serde(default)]
     pub suggestion: Option<ProviderSuggestion>,
+    /// Web pages the finding relies on (ADR 0054); filtered on normalization.
+    #[serde(default)]
+    pub sources: Vec<String>,
 }
 
 /// Untrusted replacement text from a reviewer for the finding's lines.
@@ -828,6 +835,29 @@ pub fn fingerprint(category: &str, path: Option<&str>, anchor: &str) -> String {
 
 /// Normalize untrusted provider output into model-inference findings.
 /// Providers cannot self-assert static or reproduced evidence and cannot choose identity hashes.
+/// Most sources one finding keeps, and the longest source kept (ADR 0054).
+pub const MAX_FINDING_SOURCES: usize = 5;
+pub const MAX_SOURCE_CHARS: usize = 2_048;
+
+/// A finding's cited sources: distinct `https` URLs, in order, at most
+/// [`MAX_FINDING_SOURCES`]. Anything else is dropped.
+fn cited_sources(sources: Vec<String>) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for source in sources {
+        let source = source.trim();
+        let valid = source.chars().count() <= MAX_SOURCE_CHARS
+            && url::Url::parse(source)
+                .is_ok_and(|url| url.scheme() == "https" && url.host_str().is_some());
+        if valid && !kept.iter().any(|existing| existing == source) {
+            kept.push(source.to_owned());
+        }
+        if kept.len() == MAX_FINDING_SOURCES {
+            break;
+        }
+    }
+    kept
+}
+
 pub fn normalize_provider_findings(
     findings: Vec<Finding>,
     repository_root: &Path,
@@ -848,6 +878,7 @@ where
     use std::path::Component;
     let mut normalized = Vec::with_capacity(findings.len());
     for mut finding in findings {
+        finding.sources = cited_sources(std::mem::take(&mut finding.sources));
         if finding.category.trim().is_empty() || finding.rationale.trim().is_empty() {
             return Err("provider finding must include category and rationale".into());
         }
@@ -963,6 +994,7 @@ where
                 }
                 _ => None,
             },
+            sources: finding.sources,
         })
         .collect();
     normalize_provider_findings_with_anchor(findings, repository_root, resolve_anchor)
@@ -1430,6 +1462,7 @@ mod tests {
             rule_attributions: Vec::new(),
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         }
     }
 
@@ -2313,6 +2346,36 @@ mod tests {
     }
 
     #[test]
+    fn provider_findings_keep_only_https_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut candidate = finding("id", Severity::High, Some(80));
+        candidate.rationale = "uses a deprecated API".into();
+        candidate.sources = vec![
+            "https://docs.example.com/api#deprecated".into(),
+            "http://insecure.example.com/".into(),
+            "javascript:alert(1)".into(),
+            format!("https://example.com/{}", "a".repeat(MAX_SOURCE_CHARS)),
+            "https://docs.example.com/api#deprecated".into(),
+            "https://a.example/".into(),
+            "https://b.example/".into(),
+            "https://c.example/".into(),
+            "https://d.example/".into(),
+            "https://e.example/".into(),
+        ];
+        let output = normalize_provider_findings(vec![candidate], dir.path()).unwrap();
+        assert_eq!(
+            output[0].sources,
+            [
+                "https://docs.example.com/api#deprecated",
+                "https://a.example/",
+                "https://b.example/",
+                "https://c.example/",
+                "https://d.example/",
+            ]
+        );
+    }
+
+    #[test]
     fn provider_findings_reject_invalid_confidence_and_paths() {
         let dir = tempfile::tempdir().unwrap();
         let mut candidate = finding("id", Severity::High, Some(101));
@@ -3044,6 +3107,7 @@ policy_profiles:
             ("  r: { provider: cli, instructions_file: r.md, effort: low, sample_quorum: 1 }\n", "reviewer r sets sample_quorum without samples"),
             ("  r: { provider: cli, instructions_file: r.md, effort: medium, sample_quorum: 4 }\n", "reviewer r sample_quorum must be 1..=3"),
             ("  r: { provider: cli, instructions_file: r.md, effort: max }\n", "unknown variant"),
+            ("  r: { provider: cli, instructions_file: r.md, web_search: true }\n", "reviewer r web_search needs a claude_cli or codex_cli provider"),
         ] {
             write(reviewers);
             let error = RepositoryConfig::load(&file).unwrap_err();
@@ -3992,6 +4056,10 @@ pub struct ReviewerConfig {
     /// Advisory reviewers report findings that are shown but never block the gate.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub advisory: bool,
+    /// Let the reviewer search the web through its provider, citing the
+    /// pages its findings rely on (ADR 0054). Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub web_search: bool,
     /// How hard the reviewer works: a preset for `samples`. Mutually exclusive with `samples`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<ReviewEffort>,
@@ -5031,6 +5099,21 @@ impl RepositoryConfig {
             if reviewer.instructions_file.trim().is_empty() {
                 return Err(format!("reviewer {id} has an empty instructions_file"));
             }
+            if reviewer.web_search {
+                if !matches!(
+                    config.providers[&reviewer.provider].kind,
+                    ProviderKind::ClaudeCli | ProviderKind::CodexCli
+                ) {
+                    return Err(format!(
+                        "reviewer {id} web_search needs a claude_cli or codex_cli provider; other providers have no search Vee can turn on"
+                    ));
+                }
+                if config.offline {
+                    return Err(format!(
+                        "offline mode rejects reviewer {id} with web_search"
+                    ));
+                }
+            }
             if reviewer.strategy == ReviewStrategy::Focused
                 && config.providers[&reviewer.provider].kind != ProviderKind::OllamaNative
             {
@@ -5249,6 +5332,9 @@ pub struct ProviderRequest {
     /// The snapshot tool server a CLI reviewer may start (ADR 0017); absent
     /// when exploration is off or the provider cannot use it.
     pub exploration: Option<ExplorationLaunch>,
+    /// Let the provider's own web search run (ADR 0054); only the Claude
+    /// Code and Codex CLIs accept it.
+    pub web_search: bool,
 }
 
 /// How a reviewer CLI starts Vee's snapshot tool server.

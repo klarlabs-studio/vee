@@ -445,6 +445,7 @@ mod tests {
             sample_agreement: None,
             advisory: false,
             suggestion: None,
+            sources: Vec::new(),
         }
     }
 

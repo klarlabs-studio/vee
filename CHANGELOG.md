@@ -6,6 +6,16 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Web search during review, opt-in and cited
+
+- `web_search: true` on a reviewer lets a Claude Code or Codex reviewer
+  use its own web search (Claude Code's `WebSearch`/`WebFetch` tools,
+  Codex's `--search`). It is off by default, refused for other providers
+  and in offline mode, and part of the configuration digest (ADR 0054).
+- Reviewers cite the pages a finding relies on in `sources`; Vee keeps up
+  to five distinct `https` URLs per finding, and pull request threads list
+  them. Sources never affect the gate.
+
 ### Review sessions: reading order, notes and HTML
 
 - `vee reviews session` adds `reading_order`: blocking changes first, then

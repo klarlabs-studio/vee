@@ -769,6 +769,7 @@ mod tests {
             reasoning_effort: None,
             sample: None,
             exploration: None,
+            web_search: false,
         };
         let _result = execute_provider(&ok).unwrap();
         assert!(!working_dir.path().join("provider-relative-file").exists());
@@ -787,6 +788,7 @@ mod tests {
             reasoning_effort: None,
             sample: None,
             exploration: None,
+            web_search: false,
         };
         assert!(execute_provider(&too_small)
             .unwrap_err()
@@ -813,6 +815,7 @@ mod tests {
             reasoning_effort: None,
             sample: None,
             exploration: None,
+            web_search: false,
         };
         let result = execute_provider(&request).unwrap();
         let output = String::from_utf8(result.stdout).unwrap();
@@ -858,6 +861,7 @@ mod tests {
             reasoning_effort: None,
             sample: None,
             exploration: None,
+            web_search: false,
         })
         .unwrap();
 
@@ -895,6 +899,7 @@ mod tests {
             reasoning_effort: None,
             sample: None,
             exploration: None,
+            web_search: false,
         })
         .unwrap_err();
 
@@ -927,6 +932,7 @@ mod tests {
             reasoning_effort: None,
             sample: None,
             exploration: None,
+            web_search: false,
         };
         let error = execute_provider_cancellable(&request, Some(&cancellation)).unwrap_err();
         cancel_thread.join().unwrap();
@@ -959,6 +965,7 @@ mod tests {
             reasoning_effort: None,
             sample: None,
             exploration: None,
+            web_search: false,
         };
         assert!(execute_provider(&request)
             .unwrap_err()
@@ -1002,6 +1009,7 @@ mod tests {
             reasoning_effort: None,
             sample: None,
             exploration: None,
+            web_search: false,
         };
         assert!(execute_provider_cancellable(&request, Some(&cancellation))
             .unwrap_err()

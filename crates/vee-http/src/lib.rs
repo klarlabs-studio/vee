@@ -1536,6 +1536,7 @@ mod tests {
                 }],
                 sample_agreement: None,
                 advisory: false,
+                sources: Vec::new(),
             })
             .collect::<Vec<_>>();
         store
@@ -1684,6 +1685,7 @@ mod tests {
             }],
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         };
         store
             .save_review(
@@ -2017,6 +2019,7 @@ mod tests {
                     rule_attributions: Vec::new(),
                     sample_agreement: None,
                     advisory: false,
+                    sources: Vec::new(),
                 }],
             )
             .unwrap();
@@ -2204,6 +2207,7 @@ mod tests {
             rule_attributions: Vec::new(),
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         };
         saved_fixture_review(
             root,
@@ -2294,6 +2298,7 @@ mod tests {
             rule_attributions: Vec::new(),
             sample_agreement: None,
             advisory: false,
+            sources: Vec::new(),
         };
         let review = ReviewResult {
             standards_digest: None,

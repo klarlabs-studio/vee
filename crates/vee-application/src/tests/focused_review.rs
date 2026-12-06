@@ -1,10 +1,18 @@
 use super::*;
 
+/// The output schema as a focused reviewer receives it: focused reviewers
+/// run on local models, which have no web search, so it has no `sources`.
 fn findings_schema() -> serde_json::Value {
-    serde_json::from_str(include_str!(
+    let mut schema: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../schemas/provider-findings-v1.schema.json"
     ))
-    .unwrap()
+    .unwrap();
+    schema
+        .pointer_mut("/properties/findings/items/properties")
+        .and_then(serde_json::Value::as_object_mut)
+        .unwrap()
+        .remove("sources");
+    schema
 }
 
 fn review_input(files: serde_json::Value) -> serde_json::Value {
