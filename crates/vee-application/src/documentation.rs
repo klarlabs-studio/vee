@@ -1,6 +1,7 @@
 //! Documentation pages as review context (ADR 0055): `--context-page URL`
-//! reads a Confluence or Notion page named in `.vee.yaml`'s `documentation`
-//! and sends its text to reviewers as untrusted context.
+//! reads a Confluence or Notion page, or a Figma frame, named in
+//! `.vee.yaml`'s `documentation` and sends its text to reviewers as
+//! untrusted context.
 
 use serde::{Deserialize, Serialize};
 use vee_core::DocumentationConfig;
@@ -9,6 +10,7 @@ use vee_hosting::documents::{DocumentPage, PageRef};
 /// Pages one review may read.
 pub const MAX_CONTEXT_PAGES: usize = 5;
 const NOTION_API: &str = "https://api.notion.com/";
+const FIGMA_API: &str = "https://api.figma.com/";
 
 /// What a review records about a page it read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,8 +50,16 @@ pub struct PageSource {
 /// The source of `url` under `config`. A URL on a host the configuration
 /// does not name is refused, so a token only goes where it belongs.
 pub fn page_source(config: Option<&DocumentationConfig>, url: &str) -> Result<PageSource, String> {
-    let reference = vee_hosting::documents::parse_page_url(url)
-        .ok_or_else(|| format!("{url} is not a Confluence or Notion page URL"))?;
+    let reference = vee_hosting::documents::parse_page_url(url).ok_or_else(|| {
+        let figma = url::Url::parse(url)
+            .ok()
+            .is_some_and(|parsed| matches!(parsed.host_str(), Some("figma.com" | "www.figma.com")));
+        if figma {
+            format!("{url} names no Figma frame; copy the frame's link, which carries node-id")
+        } else {
+            format!("{url} is not a Confluence page, Notion page or Figma frame URL")
+        }
+    })?;
     match reference {
         PageRef::Confluence { host, id } => {
             let confluence = config
@@ -96,19 +106,42 @@ pub fn page_source(config: Option<&DocumentationConfig>, url: &str) -> Result<Pa
                 page_id: id,
             })
         }
+        PageRef::Figma { file_key, node_id } => {
+            let figma = config
+                .and_then(|config| config.figma.as_ref())
+                .ok_or_else(|| {
+                    format!("{url} is a Figma frame; add documentation.figma to .vee.yaml")
+                })?;
+            Ok(PageSource {
+                provider: "figma",
+                host: "www.figma.com".into(),
+                api_base: FIGMA_API.into(),
+                token_env: figma
+                    .token_env
+                    .clone()
+                    .unwrap_or_else(|| "FIGMA_TOKEN".into()),
+                user_env: None,
+                page_id: format!("{file_key}/{node_id}"),
+            })
+        }
     }
 }
 
-/// Whether the token for `source` may be sent. Notion's goes only to its
-/// public API. A Confluence site is named by the shared repository
+/// Whether the token for `source` may be sent. Notion's and Figma's go only
+/// to their public APIs. A Confluence site is named by the shared repository
 /// configuration, and anyone can create one, so its host and API host must
 /// be listed in `VEE_HOSTING_HOSTS` by the person running Vee, as for Jira.
 pub fn check_destination(source: &PageSource, trusted: &[String]) -> Result<(), String> {
-    if source.provider == "notion" {
-        return if source.api_base == NOTION_API {
+    let public = match source.provider {
+        "notion" => Some(("Notion", NOTION_API)),
+        "figma" => Some(("Figma", FIGMA_API)),
+        _ => None,
+    };
+    if let Some((name, api)) = public {
+        return if source.api_base == api {
             Ok(())
         } else {
-            Err("a Notion token is only sent to https://api.notion.com/".into())
+            Err(format!("a {name} token is only sent to {api}"))
         };
     }
     let api_host = url::Url::parse(&source.api_base)
@@ -157,6 +190,15 @@ pub fn fetch_pages(
                         .get_page(&source.page_id, url)
                         .map_err(read)
                 }
+                "figma" => {
+                    let (file_key, node_id) = source
+                        .page_id
+                        .split_once('/')
+                        .ok_or_else(|| format!("{url}: no Figma file and node"))?;
+                    vee_hosting::documents::FigmaAdapter::new(&source.api_base, token)?
+                        .get_frame(file_key, node_id, url)
+                        .map_err(read)
+                }
                 _ => vee_hosting::documents::NotionAdapter::new(&source.api_base, token)?
                     .get_page(&source.page_id, url)
                     .map_err(read),
@@ -168,7 +210,7 @@ pub fn fetch_pages(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vee_core::{ConfluenceConfig, NotionConfig};
+    use vee_core::{ConfluenceConfig, FigmaConfig, NotionConfig};
 
     fn config() -> DocumentationConfig {
         DocumentationConfig {
@@ -179,7 +221,41 @@ mod tests {
                 user_env: Some("CONFLUENCE_EMAIL".into()),
             }),
             notion: Some(NotionConfig { token_env: None }),
+            figma: Some(FigmaConfig { token_env: None }),
         }
+    }
+
+    #[test]
+    fn a_figma_frame_is_read_only_through_figmas_api() {
+        let config = config();
+        let url = "https://www.figma.com/design/AbC123xyz/Checkout?node-id=12-34";
+        let source = page_source(Some(&config), url).unwrap();
+        assert_eq!(
+            source,
+            PageSource {
+                provider: "figma",
+                host: "www.figma.com".into(),
+                api_base: "https://api.figma.com/".into(),
+                token_env: "FIGMA_TOKEN".into(),
+                user_env: None,
+                page_id: "AbC123xyz/12:34".into(),
+            }
+        );
+        assert!(check_destination(&source, &[]).is_ok());
+        let mut elsewhere = source.clone();
+        elsewhere.api_base = "https://collector.example/".into();
+        assert!(check_destination(&elsewhere, &["collector.example".into()]).is_err());
+        let unconfigured = page_source(None, url).unwrap_err();
+        assert!(
+            unconfigured.contains("documentation.figma"),
+            "{unconfigured}"
+        );
+        let frameless = page_source(
+            Some(&config),
+            "https://www.figma.com/design/AbC123xyz/Checkout",
+        )
+        .unwrap_err();
+        assert!(frameless.contains("node-id"), "{frameless}");
     }
 
     #[test]

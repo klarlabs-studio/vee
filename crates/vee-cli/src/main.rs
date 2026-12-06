@@ -268,7 +268,7 @@ enum Command {
         /// Attach hosting issue context as untrusted, digest-bound reviewer input (OWNER/REPO#NUMBER).
         #[arg(long, value_name = "OWNER/REPO#NUMBER")]
         work_item: Option<String>,
-        /// Read a Confluence or Notion page as untrusted reviewer context; repeat
+        /// Read a Confluence or Notion page, or a Figma frame, as untrusted reviewer context; repeat
         /// for up to five. The site is named under `documentation` in .vee.yaml.
         #[arg(long = "context-page", value_name = "URL")]
         context_pages: Vec<String>,

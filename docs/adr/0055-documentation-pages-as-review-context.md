@@ -26,15 +26,23 @@ search a space.
   a personal access token.
 - `notion`: the variable holding an integration token (`NOTION_TOKEN`).
   Vee reads the page and its first 100 blocks from `api.notion.com`.
+- `figma`: the variable holding a personal access token (`FIGMA_TOKEN`).
+  A Figma link must name a frame (`node-id`); a whole file is too large to
+  be context. Vee reads that node from `api.figma.com` and keeps one line
+  per frame, group, component, instance or section (its type and name) and
+  per text layer (its name and words), depth first, at most 5,000. Shapes
+  and pixels are left out, so a design reviewer can check copy and
+  structure, not visual detail (amended 2026-12-06).
 
 **Credentials stay where they belong.** `.vee.yaml` is shared, so it may
 only name allowlisted variables (`CONFLUENCE_API_TOKEN`,
-`CONFLUENCE_EMAIL`, `NOTION_TOKEN` or a `VEE_` variable). A Confluence URL
+`CONFLUENCE_EMAIL`, `NOTION_TOKEN`, `FIGMA_TOKEN` or a `VEE_` variable). A Confluence URL
 on any other host than the configured site is refused before a request is
 made. Anyone can create an Atlassian site, so, as for Jira (ADR 0033),
 Vee sends a Confluence token only once the person running Vee lists the
 site, and any other API host, in `VEE_HOSTING_HOSTS`. Notion's token only
-goes to `https://api.notion.com/`. Offline mode refuses `--context-page`.
+goes to `https://api.notion.com/`, Figma's only to
+`https://api.figma.com/`. Offline mode refuses `--context-page`.
 
 **Untrusted and bounded.** Page text is kept as plain text, at most 64 KiB
 per page and 16 KiB per page in a reviewer request, marked
@@ -52,5 +60,5 @@ change.
   follow.
 - Pages are read at review time; a later edit to a page is a different
   digest, not a stale review.
-- Real-account acceptance against Confluence and Notion is the owner's;
+- Real-account acceptance against Confluence, Notion and Figma is the owner's;
   the adapters are covered by HTTP fixture tests.

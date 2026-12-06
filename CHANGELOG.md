@@ -6,6 +6,15 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Figma frames as review context
+
+- `vee review --context-page` also reads a Figma frame
+  (`https://www.figma.com/design/KEY/Name?node-id=12-34`) with `FIGMA_TOKEN`
+  once `.vee.yaml` has `documentation: { figma: {} }`: its layer names and
+  text, as untrusted context. The token goes only to `api.figma.com`. The
+  best-results guide gives an advisory design reviewer that checks a UI
+  change's copy and structure against the frame (ADR 0055).
+
 ### Monday.com work items
 
 - `work_items: { provider: monday }` reads a Monday.com board item by ID

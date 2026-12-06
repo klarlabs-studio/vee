@@ -1,4 +1,4 @@
-//! Documentation pages as review context (ADR 0055): Confluence and Notion,
+//! Documentation pages as review context (ADR 0055): Confluence, Notion and Figma,
 //! against fake hosts that answer by request line.
 
 use std::{
@@ -7,7 +7,9 @@ use std::{
     sync::{Arc, Mutex},
     thread,
 };
-use vee_hosting::documents::{parse_page_url, ConfluenceAdapter, NotionAdapter, PageRef};
+use vee_hosting::documents::{
+    parse_page_url, ConfluenceAdapter, FigmaAdapter, NotionAdapter, PageRef,
+};
 
 type Route = (&'static str, String);
 
@@ -87,7 +89,24 @@ fn page_urls_name_their_provider_and_page() {
             id: "01234567-89ab-cdef-0123-456789abcdef".into()
         })
     );
+    assert_eq!(
+        parse_page_url("https://www.figma.com/design/AbC123xyz/Checkout?node-id=12-34&t=x"),
+        Some(PageRef::Figma {
+            file_key: "AbC123xyz".into(),
+            node_id: "12:34".into()
+        })
+    );
+    assert_eq!(
+        parse_page_url("https://figma.com/file/AbC123xyz/Checkout?node-id=5%3A6"),
+        Some(PageRef::Figma {
+            file_key: "AbC123xyz".into(),
+            node_id: "5:6".into()
+        })
+    );
     for other in [
+        "https://www.figma.com/design/AbC123xyz/Checkout",
+        "https://www.figma.com/design/AbC123xyz/Checkout?node-id=../x",
+        "https://www.figma.com/community/file/123/x?node-id=1-2",
         "http://acme.atlassian.net/wiki/spaces/ENG/pages/1/x",
         "https://example.com/page",
         "https://www.notion.so/acme/no-id-here",
@@ -198,6 +217,60 @@ fn a_notion_page_is_read_from_its_title_and_blocks() {
         );
         assert!(request.contains("notion-version: 2022-06-28"), "{request}");
     }
+}
+
+#[test]
+fn a_figma_frame_is_read_as_its_layer_names_and_text() {
+    let body = r#"{"name":"Checkout","nodes":{"12:34":{"document":{
+        "id":"12:34","name":"Payment step","type":"FRAME","children":[
+            {"id":"1","name":"Title","type":"TEXT","characters":"Pay now"},
+            {"id":"2","name":"Card form","type":"GROUP","children":[
+                {"id":"3","name":"Error","type":"TEXT","characters":"Card declined. Try another card."},
+                {"id":"4","name":"Shape","type":"RECTANGLE"}
+            ]},
+            {"id":"5","name":"Confirm","type":"INSTANCE","children":[
+                {"id":"6","name":"Label","type":"TEXT","characters":"Confirm"}
+            ]}
+        ]}}}}"#;
+    let (address, requests) = fake_host(vec![(
+        "GET /v1/files/AbC123xyz/nodes?ids=12:34",
+        body.into(),
+    )]);
+    let adapter = FigmaAdapter::new(&format!("http://{address}/"), "figd_secret".into()).unwrap();
+    let page = adapter
+        .get_frame(
+            "AbC123xyz",
+            "12:34",
+            "https://www.figma.com/design/AbC123xyz/Checkout?node-id=12-34",
+        )
+        .unwrap();
+    assert_eq!(page.provider, "figma");
+    assert_eq!(page.page_id, "AbC123xyz/12:34");
+    assert_eq!(page.title, "Checkout: Payment step");
+    assert_eq!(
+        page.text,
+        "FRAME Payment step\nTEXT Title: Pay now\nGROUP Card form\nTEXT Error: Card declined. Try another card.\nINSTANCE Confirm\nTEXT Label: Confirm"
+    );
+    assert!(!page.truncated);
+    let request = requests.lock().unwrap()[0].to_ascii_lowercase();
+    assert!(request.contains("x-figma-token: figd_secret"), "{request}");
+    assert!(!request.contains("authorization:"), "{request}");
+}
+
+#[test]
+fn a_figma_node_the_file_does_not_hold_is_an_error() {
+    let (address, _) = fake_host(vec![(
+        "GET /v1/files/AbC123xyz/nodes?ids=9:9",
+        r#"{"name":"Checkout","nodes":{"9:9":null}}"#.into(),
+    )]);
+    let adapter = FigmaAdapter::new(&format!("http://{address}/"), "t".into()).unwrap();
+    let error = adapter
+        .get_frame("AbC123xyz", "9:9", "u")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("9:9"), "{error}");
+    assert!(adapter.get_frame("../x", "1:2", "u").is_err());
+    assert!(adapter.get_frame("AbC123xyz", "1:2&ids=3", "u").is_err());
 }
 
 #[test]

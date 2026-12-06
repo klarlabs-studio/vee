@@ -2841,6 +2841,37 @@ policy_profiles:
         }
     }
 
+    /// The design reviewer the best-results guide gives is a valid
+    /// configuration, so the guide cannot drift from what Vee accepts.
+    #[test]
+    fn the_guides_design_reviewer_recipe_loads() {
+        let guide = include_str!("../../../docs/guides/best-results.md");
+        let section = guide
+            .split("## Check a UI change against its design")
+            .nth(1)
+            .expect("the guide has the design reviewer section");
+        let yaml = section
+            .split("```yaml\n")
+            .nth(1)
+            .and_then(|rest| rest.split("```").next())
+            .expect("the section has a YAML block");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("design.md"), "Compare.\n").unwrap();
+        let file = dir.path().join(".vee.yaml");
+        std::fs::write(
+            &file,
+            format!(
+                "version: 1\nproviders:\n  default: {{ kind: cli, executable: provider }}\ndocumentation: {{ figma: {{}} }}\n{}",
+                yaml.replace(".vee/reviewers/design.md", "design.md")
+            ),
+        )
+        .unwrap();
+        let config = RepositoryConfig::load(&file).unwrap();
+        let design = &config.reviewers["design"];
+        assert!(design.advisory);
+        assert!(config.documentation.unwrap().figma.is_some());
+    }
+
     #[test]
     fn documentation_names_only_documentation_credentials() {
         let dir = tempfile::tempdir().unwrap();
@@ -2858,6 +2889,8 @@ policy_profiles:
         )
         .is_ok());
         assert!(load("{ notion: { token_env: VEE_NOTION } }").is_ok());
+        assert!(load("{ figma: {} }").is_ok());
+        assert!(load("{ figma: { token_env: FIGMA_TOKEN } }").is_ok());
         for (documentation, expected) in [
             (
                 "{ confluence: { host: acme.atlassian.net, token_env: AWS_SECRET_ACCESS_KEY } }",
@@ -2869,6 +2902,10 @@ policy_profiles:
             ),
             (
                 "{ notion: { token_env: GH_TOKEN } }",
+                "documentation credential",
+            ),
+            (
+                "{ figma: { token_env: OPENAI_API_KEY } }",
                 "documentation credential",
             ),
             ("{ confluence: { host: \"evil/x\" } }", "host name"),
@@ -3839,6 +3876,8 @@ pub struct DocumentationConfig {
     pub confluence: Option<ConfluenceConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notion: Option<NotionConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figma: Option<FigmaConfig>,
 }
 
 /// A Confluence site whose pages reviewers may read.
@@ -3864,6 +3903,15 @@ pub struct ConfluenceConfig {
 #[serde(deny_unknown_fields)]
 pub struct NotionConfig {
     /// Variable holding the integration token; `NOTION_TOKEN` by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_env: Option<String>,
+}
+
+/// Figma frames readable with a personal access token.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FigmaConfig {
+    /// Variable holding the token; `FIGMA_TOKEN` by default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_env: Option<String>,
 }
@@ -4469,8 +4517,12 @@ pub fn is_hosting_credential_name(name: &str) -> bool {
 }
 
 /// Credentials `documentation` may name (ADR 0055).
-pub const DOCUMENTATION_CREDENTIAL_NAMES: &[&str] =
-    &["CONFLUENCE_API_TOKEN", "CONFLUENCE_EMAIL", "NOTION_TOKEN"];
+pub const DOCUMENTATION_CREDENTIAL_NAMES: &[&str] = &[
+    "CONFLUENCE_API_TOKEN",
+    "CONFLUENCE_EMAIL",
+    "NOTION_TOKEN",
+    "FIGMA_TOKEN",
+];
 
 fn validate_documentation(documentation: &DocumentationConfig) -> Result<(), String> {
     let credential = |field: &str, value: Option<&str>| -> Result<(), String> {
@@ -4479,7 +4531,7 @@ fn validate_documentation(documentation: &DocumentationConfig) -> Result<(), Str
                 if !(DOCUMENTATION_CREDENTIAL_NAMES.contains(&name) || name.starts_with("VEE_")) =>
             {
                 Err(format!(
-                    "{field} must name a documentation credential (CONFLUENCE_API_TOKEN, CONFLUENCE_EMAIL, NOTION_TOKEN or a VEE_ variable)"
+                    "{field} must name a documentation credential (CONFLUENCE_API_TOKEN, CONFLUENCE_EMAIL, NOTION_TOKEN, FIGMA_TOKEN or a VEE_ variable)"
                 ))
             }
             _ => Ok(()),
@@ -4524,6 +4576,9 @@ fn validate_documentation(documentation: &DocumentationConfig) -> Result<(), Str
             "documentation.notion.token_env",
             notion.token_env.as_deref(),
         )?;
+    }
+    if let Some(figma) = &documentation.figma {
+        credential("documentation.figma.token_env", figma.token_env.as_deref())?;
     }
     Ok(())
 }

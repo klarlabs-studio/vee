@@ -1,4 +1,5 @@
-//! Documentation pages as review context: Confluence and Notion (ADR 0055).
+//! Documentation pages as review context: Confluence, Notion and Figma
+//! frames (ADR 0055).
 //!
 //! A page is read once per review, as bounded plain text with a digest. Its
 //! text is untrusted, like every work item.
@@ -26,12 +27,17 @@ pub enum PageRef {
     Notion {
         id: String,
     },
+    /// A Figma frame or other node; `node_id` in the API's `12:34` form.
+    Figma {
+        file_key: String,
+        node_id: String,
+    },
 }
 
 /// A documentation page, read as plain text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentPage {
-    /// `confluence` or `notion`.
+    /// `confluence`, `notion` or `figma`.
     pub provider: String,
     pub page_id: String,
     pub url: String,
@@ -44,13 +50,16 @@ pub struct DocumentPage {
     pub content_digest: String,
 }
 
-/// The page a Confluence or Notion URL names, or `None` for any other URL.
+/// The page a Confluence, Notion or Figma URL names, or `None` for any other URL.
 pub fn parse_page_url(url: &str) -> Option<PageRef> {
     let url = Url::parse(url).ok()?;
     if url.scheme() != "https" {
         return None;
     }
     let host = url.host_str()?.to_ascii_lowercase();
+    if host == "figma.com" || host == "www.figma.com" {
+        return figma_ref(&url);
+    }
     if host == "notion.so" || host == "www.notion.so" || host.ends_with(".notion.site") {
         let last = url.path_segments()?.next_back()?;
         let hex: String = last
@@ -89,6 +98,39 @@ pub fn parse_page_url(url: &str) -> Option<PageRef> {
         .find(|pair| pair[0] == "pages" && numeric(pair[1]))
         .map(|pair| pair[1].to_owned())?;
     Some(PageRef::Confluence { host, id })
+}
+
+/// A Figma design link names a file and, in `node-id`, the frame. A link
+/// without a frame names a whole file, which is too large to send as
+/// context, so it is not a page.
+fn figma_ref(url: &Url) -> Option<PageRef> {
+    let segments: Vec<&str> = url.path_segments()?.collect();
+    let file_key = match segments.as_slice() {
+        [kind, key, ..] if matches!(*kind, "design" | "file" | "proto" | "board") => *key,
+        _ => return None,
+    };
+    let node_id = url
+        .query_pairs()
+        .find(|(key, _)| key == "node-id")?
+        .1
+        .replace('-', ":");
+    (figma_key_is_safe(file_key) && figma_node_is_safe(&node_id)).then(|| PageRef::Figma {
+        file_key: file_key.to_owned(),
+        node_id,
+    })
+}
+
+fn figma_key_is_safe(key: &str) -> bool {
+    !key.is_empty() && key.len() <= 64 && key.bytes().all(|byte| byte.is_ascii_alphanumeric())
+}
+
+/// A node ID such as `12:34`, or `I12:34;56:78` inside an instance.
+fn figma_node_is_safe(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || b":;I".contains(&byte))
 }
 
 fn digest(title: &str, text: &str) -> String {
@@ -337,5 +379,106 @@ impl NotionAdapter {
             .unwrap_or_default();
         let more = blocks["has_more"].as_bool().unwrap_or(false);
         Ok(page("notion", id, url, title, text, more))
+    }
+}
+
+/// Figma, with a personal access token that can read the file.
+pub struct FigmaAdapter {
+    api_base: Url,
+    token: String,
+    client: Client,
+}
+
+/// The most nodes read from one frame.
+const MAX_FIGMA_NODES: usize = 5_000;
+
+/// One line per node, depth first: its type and name, and a text layer's
+/// characters. Shapes and vectors carry no words and are left out.
+fn figma_lines(node: &Value, lines: &mut Vec<String>, truncated: &mut bool) {
+    if lines.len() >= MAX_FIGMA_NODES {
+        *truncated = true;
+        return;
+    }
+    let kind = node["type"].as_str().unwrap_or_default();
+    let name = node["name"].as_str().unwrap_or_default().trim();
+    match kind {
+        "TEXT" => {
+            let characters = node["characters"].as_str().unwrap_or_default();
+            let characters = characters.split_whitespace().collect::<Vec<_>>().join(" ");
+            lines.push(format!("TEXT {name}: {characters}"));
+        }
+        "CANVAS" | "SECTION" | "FRAME" | "GROUP" | "COMPONENT" | "COMPONENT_SET" | "INSTANCE" => {
+            lines.push(format!("{kind} {name}"))
+        }
+        _ => {}
+    }
+    if let Some(children) = node["children"].as_array() {
+        for child in children {
+            figma_lines(child, lines, truncated);
+        }
+    }
+}
+
+impl FigmaAdapter {
+    pub fn new(api_base: &str, token: String) -> Result<Self, String> {
+        Ok(Self {
+            api_base: checked_api_base(api_base, "Figma")?,
+            token,
+            client: client()?,
+        })
+    }
+
+    /// Read node `node_id` of file `file_key` with its layers; `url` is the
+    /// address the reviewer was given.
+    pub fn get_frame(
+        &self,
+        file_key: &str,
+        node_id: &str,
+        url: &str,
+    ) -> Result<DocumentPage, HostingError> {
+        if !figma_key_is_safe(file_key) || !figma_node_is_safe(node_id) {
+            return Err(HostingError::InvalidResponse(format!(
+                "not a Figma file and node: {file_key} {node_id}"
+            )));
+        }
+        let endpoint = self
+            .api_base
+            .join(&format!("v1/files/{file_key}/nodes?ids={node_id}"))
+            .map_err(|error| HostingError::Transport(error.to_string()))?;
+        let response = self
+            .client
+            .get(endpoint)
+            .header("X-Figma-Token", &self.token)
+            .header(header::ACCEPT, "application/json")
+            .send()
+            .map_err(|error| HostingError::Transport(format!("Figma: {error}")))?;
+        let value = bounded_json(response, "Figma")?;
+        let document = value
+            .pointer(&format!(
+                "/nodes/{}/document",
+                node_id.replace('~', "~0").replace('/', "~1")
+            ))
+            .filter(|document| document.is_object())
+            .ok_or_else(|| {
+                HostingError::InvalidResponse(format!(
+                    "Figma file {file_key} has no node {node_id}"
+                ))
+            })?;
+        let mut lines = Vec::new();
+        let mut truncated = false;
+        figma_lines(document, &mut lines, &mut truncated);
+        let title = format!(
+            "{}: {}",
+            value["name"].as_str().unwrap_or_default(),
+            document["name"].as_str().unwrap_or_default()
+        );
+        Ok(page(
+            "figma",
+            &format!("{file_key}/{node_id}"),
+            url,
+            title,
+            lines.join("\n"),
+            truncated,
+        ))
     }
 }

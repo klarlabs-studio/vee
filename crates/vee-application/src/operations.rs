@@ -264,7 +264,7 @@ pub struct ReviewRequest<'a> {
     /// Pull requests and issues the change's description links to, sent to
     /// reviewers as untrusted context (ADR 0050).
     pub linked_items: Vec<vee_hosting::WorkItemSnapshot>,
-    /// Confluence or Notion page URLs to read as context (ADR 0055).
+    /// Confluence or Notion page, or Figma frame, URLs to read as context (ADR 0055).
     pub context_pages: Vec<String>,
 }
 

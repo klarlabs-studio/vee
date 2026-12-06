@@ -501,7 +501,7 @@
         "additionalProperties": false,
         "required": ["provider", "url", "title", "truncated", "content_digest"],
         "properties": {
-          "provider": { "enum": ["confluence", "notion"] },
+          "provider": { "enum": ["confluence", "notion", "figma"] },
           "url": { "type": "string" },
           "title": { "type": "string" },
           "truncated": { "type": "boolean" },
