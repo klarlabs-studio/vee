@@ -12253,6 +12253,53 @@ fn review_session_reads_several_reviews_with_one_verdict() {
     assert_eq!(value["reviews"][0]["gate"], "pass");
     assert_eq!(value["reviews"][1]["gate"], "block");
     assert_eq!(value["reviews"][1]["open_findings"]["high"], 1);
+    assert_eq!(
+        value["reading_order"],
+        serde_json::json!([review_ids[1], review_ids[0]]),
+        "the blocked change reads first"
+    );
+
+    // Notes and an HTML page for the people who read the session.
+    let page = root.join("session.html");
+    let noted = vee()
+        .args(["reviews", "session", "--output", "json"])
+        .args(["--review", &review_ids[0], "--review", &review_ids[1]])
+        .arg("--note")
+        .arg(format!("{}=Check the <retry> loop first.", review_ids[1]))
+        .arg("--html")
+        .arg(&page)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(
+        noted.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&noted.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&noted.stdout).unwrap();
+    assert!(
+        jsonschema::validator_for(&schema).unwrap().is_valid(&value),
+        "{value:#}"
+    );
+    assert_eq!(value["reviews"][1]["note"], "Check the <retry> loop first.");
+    let html = fs::read_to_string(&page).unwrap();
+    assert!(
+        html.contains("Check the &lt;retry&gt; loop first."),
+        "{html}"
+    );
+    assert!(html.contains("Reading order"), "{html}");
+    let unknown = vee()
+        .args(["reviews", "session", "--review", &review_ids[0]])
+        .args(["--note", "rev_missing=x"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(
+        unknown.status.code(),
+        Some(3),
+        "a note for another change is a usage error"
+    );
 }
 
 /// MCP clients that send a progress token see each reviewer run finish as

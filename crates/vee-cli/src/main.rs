@@ -1018,6 +1018,13 @@ enum ReviewsCommand {
         /// `../api`).
         #[arg(long = "review", value_name = "[REPO:]REVIEW_ID", required = true)]
         reviews: Vec<String>,
+        /// A note on one change, carried into the JSON and the HTML page; repeat
+        /// for several. REVIEW is the change as given to --review.
+        #[arg(long = "note", value_name = "REVIEW=TEXT")]
+        notes: Vec<String>,
+        /// Also write the session as one self-contained HTML page.
+        #[arg(long, value_name = "FILE")]
+        html: Option<std::path::PathBuf>,
         /// Output format.
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
@@ -3355,16 +3362,31 @@ fn run() -> Result<u8> {
                     }
                     Ok(0)
                 }
-                ReviewsCommand::Session { reviews, output } => {
+                ReviewsCommand::Session {
+                    reviews,
+                    notes,
+                    html,
+                    output,
+                } => {
                     let workspace = operations::Workspace::new(
                         std::path::PathBuf::from(&top),
                         crate::local_stores(),
                     );
-                    let session = operations::review_session(
+                    let mut session = operations::review_session(
                         &workspace,
                         &reviews,
                         operations::RepositoryPaths::Relative,
                     )?;
+                    vee_application::session::apply_notes(&mut session, &notes)
+                        .map_err(usage_failure)?;
+                    if let Some(path) = html {
+                        let page = vee_present::html::render(
+                            &vee_present::ToView::to_view(&session),
+                            "Vee review session",
+                        );
+                        std::fs::write(&path, page)
+                            .with_context(|| format!("writing {}", path.display()))?;
+                    }
                     match output {
                         Output::Json => emit_json(&session)?,
                         Output::Text => print_view(&session)?,

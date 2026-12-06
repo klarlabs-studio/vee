@@ -6,6 +6,13 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Review sessions: reading order, notes and HTML
+
+- `vee reviews session` adds `reading_order`: blocking changes first, then
+  incomplete or moved ones, then by risk tier and open findings.
+- `--note REVIEW=TEXT` attaches a note to a change, and `--html FILE`
+  writes the session as one self-contained page.
+
 ### Pull requests with screenshots
 
 - The pull request guide shows how to keep screenshot evidence out of the

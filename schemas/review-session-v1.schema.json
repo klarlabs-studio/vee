@@ -10,7 +10,8 @@
     "verdict",
     "reviews",
     "open_findings",
-    "approval_eligible"
+    "approval_eligible",
+    "reading_order"
   ],
   "properties": {
     "schema_version": {
@@ -107,9 +108,21 @@
             "items": {
               "type": "string"
             }
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "A reviewer's note on this change (--note)."
           }
         }
       }
+    },
+    "reading_order": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The order to read the changes in, by REPO:REVIEW_ID or REVIEW_ID: blocking first, then incomplete or moved, then by risk and open findings."
     }
   }
 }

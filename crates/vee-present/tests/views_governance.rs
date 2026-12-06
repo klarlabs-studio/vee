@@ -678,8 +678,10 @@ fn review_session_shows_each_change_and_the_reasons_it_does_not_pass() {
              "snapshot_current": true, "risk_tier": "low", "open_findings": {}, "approval_eligible": true, "reasons": []},
             {"review_id": "rev_b", "scope": "commit", "snapshot_id": "sha256:b", "gate": "block",
              "snapshot_current": true, "risk_tier": "elevated", "open_findings": {"high": 1},
-             "approval_eligible": false, "reasons": ["1 blocking finding"]},
+             "approval_eligible": false, "reasons": ["1 blocking finding"],
+             "note": "Check the retry loop."},
         ],
+        "reading_order": ["rev_b", "rev_a"],
     }))
     .unwrap();
     let text = ansi::render(&session.to_view(), false);
@@ -689,5 +691,10 @@ fn review_session_shows_each_change_and_the_reasons_it_does_not_pass() {
     );
     assert!(text.contains("1 high"), "{text}");
     assert!(text.contains("rev_b: 1 blocking finding"), "{text}");
+    assert!(
+        text.contains("1. rev_b (block): Check the retry loop."),
+        "{text}"
+    );
+    assert!(text.contains("2. rev_a (pass)"), "{text}");
     assert!(markdown::render(&session.to_view()).contains("needs a human"));
 }
