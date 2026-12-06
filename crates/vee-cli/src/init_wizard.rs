@@ -64,7 +64,7 @@ pub(crate) fn ask(
 
     writeln!(
         output,
-        "\nReview effort (how many times each reviewer reviews a change):"
+        "\nWhat should reviews favour? (sets how many times each reviewer reviews a change):"
     )?;
     let options = &detection.effort_options;
     let default = machine
@@ -82,7 +82,8 @@ pub(crate) fn ask(
                 ""
             };
             format!(
-                "{} ({} run{}{marker}): {}",
+                "{}: {} ({} run{}{marker}): {}",
+                vee_application::setup::goal_for_effort(option.effort).as_str(),
                 effort_name(option.effort),
                 option.runs,
                 if option.runs == 1 { "" } else { "s" },

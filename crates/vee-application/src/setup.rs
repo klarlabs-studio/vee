@@ -169,6 +169,51 @@ pub fn model_suggestions(candidate_id: &str) -> Vec<ModelSuggestion> {
 }
 
 /// The review effort levels, with the recommended one marked.
+/// What a team wants most from reviews, as `vee init --goal` names it. Each
+/// goal is the effort `docs/guides/best-results.md` measured for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewGoal {
+    /// Fast, cheap feedback while iterating.
+    Velocity,
+    /// Few false alarms block.
+    Precision,
+    /// Miss as few defects as possible.
+    Recall,
+    /// Spend effort where the risk is.
+    Balanced,
+}
+
+impl ReviewGoal {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Velocity => "velocity",
+            Self::Precision => "precision",
+            Self::Recall => "recall",
+            Self::Balanced => "balanced",
+        }
+    }
+}
+
+/// The effort a goal stands for.
+pub fn effort_for_goal(goal: ReviewGoal) -> vee_core::EffortSetting {
+    match goal {
+        ReviewGoal::Velocity => vee_core::EffortSetting::Low,
+        ReviewGoal::Precision => vee_core::EffortSetting::Medium,
+        ReviewGoal::Recall => vee_core::EffortSetting::High,
+        ReviewGoal::Balanced => vee_core::EffortSetting::Auto,
+    }
+}
+
+/// The goal an effort serves, for naming wizard choices.
+pub fn goal_for_effort(effort: ReviewEffort) -> ReviewGoal {
+    match effort {
+        ReviewEffort::Low => ReviewGoal::Velocity,
+        ReviewEffort::Medium => ReviewGoal::Precision,
+        ReviewEffort::High => ReviewGoal::Recall,
+    }
+}
+
 pub fn effort_options() -> Vec<EffortOption> {
     vec![
         EffortOption {
@@ -1341,6 +1386,26 @@ fn ollama_client() -> Result<reqwest::blocking::Client, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn each_goal_is_the_effort_measured_for_it() {
+        use vee_core::EffortSetting;
+        assert_eq!(effort_for_goal(ReviewGoal::Velocity), EffortSetting::Low);
+        assert_eq!(
+            effort_for_goal(ReviewGoal::Precision),
+            EffortSetting::Medium
+        );
+        assert_eq!(effort_for_goal(ReviewGoal::Recall), EffortSetting::High);
+        assert_eq!(effort_for_goal(ReviewGoal::Balanced), EffortSetting::Auto);
+        for goal in [
+            ReviewGoal::Velocity,
+            ReviewGoal::Precision,
+            ReviewGoal::Recall,
+        ] {
+            let effort = effort_for_goal(goal).fixed().unwrap();
+            assert_eq!(goal_for_effort(effort), goal);
+        }
+    }
+
     use super::*;
     use std::collections::BTreeMap;
 

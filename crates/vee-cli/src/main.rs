@@ -127,6 +127,11 @@ enum Command {
         /// times and high five times, keeping findings the runs agree on.
         #[arg(long, value_enum)]
         effort: Option<EffortArg>,
+        /// What reviews should favour, as a preset for --effort (see
+        /// docs/guides/best-results.md): velocity is low, precision medium,
+        /// recall high, and balanced auto (effort follows the change's risk).
+        #[arg(long, value_enum, conflicts_with = "effort")]
+        goal: Option<GoalArg>,
         /// Do not ask questions in a terminal; use the recommended choices.
         #[arg(long)]
         no_input: bool,
@@ -1186,6 +1191,31 @@ enum AnalyticsCommand {
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum GoalArg {
+    Velocity,
+    Precision,
+    Recall,
+    Balanced,
+}
+
+/// The effort `vee init` sets: the goal's preset, else the effort given.
+fn goal_effort(
+    goal: Option<GoalArg>,
+    effort: Option<EffortArg>,
+) -> Option<vee_core::EffortSetting> {
+    use vee_application::setup::{effort_for_goal, ReviewGoal};
+    match goal {
+        Some(goal) => Some(effort_for_goal(match goal {
+            GoalArg::Velocity => ReviewGoal::Velocity,
+            GoalArg::Precision => ReviewGoal::Precision,
+            GoalArg::Recall => ReviewGoal::Recall,
+            GoalArg::Balanced => ReviewGoal::Balanced,
+        })),
+        None => effort.map(Into::into),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
@@ -2378,10 +2408,12 @@ fn run() -> Result<u8> {
             provider,
             model,
             effort,
+            goal,
             no_input,
             ci: Some(target),
             output,
         } => {
+            let effort = goal_effort(goal, effort);
             let _ = no_input;
             let (Some(provider), Some(model)) = (provider, model) else {
                 return Err(usage_failure(
@@ -2395,7 +2427,7 @@ fn run() -> Result<u8> {
                 },
                 &provider,
                 &model,
-                effort.map_or(vee_core::EffortSetting::Medium, Into::into),
+                effort.unwrap_or(vee_core::EffortSetting::Medium),
             )
             .map_err(usage_failure)?;
             let workspace = operations::Workspace::discover(crate::local_stores())?;
@@ -2422,6 +2454,7 @@ fn run() -> Result<u8> {
             provider,
             model,
             effort,
+            goal,
             no_input,
             ci: None,
             output,
@@ -2429,7 +2462,7 @@ fn run() -> Result<u8> {
             let workspace = operations::Workspace::discover(crate::local_stores())?;
             let mut provider = provider;
             let mut model = model;
-            let mut effort = effort.map(vee_core::EffortSetting::from);
+            let mut effort = goal_effort(goal, effort);
             let guided = !no_input
                 && output == Output::Text
                 && provider.is_none()

@@ -51,6 +51,10 @@ advisory.
 | `high` | 5 | Changes where missing a defect is expensive. It finds the most, at about five times the cost of `low` |
 | `auto` | 1, 3 or 5 | Spending effort where the risk is: `low`, `medium` or `high` for a change that `vee risk` rates low, elevated or high |
 
+- **By goal:** `vee init --goal velocity|precision|recall|balanced` picks
+  the effort for what you want most: `velocity` is `low`, `precision` is
+  `medium`, `recall` is `high` and `balanced` is `auto`. The guided
+  `vee init` names the same goals.
 - **This machine:** `vee init --effort medium` sets the effort for every
   reviewer whose repository configuration sets neither `effort` nor
   `samples`.

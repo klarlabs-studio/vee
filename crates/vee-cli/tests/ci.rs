@@ -398,6 +398,33 @@ fn ci_run_runs_the_verifications_the_policy_requires() {
 }
 
 #[test]
+fn init_goal_sets_the_effort_measured_for_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    git(root, &["init", "-q"]);
+    std::fs::write(root.join(".vee.yaml"), "version: 1\n").unwrap();
+    let init = |extra: &[&str]| {
+        vee()
+            .args(["init", "--ci", "github", "--provider", "anthropic-api"])
+            .args(["--model", "model-id", "--output", "json"])
+            .args(extra)
+            .current_dir(root)
+            .output()
+            .unwrap()
+    };
+    let both = init(&["--goal", "recall", "--effort", "low"]);
+    assert!(!both.status.success(), "--goal and --effort conflict");
+    let output = init(&["--goal", "recall"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/vee.yml")).unwrap();
+    assert!(workflow.contains("effort: high"), "{workflow}");
+}
+
+#[test]
 fn init_ci_writes_a_pipeline_once_and_names_its_secrets() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

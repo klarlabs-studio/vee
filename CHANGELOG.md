@@ -6,6 +6,14 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Goal presets in `vee init`
+
+- `vee init --goal velocity|precision|recall|balanced` sets the review
+  effort measured for that goal in `docs/guides/best-results.md`: low,
+  medium, high, or auto (effort follows risk). It works with `--ci` too,
+  and conflicts with `--effort`. The guided `vee init` names each effort
+  choice by its goal.
+
 ### Topics and review time
 
 - The walkthrough (`--describe`) names the change's topics from its
