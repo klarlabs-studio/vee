@@ -2845,7 +2845,8 @@ policy_profiles:
     /// configuration, so the guide cannot drift from what Vee accepts.
     #[test]
     fn the_guides_design_reviewer_recipe_loads() {
-        let guide = include_str!("../../../docs/guides/best-results.md");
+        // A Windows checkout may turn the guide's line endings into CRLF.
+        let guide = include_str!("../../../docs/guides/best-results.md").replace("\r\n", "\n");
         let section = guide
             .split("## Check a UI change against its design")
             .nth(1)
