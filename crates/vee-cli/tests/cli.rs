@@ -12791,3 +12791,58 @@ fn review_session_combines_reviews_from_several_repositories() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// The plugin is also a Kiro power (Agent Plugins format): Kiro reads
+/// `dev.kiro/`, whose overview and steering name only MCP tools Vee serves
+/// and skills it ships.
+#[test]
+fn the_kiro_power_names_only_tools_and_skills_vee_ships() {
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let plugin = repo.join("plugins/vee");
+    let server = fs::read_to_string(repo.join("crates/vee-cli/src/mcp.rs")).unwrap();
+    let skills: Vec<String> = fs::read_dir(plugin.join("skills"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    let mut documents = vec![plugin.join("dev.kiro/INSTRUCTIONS.md")];
+    documents.extend(
+        fs::read_dir(plugin.join("dev.kiro/steering"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path()),
+    );
+    assert!(documents.len() >= 2, "an overview and steering");
+    let mut tools_named = 0;
+    for document in documents {
+        let text = fs::read_to_string(&document).unwrap();
+        assert!(text.starts_with("# "), "{}", document.display());
+        // Every `code` name that looks like a tool or a skill must exist.
+        for name in text.split('`').skip(1).step_by(2) {
+            if name.starts_with("vee-") {
+                assert!(
+                    skills.iter().any(|skill| skill == name),
+                    "{name} is not a skill"
+                );
+            } else if name.contains('_')
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+            {
+                tools_named += 1;
+                assert!(
+                    server.contains(&format!("\"{name}\"")),
+                    "{name} is not an MCP tool Vee serves"
+                );
+            }
+        }
+    }
+    assert!(tools_named >= 4, "the overview names the MCP tools");
+    let manifest: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(plugin.join("plugin.json")).unwrap()).unwrap();
+    let keywords: Vec<&str> = manifest["keywords"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    assert!(keywords.contains(&"vee") && keywords.contains(&"code-review"));
+}

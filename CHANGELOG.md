@@ -6,6 +6,12 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Kiro power
+
+- `plugins/vee/` is also a Kiro power: Kiro imports it from GitHub or a
+  folder and reads its MCP server, skills, and a new `dev.kiro/` overview
+  and steering that has the agent review with Vee before finishing.
+
 ### Trace export and a weekly report
 
 - `vee telemetry export` sends a saved review as an OpenTelemetry trace

@@ -453,14 +453,15 @@ Run `vee mcp serve --transport stdio` inside a Git checkout to expose review ope
 
 Every tool declares a title and MCP safety annotations so clients can auto-approve safe calls and confirm the rest. Read-only tools (`list_*`, `get_*`, `search_*`, `analyze_*`, `diagnose_verification`, `acceptance_traceability`, `rule_effectiveness`) set `readOnlyHint: true`. Tools that persist local records set `readOnlyHint: false`; `revoke_rule_approval` is marked destructive, and `review_changes`, `start_review`, and `evaluate_gate` are marked open-world because they may call network-backed reviewers or hosting APIs, depending on `.vee.yaml`. Input fields are documented in each tool's schema, and enumerated values (`scope`, `severity`, `status`, `label`) are declared as JSON Schema enums. Tools that share an operation with the CLI return exactly the document that the matching `vee ... --output json` command prints, and declare the published schema from `schemas/` as their `outputSchema`; the server validates every structured result against it and also returns it as a text block. Both transports call one shared operations layer, so validation rules, error messages, and staleness behavior are identical. The server sends `instructions` describing the review → investigate → verify → gate loop. Tool work runs on blocking worker threads, and a client cancellation of `review_changes` stops its reviewer subprocesses.
 
-### Plugins for Claude Code and Codex
+### Plugins for Claude Code, Codex and Kiro
 
 `plugins/vee/` packages Vee's MCP server and its six skills as one plugin for both agents. The plugin starts `vee mcp serve --transport stdio`, so install the `vee` binary on `PATH` first. The plugin also has `SessionStart` and `Stop` hooks that review the agent's changes before it finishes, in Claude Code and in Codex ([daily use](docs/guides/daily-use.md)).
 
 - **Claude Code:** `/plugin marketplace add klarlabs-studio/vee`, then `/plugin install vee@vee`. The skills run as `/vee:<skill>`, and the tools appear as `mcp__plugin_vee_vee__<tool>`.
 - **Codex:** the repository marketplace at `.agents/plugins/marketplace.json` lists the plugin under Developer Tools. Its root `plugin.json` and `mcp.json` follow the portable Agent Plugins 1.0 format, and Codex loads the same `hooks/hooks.json`. Codex runs a new or changed hook only after you trust it: open `/hooks` once after installing or updating the plugin.
+- **Kiro:** the same folder is a Kiro power. In Kiro's Powers panel, choose **Add Custom Power**, then **Import power from GitHub** with `https://github.com/klarlabs-studio/vee/tree/main/plugins/vee` (or **Import power from a folder** with a checkout). Kiro reads `plugin.json`, `mcp.json` and the skills, plus `dev.kiro/`: an overview of the tools and steering that has the agent review with Vee before finishing and never weaken the gate. The power activates on words such as "vee", "code review" or "pull request". Kiro powers carry no hooks, so the steering, not a `Stop` hook, asks for the review.
 
-A test keeps the plugin's skills identical to the ones bundled in the binary, and its version equal to the crate version. `claude plugin validate .` checks the Claude Code marketplace.
+A test keeps the plugin's skills identical to the ones bundled in the binary, its version equal to the crate version, and the Kiro overview and steering naming only MCP tools and skills Vee ships. `claude plugin validate .` checks the Claude Code marketplace.
 
 ### Coding-agent skills
 

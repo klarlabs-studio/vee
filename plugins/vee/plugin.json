@@ -10,5 +10,5 @@
   "homepage": "https://github.com/klarlabs-studio/vee",
   "repository": "https://github.com/klarlabs-studio/vee",
   "license": "MIT",
-  "keywords": ["code-review", "mcp", "quality-gate", "impact-analysis", "local-first"]
+  "keywords": ["vee", "code-review", "review", "pull-request", "mcp", "quality-gate", "impact-analysis", "local-first"]
 }
