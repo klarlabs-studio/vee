@@ -303,6 +303,7 @@ pub fn apply_packs(config: &mut RepositoryConfig, root: &Path) -> Result<(), Str
                     min_effort: None,
                     skipped_below_min_effort: false,
                     web_search: false,
+                    mcp_servers: Default::default(),
                 },
             );
         }

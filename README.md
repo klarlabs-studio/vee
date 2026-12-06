@@ -160,6 +160,21 @@ When a provider reports a usage, quota, or rate limit (an HTTP 429, or an agent 
 
 Set `web_search: true` on a reviewer whose provider is Claude Code (`claude_cli`) or Codex (`codex_cli`) to let it search the web through that CLI's own search, for facts the repository does not hold, such as deprecations or known vulnerabilities. It is off by default and refused for other providers and in offline mode. Search queries go to the provider's search service under its terms. The reviewer must cite the pages a finding relies on; each finding keeps up to five `https` URLs in `sources`, and pull request threads list them. Sources are evidence for people and never change the gate ([ADR 0054](docs/adr/0054-web-search-during-review.md)).
 
+A Claude Code reviewer can also call your team's MCP servers, such as an internal docs or API catalogue server. Define them once under `mcp_servers` and list them on the reviewer:
+
+```yaml
+mcp_servers:
+  docs:
+    command: docs-mcp
+    args: [--read-only]
+    env_allowlist: [DOCS_TOKEN]
+    tools: [search_docs, get_page]
+reviewers:
+  correctness: { provider: claude, instructions_file: .vee/reviewers/correctness.md, mcp_servers: [docs] }
+```
+
+The reviewer may call only the listed tools (no wildcards), its own and your other MCP servers stay off, and secrets reach the server through the environment by name, never on a command line. A changed server or secret runs the review again rather than serving it from the cache. Server output is untrusted data; findings still rest on the change, and the gate is unchanged. Other providers are refused, because Vee cannot pass them a server without exposing its secrets ([ADR 0061](docs/adr/0061-reviewer-mcp-servers.md)).
+
 `vee review --context-page URL` (up to five) reads a Confluence or Notion page, or a Figma frame, and sends its text to reviewers as untrusted context, for example a design note or runbook the change should follow, or the screen a UI change should match. Name the source in `.vee.yaml`:
 
 ```yaml

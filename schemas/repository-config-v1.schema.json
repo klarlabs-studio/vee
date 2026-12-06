@@ -126,6 +126,35 @@
       "default": false,
       "description": "On GitHub, add a box to Vee's summary that the pull request's author ticks to confirm they read the findings, and a 'Vee self-review' check that turns green when they do. Only the author's tick counts (ADR 0059)."
     },
+    "mcp_servers": {
+      "type": "object",
+      "maxProperties": 10,
+      "description": "MCP servers reviewers may call, by name (ADR 0061). The reviewer's Claude Code starts each one; its secrets come from the environment by name and never appear on a command line.",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,31}$", "not": { "const": "vee_snapshot" } },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["command", "tools"],
+        "properties": {
+          "command": { "type": "string", "minLength": 1 },
+          "args": { "type": "array", "items": { "type": "string" } },
+          "env_allowlist": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9_]+$" },
+            "description": "Variables passed to the server, by name; their values come from the environment Vee runs in."
+          },
+          "tools": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+            "description": "The tools a reviewer may call, by name. No wildcards: list read-only tools."
+          }
+        }
+      }
+    },
     "rule_mining": {
       "type": "object",
       "additionalProperties": false,
@@ -451,6 +480,17 @@
           "type": "boolean",
           "default": false,
           "description": "Findings from this reviewer are shown but never block the gate. A finding another, non-advisory reviewer also reports can still block."
+        },
+        "web_search": {
+          "type": "boolean",
+          "default": false,
+          "description": "Let a claude_cli or codex_cli reviewer search the web and cite the pages its findings rely on (ADR 0054). Rejected in offline mode."
+        },
+        "mcp_servers": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string" },
+          "description": "Names from the top-level mcp_servers this reviewer may call, with only the tools each lists (ADR 0061). claude_cli reviewers only."
         },
         "effort": {
           "enum": ["low", "medium", "high"],

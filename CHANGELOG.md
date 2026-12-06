@@ -6,6 +6,14 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### MCP servers for reviewers
+
+- `mcp_servers` in `.vee.yaml` defines MCP servers a Claude Code reviewer
+  may call, with an explicit tool list; a reviewer opts in by name. Secrets
+  pass through the environment by name, and the review cache keys on the
+  servers and their variables (ADR 0061).
+- The repository config schema now describes `web_search` on reviewers.
+
 ### Kiro power
 
 - `plugins/vee/` is also a Kiro power: Kiro imports it from GitHub or a

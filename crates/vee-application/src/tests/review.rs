@@ -1493,6 +1493,7 @@ fn reviewer_scope_globs_match_and_exclude_paths() {
         min_effort: None,
         skipped_below_min_effort: false,
         web_search: false,
+        mcp_servers: Default::default(),
     };
 
     assert!(reviewer_path_is_included("src/lib.rs", &reviewer));
@@ -1548,6 +1549,7 @@ fn reviewer_context_manifest_distinguishes_supplied_filtered_and_omitted_paths()
         min_effort: None,
         skipped_below_min_effort: false,
         web_search: false,
+        mcp_servers: Default::default(),
     };
     let context_files = vec![
         serde_json::json!({"path":"src/full.rs","content":"source", "base_content":"base", "truncated":false}),

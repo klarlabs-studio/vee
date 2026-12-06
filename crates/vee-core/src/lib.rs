@@ -2873,6 +2873,55 @@ policy_profiles:
     }
 
     #[test]
+    fn reviewer_mcp_servers_are_defined_listed_and_for_claude_code_only() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("r.md"), "Review.\n").unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let load = |kind: &str, rest: &str| {
+            std::fs::write(
+                &file,
+                format!("version: 1\nproviders:\n  p: {{ kind: {kind}, executable: tool }}\nreviewers:\n  r: {{ provider: p, instructions_file: r.md, mcp_servers: [docs] }}\n{rest}"),
+            )
+            .unwrap();
+            RepositoryConfig::load(&file)
+        };
+        let server = "mcp_servers:\n  docs: { command: docs-mcp, args: [--read-only], env_allowlist: [DOCS_TOKEN], tools: [search_docs, get_page] }\n";
+        let config = load("claude_cli", server).unwrap();
+        assert_eq!(
+            config.mcp_servers["docs"].tools,
+            ["search_docs", "get_page"]
+        );
+        assert_eq!(config.reviewers["r"].mcp_servers, ["docs"]);
+        for (kind, rest, expected) in [
+            ("codex_cli", server, "claude_cli provider"),
+            ("claude_cli", "", "does not define"),
+            (
+                "claude_cli",
+                "mcp_servers:\n  docs: { command: x, tools: ['*'] }\n",
+                "without wildcards",
+            ),
+            (
+                "claude_cli",
+                "mcp_servers:\n  docs: { command: x, tools: [] }\n",
+                "without wildcards",
+            ),
+            (
+                "claude_cli",
+                "mcp_servers:\n  vee_snapshot: { command: x, tools: [a] }\n",
+                "lowercase identifier",
+            ),
+            (
+                "claude_cli",
+                "mcp_servers:\n  docs: { command: x, tools: [a], env_allowlist: ['A=B'] }\n",
+                "env_allowlist",
+            ),
+        ] {
+            let error = load(kind, rest).unwrap_err();
+            assert!(error.contains(expected), "{rest}: {error}");
+        }
+    }
+
+    #[test]
     fn requiring_self_review_needs_the_checkbox() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(".vee.yaml");
@@ -3709,6 +3758,9 @@ pub struct RepositoryConfig {
     /// How `vee rules mine` mines rules from merged pull requests (ADR 0057).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule_mining: Option<RuleMiningConfig>,
+    /// MCP servers reviewers may call, by name (ADR 0061).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub mcp_servers: std::collections::BTreeMap<String, McpServerConfig>,
     /// On GitHub, ask the pull request's author to confirm, with a checkbox
     /// in Vee's summary, that they read the findings (ADR 0059).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -4065,6 +4117,99 @@ pub struct NotionConfig {
     pub token_env: Option<String>,
 }
 
+/// An MCP server a reviewer may call (ADR 0061). The reviewer's CLI starts
+/// it; it gets only the variables `env_allowlist` names, and the reviewer
+/// may call only the tools `tools` lists.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct McpServerConfig {
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// Variables passed to the server, by name; values come from the
+    /// environment Vee runs in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_allowlist: Vec<String>,
+    /// The tools the reviewer may call, by name. No wildcards: list
+    /// read-only tools.
+    pub tools: Vec<String>,
+}
+
+pub const MAX_MCP_SERVERS: usize = 10;
+pub const MAX_MCP_TOOLS: usize = 20;
+
+fn validate_mcp_servers(config: &RepositoryConfig) -> Result<(), String> {
+    if config.mcp_servers.len() > MAX_MCP_SERVERS {
+        return Err(format!(
+            "mcp_servers allows at most {MAX_MCP_SERVERS} servers"
+        ));
+    }
+    let token = |value: &str, max: usize| {
+        !value.is_empty()
+            && value.len() <= max
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    };
+    for (name, server) in &config.mcp_servers {
+        if !token(name, 32)
+            || !name.as_bytes()[0].is_ascii_lowercase()
+            || name.contains('-')
+            || name == EXPLORATION_SERVER_NAME
+        {
+            return Err(format!(
+                "mcp_servers name {name:?} must be a lowercase identifier of letters, digits and _, other than {EXPLORATION_SERVER_NAME}"
+            ));
+        }
+        if server.command.trim().is_empty() || server.command.chars().any(char::is_control) {
+            return Err(format!("mcp_servers.{name}.command is empty or invalid"));
+        }
+        if server.tools.is_empty()
+            || server.tools.len() > MAX_MCP_TOOLS
+            || server.tools.iter().any(|tool| !token(tool, 64))
+        {
+            return Err(format!(
+                "mcp_servers.{name}.tools must list 1 to {MAX_MCP_TOOLS} tool names, without wildcards"
+            ));
+        }
+        resolve_environment_allowlist(&server.env_allowlist, |_| None)
+            .map_err(|error| format!("mcp_servers.{name}.env_allowlist: {error}"))?;
+        if server.env_allowlist.iter().any(|variable| {
+            !variable
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        }) {
+            return Err(format!(
+                "mcp_servers.{name}.env_allowlist names variables of letters, digits and _ only"
+            ));
+        }
+    }
+    for (id, reviewer) in &config.reviewers {
+        if reviewer.mcp_servers.is_empty() {
+            continue;
+        }
+        let kind = config
+            .providers
+            .get(&reviewer.provider)
+            .map(|provider| provider.kind);
+        if kind != Some(ProviderKind::ClaudeCli) {
+            return Err(format!(
+                "reviewer {id} mcp_servers needs a claude_cli provider; Vee cannot give other providers' reviewers MCP servers without exposing their secrets"
+            ));
+        }
+        // Offline mode already refuses the Claude Code provider, which
+        // always uses the network.
+        for name in &reviewer.mcp_servers {
+            if !config.mcp_servers.contains_key(name) {
+                return Err(format!(
+                    "reviewer {id} names MCP server {name}, which mcp_servers does not define"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// How rules are mined from merged pull requests (ADR 0057).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -4367,6 +4512,10 @@ pub struct ReviewerConfig {
     /// pages its findings rely on (ADR 0054). Off by default.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub web_search: bool,
+    /// MCP servers from `mcp_servers` the reviewer may call, with only the
+    /// tools each lists (ADR 0061). Claude Code reviewers only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<String>,
     /// How hard the reviewer works: a preset for `samples`. Mutually exclusive with `samples`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<ReviewEffort>,
@@ -5158,6 +5307,7 @@ impl RepositoryConfig {
         }
         validate_approval_conditions(&config.approval)?;
         validate_approval_seats(&config.approval.seats)?;
+        validate_mcp_servers(&config)?;
         if config.approval.require_self_review && !config.self_review {
             return Err(
                 "approval.require_self_review needs self_review: true, so the author has a box to tick"
@@ -5736,6 +5886,20 @@ pub struct ProviderRequest {
     /// Let the provider's own web search run (ADR 0054); only the Claude
     /// Code and Codex CLIs accept it.
     pub web_search: bool,
+    /// MCP servers the reviewer may call (ADR 0061); Claude Code only.
+    pub mcp_servers: Vec<McpLaunch>,
+}
+
+/// How a reviewer CLI starts a team's MCP server (ADR 0061). Variable
+/// values are in the request's `environment`; the server's configuration
+/// refers to them by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct McpLaunch {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env_names: Vec<String>,
+    pub tools: Vec<String>,
 }
 
 /// How a reviewer CLI starts Vee's snapshot tool server.

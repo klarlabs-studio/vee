@@ -2965,3 +2965,120 @@ fn the_report_template_runs_commands_vee_accepts() {
     );
     assert!(written.contains("hosting transport failed"), "{written}");
 }
+
+/// A team's MCP server reaches a Claude Code reviewer in one strict MCP
+/// configuration with only its listed tools; its secret travels in the
+/// environment, never on the command line, and the cache keys on it
+/// (ADR 0061).
+#[test]
+fn a_claude_code_reviewer_gets_the_teams_mcp_server_and_its_secret_by_name() {
+    use std::os::unix::fs::PermissionsExt;
+    let outside = tempfile::tempdir().unwrap();
+    let args_log = outside.path().join("args.txt");
+    let env_log = outside.path().join("env.txt");
+    let prompt_log = outside.path().join("prompt.txt");
+    let provider = outside.path().join("claude");
+    std::fs::write(
+        &provider,
+        format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.0 (Claude Code)'; exit 0; fi\nprintf '%s\\n' \"$@\" > '{}'\nenv > '{}'\ncat > '{}'\nprintf '%s' '{{\"type\":\"result\",\"is_error\":false,\"structured_output\":{{\"schema_version\":1,\"findings\":[]}}}}'\n",
+            args_log.display(),
+            env_log.display(),
+            prompt_log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    std::fs::write(root.join("lib.rs"), "pub fn initial() {}\n").unwrap();
+    std::fs::write(root.join("reviewer.md"), "Review the change.\n").unwrap();
+    std::fs::write(
+        root.join(".vee.yaml"),
+        format!(
+            "version: 1\noffline: false\nproviders:\n  claude: {{ kind: claude_cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: claude, instructions_file: reviewer.md, mcp_servers: [docs] }}\nmcp_servers:\n  docs: {{ command: docs-mcp, args: [--read-only], env_allowlist: [DOCS_TOKEN], tools: [search_docs] }}\n",
+            provider.display()
+        ),
+    )
+    .unwrap();
+    let yaml: serde_json::Value =
+        serde_yaml::from_str(&std::fs::read_to_string(root.join(".vee.yaml")).unwrap()).unwrap();
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/repository-config-v1.schema.json"
+    ))
+    .unwrap();
+    let errors: Vec<String> = jsonschema::validator_for(&schema)
+        .unwrap()
+        .iter_errors(&yaml)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    std::fs::write(root.join("lib.rs"), "pub fn changed() {}\n").unwrap();
+    let review = |token: &str| {
+        let output = vee()
+            .args(["review", "--working-tree", "--output", "json"])
+            .env("DOCS_TOKEN", token)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        let result: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+        let status = &result["reviewer_outcomes"][0]["status"];
+        assert!(status == "completed" || status == "cached", "{result:#}");
+    };
+    // The provider cache is per user: unique secrets keep this run's keys new.
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let first = format!("docs-secret-1-{nonce}");
+    let second = format!("docs-secret-2-{nonce}");
+    review(&first);
+    let args = std::fs::read_to_string(&args_log).unwrap();
+    assert!(!args.contains(&first), "{args}");
+    let lines: Vec<&str> = args.lines().collect();
+    let config = lines
+        .windows(2)
+        .find(|pair| pair[0] == "--mcp-config")
+        .map(|pair| pair[1])
+        .unwrap_or_else(|| panic!("{args}"));
+    assert!(lines.contains(&"--strict-mcp-config"), "{args}");
+    let config: serde_json::Value = serde_json::from_str(config).unwrap();
+    assert_eq!(
+        config["mcpServers"]["docs"],
+        serde_json::json!({"command": "docs-mcp", "args": ["--read-only"], "env": {"DOCS_TOKEN": "${DOCS_TOKEN}"}})
+    );
+    let allowed = lines
+        .windows(2)
+        .find(|pair| pair[0] == "--allowedTools")
+        .map(|pair| pair[1])
+        .unwrap();
+    assert_eq!(allowed, "mcp__docs__search_docs");
+    let env = std::fs::read_to_string(&env_log).unwrap();
+    assert!(
+        env.lines()
+            .any(|line| line == format!("DOCS_TOKEN={first}")),
+        "{env}"
+    );
+    let prompt = std::fs::read_to_string(&prompt_log).unwrap();
+    assert!(
+        prompt.contains("search_docs") && prompt.contains("untrusted"),
+        "{prompt}"
+    );
+
+    // A changed secret is a different request: the review runs again.
+    std::fs::remove_file(&args_log).unwrap();
+    review(&first);
+    assert!(
+        !args_log.exists(),
+        "the same request is served from the cache"
+    );
+    review(&second);
+    assert!(
+        args_log.exists(),
+        "a changed secret runs the reviewer again"
+    );
+}
