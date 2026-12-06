@@ -60,6 +60,20 @@ fn bitbucket_data_center_adapter(
     .map_err(configuration_failure)
 }
 
+/// The Gitea or Forgejo adapter for the server at `base_url` (ADR 0056).
+fn gitea_adapter(
+    base_url: &str,
+    token: String,
+    webhook_secret: String,
+) -> Result<vee_hosting::gitea::GiteaAdapter> {
+    vee_hosting::gitea::GiteaAdapter::new(
+        vee_hosting::gitea::GiteaConfig::new(base_url, token)
+            .map_err(configuration_failure)?
+            .with_webhook_secret(webhook_secret),
+    )
+    .map_err(configuration_failure)
+}
+
 fn read_token(token_env: &str) -> Result<String> {
     std::env::var(token_env)
         .with_context(|| format!("required credential environment variable {token_env} is not set"))
@@ -101,6 +115,7 @@ pub fn pull_request_context_provider(
             token,
             String::new(),
         )?),
+        "gitea" => Box::new(gitea_adapter(api_base, token, String::new())?),
         "azure-devops" => Box::new(
             vee_hosting::azure_devops::AzureDevOpsAdapter::new(
                 vee_hosting::azure_devops::AzureDevOpsConfig::new(api_base, token)
@@ -214,6 +229,7 @@ fn review_issues_provider(
             token,
             String::new(),
         )?),
+        "gitea" => Box::new(gitea_adapter(api_base, token, String::new())?),
         "azure-devops" => Box::new(
             vee_hosting::azure_devops::AzureDevOpsAdapter::new(
                 vee_hosting::azure_devops::AzureDevOpsConfig::new(api_base, token)
@@ -274,7 +290,13 @@ pub fn pull_request_issues(
     let provider_id = resolve_hosting_setting(flags.provider, hosting.provider, "github");
     if !matches!(
         provider_id.as_str(),
-        "github" | "gitlab" | "bitbucket" | "bitbucket-data-center" | "azure-devops" | "gerrit"
+        "github"
+            | "gitlab"
+            | "bitbucket"
+            | "bitbucket-data-center"
+            | "gitea"
+            | "azure-devops"
+            | "gerrit"
     ) {
         return Err(configuration_failure(format!(
             "unsupported hosting provider `{provider_id}`"
@@ -356,6 +378,7 @@ pub fn pull_request_context(
         "gitlab" if token_env == "AZURE_DEVOPS_EXT_PAT" => "GL_TOKEN",
         "bitbucket" if token_env == "AZURE_DEVOPS_EXT_PAT" => "BB_TOKEN",
         "bitbucket-data-center" if token_env == "AZURE_DEVOPS_EXT_PAT" => "BITBUCKET_DC_TOKEN",
+        "gitea" if token_env == "AZURE_DEVOPS_EXT_PAT" => "GITEA_TOKEN",
         "gerrit" if token_env == "AZURE_DEVOPS_EXT_PAT" => "GERRIT_TOKEN",
         _ => &token_env,
     };
@@ -394,6 +417,7 @@ pub fn pull_request_context(
         "azure-devops" => vec!["Azure DevOps diff metadata does not include line-level patches; file records are context only, not line evidence.".into()],
         "bitbucket" => vec!["Bitbucket unified diffs are bounded to 5 MiB; quoted or unsupported paths may lack line-level patch evidence.".into()],
         "bitbucket-data-center" => vec!["Bitbucket Data Center raw diffs are bounded to 5 MiB; quoted paths lack line-level patch evidence.".into()],
+        "gitea" => vec!["Gitea raw diffs are bounded to 5 MiB; quoted paths lack line-level patch evidence.".into()],
         _ => vec![],
     };
     Ok(vee_hosting::PullRequestContextReport {
@@ -562,9 +586,10 @@ impl HostApproval {
 }
 
 /// Hosts where publishing with `--approval` gives Vee's own approval.
-const OWN_APPROVAL_PROVIDERS: [&str; 4] = [
+const OWN_APPROVAL_PROVIDERS: [&str; 5] = [
     "bitbucket",
     "bitbucket-data-center",
+    "gitea",
     "azure-devops",
     "gerrit",
 ];
@@ -598,6 +623,7 @@ pub fn refresh_linked_pull_requests(
                 "gitlab" => "GL_TOKEN",
                 "bitbucket" => "BB_TOKEN",
                 "bitbucket-data-center" => "BITBUCKET_DC_TOKEN",
+                "gitea" => "GITEA_TOKEN",
                 "azure-devops" => "AZURE_DEVOPS_EXT_PAT",
                 "gerrit" => "GERRIT_TOKEN",
                 _ => "GH_TOKEN",
@@ -687,6 +713,7 @@ fn default_publish_token_env(provider_id: &str) -> &'static str {
         "gitlab" => "GL_TOKEN",
         "bitbucket" => "BB_TOKEN",
         "bitbucket-data-center" => "BITBUCKET_DC_TOKEN",
+        "gitea" => "GITEA_TOKEN",
         "azure-devops" => "AZURE_DEVOPS_EXT_PAT",
         "gerrit" => "GERRIT_TOKEN",
         _ => "GH_TOKEN",
@@ -699,6 +726,7 @@ fn webhook_secret(provider_id: &str, configured_env: &str) -> String {
     let env = match (configured_env, provider_id) {
         (DEFAULT_WEBHOOK_SECRET_ENV, "bitbucket") => "VEE_BITBUCKET_WEBHOOK_SECRET",
         (DEFAULT_WEBHOOK_SECRET_ENV, "bitbucket-data-center") => "VEE_BITBUCKET_DC_WEBHOOK_SECRET",
+        (DEFAULT_WEBHOOK_SECRET_ENV, "gitea") => "VEE_GITEA_WEBHOOK_SECRET",
         (DEFAULT_WEBHOOK_SECRET_ENV, "gitlab") => "VEE_GITLAB_WEBHOOK_SECRET",
         (env, _) => env,
     };
@@ -1103,6 +1131,7 @@ fn own_approval_provider(
             token,
             String::new(),
         )?),
+        "gitea" => Box::new(gitea_adapter(&settings.api_base, token, String::new())?),
         "gerrit" => {
             let mut config = vee_hosting::gerrit::GerritConfig::new(&settings.api_base, token)
                 .map_err(anyhow::Error::msg)?;
@@ -1257,6 +1286,7 @@ fn settings_provider(
             token,
             webhook_secret,
         )?),
+        "gitea" => Box::new(gitea_adapter(&settings.api_base, token, webhook_secret)?),
         "gerrit" => {
             let mut config = vee_hosting::gerrit::GerritConfig::new(&settings.api_base, token)
                 .map_err(anyhow::Error::msg)?;

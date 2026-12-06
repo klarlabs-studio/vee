@@ -243,6 +243,7 @@ These hosts have no `vee ci run` integration yet. There,
 | --- | --- |
 | Bitbucket Cloud | An approval from the token's account |
 | Bitbucket Data Center | The token's user approves as a participant ([below](#bitbucket-data-center)) |
+| Gitea and Forgejo | An `APPROVED` review at the checked head; withdrawn by dismissing it ([below](#gitea-and-forgejo)) |
 | Azure DevOps | A reviewer vote of 10 ("approved") |
 | Gerrit | A `Code-Review` vote at the highest value the account may give, so the project's access rules decide between +1 and +2 |
 
@@ -483,6 +484,61 @@ git.example.com --repository PROJ/service`, with the secret in
 Vee reviews an opened pull request, a push to its source branch, and a
 change of its target branch. It acknowledges other events without
 reviewing.
+
+## Gitea and Forgejo
+
+Vee talks to a Gitea (1.20 or later) or Forgejo server as the `gitea`
+provider ([ADR 0056](../adr/0056-gitea-and-forgejo-hosting.md)).
+
+1. Create an access token for a bot user with write access to the
+   repository's issues, pull requests and commit statuses (scopes
+   `write:repository` and `write:issue`, and `read:user`). Store it as
+   `GITEA_TOKEN`.
+2. Name the server. Vee sends the token only to a host named with
+   `--host`/`--api-base` or listed in `VEE_HOSTING_HOSTS`:
+
+   ```sh
+   export VEE_HOSTING_HOSTS=git.example.com
+   vee hosting publish --provider gitea --host git.example.com \
+     --repository team/service --number 42 --review <review-id> --approval
+   ```
+
+   The repository is `owner/repo`. When the server runs under a context
+   path, pass it: `--api-base https://example.com/gitea/`. HTTPS is
+   required.
+3. Optionally, set `provider: gitea` and the host under `hosting` in
+   `.vee.yaml`.
+
+A publication writes:
+
+- a commit status named "Vee" on the head commit: success, failure, or
+  warning for a neutral result;
+- one summary comment with the gate's reasons;
+- the new findings as inline comments, in one review.
+
+Publishing again edits these comments rather than adding new ones. Gitea's
+API cannot resolve a conversation, so a fixed finding's comment starts with
+**Fixed** and the publication lists it under `resolution_refused`; resolve
+it by hand. Vee only touches comments its own user wrote.
+
+With `--approval`, Vee submits an approving review at the head it checked.
+Withdrawing it dismisses that review, which Gitea allows only to repository
+administrators; give the bot user that role, or Vee reports the refusal.
+
+### Webhooks
+
+Run `vee hosting webhook-serve --provider gitea --host git.example.com
+--repository team/service`, with the secret in `VEE_GITEA_WEBHOOK_SECRET`.
+Add a **Gitea** (or **Forgejo**) webhook to the repository:
+
+- set the URL to `https://<your-proxy>/api/webhooks/gitea`, content type
+  `application/json`;
+- set the same secret, so the server signs each request
+  (`X-Gitea-Signature` or `X-Forgejo-Signature`);
+- trigger on **Pull Request** and **Pull Request Synchronized** events.
+
+Vee reviews an opened or reopened pull request and a push to its branch. It
+acknowledges other events without reviewing.
 
 ## Commands in comments
 

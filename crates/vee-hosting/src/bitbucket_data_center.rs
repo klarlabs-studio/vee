@@ -1297,7 +1297,7 @@ fn percent_decode(value: &str) -> String {
 /// after the change (before it, for a deleted file). Bitbucket writes paths
 /// with `src://` and `dst://` prefixes; `a/` and `b/` are accepted too.
 /// Quoted paths are left out rather than guessed.
-fn parse_raw_diff(diff: &str) -> BTreeMap<String, String> {
+pub(crate) fn parse_raw_diff(diff: &str) -> BTreeMap<String, String> {
     fn strip(path: &str, prefixes: [&str; 2]) -> Option<String> {
         let path = path.split('\t').next().unwrap_or_default();
         if path == "/dev/null" || path.starts_with('"') {
@@ -1339,7 +1339,7 @@ fn parse_raw_diff(diff: &str) -> BTreeMap<String, String> {
 }
 
 /// Added and removed lines in a file's patch, counted inside its hunks.
-fn line_counts(patch: &str) -> (u64, u64) {
+pub(crate) fn line_counts(patch: &str) -> (u64, u64) {
     let mut in_hunk = false;
     let (mut added, mut removed) = (0, 0);
     for line in patch.lines() {

@@ -544,6 +544,7 @@
             "gitlab",
             "bitbucket",
             "bitbucket-data-center",
+            "gitea",
             "azure-devops",
             "gerrit"
           ]

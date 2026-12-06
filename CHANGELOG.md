@@ -6,6 +6,15 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Gitea and Forgejo
+
+- `--provider gitea` (Gitea 1.20 or later, and Forgejo) supports
+  `pr-context`, `pr-issues`, `publish`, `publish --approval` and
+  `webhook-serve`, with `GITEA_TOKEN` and `VEE_GITEA_WEBHOOK_SECRET`. The
+  token goes only to a host you name. Publication edits Vee's comments in
+  place; Gitea's API cannot resolve a conversation, so fixed findings are
+  marked **Fixed** and listed under `resolution_refused` (ADR 0056).
+
 ### Figma frames as review context
 
 - `vee review --context-page` also reads a Figma frame

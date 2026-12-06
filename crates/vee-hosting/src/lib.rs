@@ -16,6 +16,7 @@ pub mod bitbucket_data_center;
 pub mod conversation;
 pub mod documents;
 pub mod gerrit;
+pub mod gitea;
 pub mod github;
 pub mod gitlab;
 pub mod trackers;

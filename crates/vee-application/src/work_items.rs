@@ -59,9 +59,16 @@ pub fn effective_work_item_host(provider: &str, host: &str) -> anyhow::Result<St
         "bitbucket-data-center" if host == "github.com" => Err(configuration_failure(
             "Bitbucket Data Center requires an explicit --host",
         )),
-        "github" | "gitlab" | "azure-devops" | "bitbucket" | "bitbucket-data-center" | "gerrit" => {
-            Ok(host.into())
-        }
+        "gitea" if host == "github.com" => Err(configuration_failure(
+            "Gitea and Forgejo require an explicit --host",
+        )),
+        "github"
+        | "gitlab"
+        | "azure-devops"
+        | "bitbucket"
+        | "bitbucket-data-center"
+        | "gitea"
+        | "gerrit" => Ok(host.into()),
         _ => Err(configuration_failure(format!(
             "unsupported work item provider `{provider}`"
         ))),
@@ -78,7 +85,7 @@ pub fn work_item_api_base(provider: &str, host: &str, configured: &str) -> anyho
         "gitlab" => Ok(format!("https://{host}/api/v4/")),
         "azure-devops" => Ok(format!("https://{host}/")),
         "bitbucket" => Ok("https://api.bitbucket.org/2.0/".into()),
-        "gerrit" | "bitbucket-data-center" => Ok(format!("https://{host}/")),
+        "gerrit" | "bitbucket-data-center" | "gitea" => Ok(format!("https://{host}/")),
         _ => Err(configuration_failure(format!(
             "unsupported work item provider `{provider}`"
         ))),
@@ -352,6 +359,7 @@ pub fn effective_work_item_token_env<'a>(provider: &str, configured: &'a str) ->
         "azure-devops" => "AZURE_DEVOPS_EXT_PAT",
         "bitbucket" => "BB_TOKEN",
         "bitbucket-data-center" => "BITBUCKET_DC_TOKEN",
+        "gitea" => "GITEA_TOKEN",
         "gerrit" => "GERRIT_TOKEN",
         _ => configured,
     }
@@ -441,6 +449,32 @@ mod credential_destination_tests {
         );
         assert!(tracker_reference(&settings, "PROJ-1").is_err());
         assert!(tracker_reference(&settings, "0").is_err());
+    }
+
+    #[test]
+    fn gitea_needs_a_named_host_and_its_own_token() {
+        assert!(effective_work_item_host("gitea", "github.com").is_err());
+        assert_eq!(
+            effective_work_item_host("gitea", "git.example.invalid").unwrap(),
+            "git.example.invalid"
+        );
+        assert_eq!(
+            work_item_api_base("gitea", "git.example.invalid", "").unwrap(),
+            "https://git.example.invalid/"
+        );
+        assert_eq!(
+            effective_work_item_token_env("gitea", "GH_TOKEN"),
+            "GITEA_TOKEN"
+        );
+        // A server named only in the repository configuration gets no token.
+        assert!(ensure_credential_destination(
+            "gitea",
+            "git.example.invalid",
+            "https://git.example.invalid/",
+            false,
+            &[]
+        )
+        .is_err());
     }
 
     #[test]

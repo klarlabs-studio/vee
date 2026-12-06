@@ -4503,6 +4503,7 @@ pub const HOSTING_CREDENTIAL_NAMES: &[&str] = &[
     "BB_TOKEN",
     "BITBUCKET_TOKEN",
     "BITBUCKET_DC_TOKEN",
+    "GITEA_TOKEN",
     "AZURE_DEVOPS_EXT_PAT",
     "SYSTEM_ACCESSTOKEN",
     "GERRIT_TOKEN",
@@ -4919,6 +4920,7 @@ impl RepositoryConfig {
                     | "gitlab"
                     | "bitbucket"
                     | "bitbucket-data-center"
+                    | "gitea"
                     | "azure-devops"
                     | "gerrit"
             ) {

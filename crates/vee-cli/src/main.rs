@@ -1399,7 +1399,7 @@ enum HostingCommand {
         #[arg(long)]
         number: u64,
         /// Git hosting provider (defaults to .vee.yaml).
-        #[arg(long, value_parser = ["github", "gitlab", "bitbucket", "bitbucket-data-center", "azure-devops", "gerrit"])]
+        #[arg(long, value_parser = ["github", "gitlab", "bitbucket", "bitbucket-data-center", "gitea", "azure-devops", "gerrit"])]
         provider: Option<String>,
         /// Hosting server host name (for self-hosted instances).
         #[arg(long)]
@@ -1429,7 +1429,7 @@ enum HostingCommand {
         #[arg(long)]
         number: u64,
         /// Git hosting provider (defaults to .vee.yaml).
-        #[arg(long, value_parser = ["github", "gitlab", "bitbucket", "bitbucket-data-center", "azure-devops", "gerrit"])]
+        #[arg(long, value_parser = ["github", "gitlab", "bitbucket", "bitbucket-data-center", "gitea", "azure-devops", "gerrit"])]
         provider: Option<String>,
         /// Hosting server host name (for self-hosted instances).
         #[arg(long)]
@@ -1483,7 +1483,7 @@ enum HostingCommand {
         #[arg(long)]
         number: u64,
         /// Git hosting provider (defaults to .vee.yaml).
-        #[arg(long, value_parser = ["github", "gitlab", "bitbucket", "bitbucket-data-center", "azure-devops", "gerrit"])]
+        #[arg(long, value_parser = ["github", "gitlab", "bitbucket", "bitbucket-data-center", "gitea", "azure-devops", "gerrit"])]
         provider: Option<String>,
         /// Hosting server host name (for self-hosted instances).
         #[arg(long)]
@@ -1521,7 +1521,7 @@ enum HostingCommand {
         #[arg(long, value_name = "PATH")]
         repository: String,
         /// Git hosting provider (defaults to .vee.yaml).
-        #[arg(long, value_parser = ["github", "gitlab", "bitbucket", "bitbucket-data-center", "azure-devops", "gerrit"])]
+        #[arg(long, value_parser = ["github", "gitlab", "bitbucket", "bitbucket-data-center", "gitea", "azure-devops", "gerrit"])]
         provider: Option<String>,
         /// Hosting server host name (for self-hosted instances).
         #[arg(long)]
@@ -4183,6 +4183,7 @@ fn run() -> Result<u8> {
                         "gitlab" => "GL_TOKEN",
                         "bitbucket" => "BB_TOKEN",
                         "bitbucket-data-center" => "BITBUCKET_DC_TOKEN",
+                        "gitea" => "GITEA_TOKEN",
                         "azure-devops" => "AZURE_DEVOPS_EXT_PAT",
                         "gerrit" => "GERRIT_TOKEN",
                         _ => "GH_TOKEN",
@@ -4213,6 +4214,10 @@ fn run() -> Result<u8> {
                     && provider_id == "gerrit"
                 {
                     "VEE_GERRIT_WEBHOOK_SECRET"
+                } else if webhook_secret_env == "VEE_GITHUB_WEBHOOK_SECRET"
+                    && provider_id == "gitea"
+                {
+                    "VEE_GITEA_WEBHOOK_SECRET"
                 } else {
                     &webhook_secret_env
                 };
@@ -4262,6 +4267,14 @@ fn run() -> Result<u8> {
                                 )
                                 .map_err(anyhow::Error::msg)?
                                 .with_webhook_secret(secret),
+                            )
+                            .map_err(anyhow::Error::msg)?,
+                        ),
+                        "gitea" => std::sync::Arc::new(
+                            vee_hosting::gitea::GiteaAdapter::new(
+                                vee_hosting::gitea::GiteaConfig::new(&api_base, token)
+                                    .map_err(anyhow::Error::msg)?
+                                    .with_webhook_secret(secret),
                             )
                             .map_err(anyhow::Error::msg)?,
                         ),

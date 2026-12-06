@@ -1208,6 +1208,7 @@ fn change_package_refresh_routes_through_all_other_hosting_adapters() {
         "gitlab",
         "bitbucket",
         "bitbucket-data-center",
+        "gitea",
         "azure-devops",
         "gerrit",
     ] {
@@ -1260,6 +1261,11 @@ fn change_package_refresh_routes_through_all_other_hosting_adapters() {
                 "toRef": { "id": "refs/heads/main", "latestCommit": base.clone() }
             })
             .to_string(),
+            "gitea" => serde_json::json!({
+                "number": 42, "title": "Review", "body": "", "state": "open", "merged": false,
+                "base": { "sha": base.clone() }, "head": { "sha": head.clone() }
+            })
+            .to_string(),
             "azure-devops" => serde_json::json!({
                 "pullRequestId": 42, "status": "active", "title": "Review",
                 "lastMergeSourceCommit": { "commitId": head.clone() },
@@ -1280,6 +1286,7 @@ fn change_package_refresh_routes_through_all_other_hosting_adapters() {
             "gitlab" => "/api/v4/projects/acme%2Fservice/merge_requests/42",
             "bitbucket" => "/2.0/repositories/acme/service/pullrequests/42",
             "bitbucket-data-center" => "/rest/api/1.0/projects/acme/repos/service/pull-requests/42",
+            "gitea" => "/api/v1/repos/acme/service/pulls/42",
             "azure-devops" => {
                 "/org/project/_apis/git/repositories/service/pullRequests/42?api-version=7.1"
             }
