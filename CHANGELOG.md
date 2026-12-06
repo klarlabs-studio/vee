@@ -6,6 +6,13 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Approval seats per path
+
+- `approval.seats` asks for a number of people (1 to 10) per path, and
+  optionally which users or teams count, before Vee gives its own
+  approval in `vee ci run --approve`. Vee's approval never fills a seat;
+  hosts where Vee cannot read reviews refuse the setting (ADR 0058).
+
 ### Rules mined from merged pull requests
 
 - `vee rules mine --pull-requests OWNER/REPO` reads the review comments

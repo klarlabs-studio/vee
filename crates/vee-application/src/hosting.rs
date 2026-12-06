@@ -1156,6 +1156,9 @@ fn unsupported_approval_guards(guards: &vee_core::ApprovalConfig) -> Vec<&'stati
     if guards.require_owner_approval {
         unsupported.push("approval.require_owner_approval");
     }
+    if !guards.seats.is_empty() {
+        unsupported.push("approval.seats");
+    }
     if guards.max_per_day.is_some() {
         unsupported.push("approval.max_per_day");
     }

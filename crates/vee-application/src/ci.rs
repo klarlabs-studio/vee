@@ -80,7 +80,7 @@ fn host_of(url: &str, name: &str) -> Result<String> {
 fn detect_github(set: &dyn Fn(&str) -> Option<String>) -> Result<CiPullRequest> {
     let event_name = required(set, "GITHUB_EVENT_NAME")?;
     // A review event re-runs Vee so a code owner's approval can complete
-    // `approval.require_owner_approval`; unchanged files are carried.
+    // `approval.require_owner_approval` or `approval.seats`; unchanged files are carried.
     if !matches!(
         event_name.as_str(),
         "pull_request" | "pull_request_target" | "pull_request_review"
@@ -729,7 +729,9 @@ fn apply_approval(
         }
     }
     let mut eligibility = crate::operations::approval_eligibility(workspace, review_id)?;
-    if guards.require_owner_approval {
+    // Owner approval (ADR 0034) and seats (ADR 0058) need the people whose
+    // approval of the head stands, which only the pull request can say.
+    if guards.require_owner_approval || !guards.seats.is_empty() {
         let payload = workspace
             .store()?
             .get(review_id)
@@ -737,16 +739,30 @@ fn apply_approval(
             .ok_or_else(|| anyhow::anyhow!("review {review_id} was not found"))?;
         let review = crate::deserialize_review_result(&payload).map_err(anyhow::Error::msg)?;
         let approvers = owner_approvers(host, reference, head_oid, actor_login)?;
-        let stage = crate::approval::owner_approvals_stage(
-            workspace.root(),
-            &review.change_set,
-            &approvers,
-            &|team, login| host.is_team_member(reference, team, login).unwrap_or(false),
-        );
-        eligibility
-            .stages
-            .retain(|existing| existing.id != crate::approval::OWNER_APPROVALS_STAGE);
-        eligibility.stages.push(stage);
+        let is_member =
+            |team: &str, login: &str| host.is_team_member(reference, team, login).unwrap_or(false);
+        let mut replace = |stage: crate::ApprovalStage| {
+            eligibility
+                .stages
+                .retain(|existing| existing.id != stage.id);
+            eligibility.stages.push(stage);
+        };
+        if guards.require_owner_approval {
+            replace(crate::approval::owner_approvals_stage(
+                workspace.root(),
+                &review.change_set,
+                &approvers,
+                &is_member,
+            ));
+        }
+        if !guards.seats.is_empty() {
+            replace(crate::approval::approval_seats_stage(
+                &review.change_set,
+                &guards.seats,
+                &approvers,
+                &is_member,
+            ));
+        }
         eligibility.eligible = eligibility.stages.iter().all(|stage| stage.passed);
     }
     let enforce = guards.enforces();

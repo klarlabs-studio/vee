@@ -231,6 +231,21 @@
         },
         "condition_reviewer": { "type": "string", "minLength": 1, "description": "The reviewer whose model classifies the conditions; the review's first reviewer when unset." },
         "require_owner_approval": { "type": "boolean", "default": false, "description": "Approve only once, for every changed file CODEOWNERS on the base assigns, one of its owners has approved the current head; owners that are teams are checked for membership, and email owners cannot be matched (ADR 0034)." },
+        "seats": {
+          "type": "array",
+          "maxItems": 20,
+          "description": "Approve only once, for every rule whose paths a changed file matches, that many people approve the current head; Vee's own approval never fills a seat (ADR 0058).",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["paths", "approvals"],
+            "properties": {
+              "paths": { "type": "array", "minItems": 1, "maxItems": 50, "items": { "type": "string", "minLength": 1, "maxLength": 512 } },
+              "approvals": { "type": "integer", "minimum": 1, "maximum": 10 },
+              "from": { "type": "array", "items": { "type": "string", "pattern": "^@[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?$" }, "description": "Who counts: @user or @org/team. Anyone, when absent." }
+            }
+          }
+        },
         "max_per_day": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "At most this many approvals by Vee in any 24 hours, in enforce mode (GitHub)." },
         "max_risk": { "enum": ["low", "elevated"], "default": "low", "description": "Highest change-risk tier still eligible." },
         "mode": { "enum": ["observe", "enforce"], "default": "observe", "description": "observe: `vee ci run --approve` records what it would approve on the pull request and approves nothing. enforce: it approves eligible changes." }

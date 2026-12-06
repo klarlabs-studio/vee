@@ -2873,6 +2873,39 @@ policy_profiles:
     }
 
     #[test]
+    fn approval_seats_name_paths_a_count_and_who_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let load = |seats: &str| {
+            std::fs::write(&file, format!("version: 1\napproval:\n  seats: {seats}\n")).unwrap();
+            RepositoryConfig::load(&file)
+        };
+        let config = load(
+            "[{ paths: ['src/payments/**'], approvals: 2, from: ['@acme/payments', '@ana'] }, { paths: ['**'], approvals: 1 }]",
+        )
+        .unwrap();
+        assert_eq!(config.approval.seats.len(), 2);
+        assert_eq!(config.approval.seats[0].approvals, 2);
+        for (seats, expected) in [
+            ("[{ paths: [], approvals: 1 }]", "paths"),
+            ("[{ paths: ['**'], approvals: 0 }]", "approvals"),
+            ("[{ paths: ['**'], approvals: 11 }]", "approvals"),
+            ("[{ paths: ['**'], approvals: 1, from: [ana] }]", "@user"),
+            (
+                "[{ paths: ['**'], approvals: 1, from: ['@a/b/c'] }]",
+                "@user",
+            ),
+            (
+                "[{ paths: ['**'], approvals: 1, other: 1 }]",
+                "unknown field",
+            ),
+        ] {
+            let error = load(seats).unwrap_err();
+            assert!(error.contains(expected), "{seats}: {error}");
+        }
+    }
+
+    #[test]
     fn rule_mining_names_a_configured_reviewer_and_bounded_instructions() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("r.md"), "Review.\n").unwrap();
@@ -3774,6 +3807,10 @@ pub struct ApprovalConfig {
     /// assigns, one of its owners has approved the current head (ADR 0034).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub require_owner_approval: bool,
+    /// Approve only once, for every rule whose paths a changed file matches,
+    /// that many people approve the current head (ADR 0058).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seats: Vec<ApprovalSeat>,
     /// Natural-language conditions a reviewer's model checks; a change for
     /// which one holds needs a person (ADR 0035). Never part of the gate.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3789,6 +3826,71 @@ pub struct ApprovalConfig {
     /// approve and approves nothing. `enforce`: it approves eligible changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
+}
+
+/// How many people must approve a change to some paths before Vee may
+/// approve it (ADR 0058).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalSeat {
+    /// Globs, matched as `never_paths` are.
+    pub paths: Vec<String>,
+    /// Distinct people whose approval of the current head must stand.
+    pub approvals: u32,
+    /// Who counts: `@user` or `@org/team`. Anyone, when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub from: Vec<String>,
+}
+
+pub const MAX_APPROVAL_SEATS: usize = 20;
+pub const MAX_SEAT_APPROVALS: u32 = 10;
+
+fn validate_approval_seats(seats: &[ApprovalSeat]) -> Result<(), String> {
+    if seats.len() > MAX_APPROVAL_SEATS {
+        return Err(format!(
+            "approval.seats allows at most {MAX_APPROVAL_SEATS} rules"
+        ));
+    }
+    let plain = |name: &str| {
+        !name.is_empty()
+            && name.len() <= 100
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    };
+    for (index, seat) in seats.iter().enumerate() {
+        if seat.paths.is_empty()
+            || seat.paths.len() > 50
+            || seat.paths.iter().any(|pattern| {
+                pattern.trim().is_empty()
+                    || pattern.len() > 512
+                    || pattern.chars().any(char::is_control)
+            })
+        {
+            return Err(format!(
+                "approval.seats[{index}].paths needs 1 to 50 non-empty globs"
+            ));
+        }
+        if !(1..=MAX_SEAT_APPROVALS).contains(&seat.approvals) {
+            return Err(format!(
+                "approval.seats[{index}].approvals must be 1 to {MAX_SEAT_APPROVALS}"
+            ));
+        }
+        for who in &seat.from {
+            let valid = who
+                .strip_prefix('@')
+                .is_some_and(|name| match name.split_once('/') {
+                    Some((org, team)) => plain(org) && plain(team),
+                    None => plain(name),
+                });
+            if !valid {
+                return Err(format!(
+                    "approval.seats[{index}].from entries must be @user or @org/team, not {who:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A labelled condition, such as `auth_flow`: "changes the authentication
@@ -5032,6 +5134,7 @@ impl RepositoryConfig {
             }
         }
         validate_approval_conditions(&config.approval)?;
+        validate_approval_seats(&config.approval.seats)?;
         if let Some(reviewer) = &config.approval.condition_reviewer {
             if !config.reviewers.contains_key(reviewer) {
                 return Err(format!(

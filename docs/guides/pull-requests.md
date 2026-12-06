@@ -252,9 +252,9 @@ These hosts have no `vee ci run` integration yet. There,
   In observe mode, it withdraws any approval it gave and gives none.
 - Each host refuses the approval when the pull request's head is no longer
   the reviewed one.
-- `approval.require_owner_approval` and `approval.max_per_day` can't be
-  evaluated on these hosts yet. When either is set, Vee approves nothing
-  there and a person approves.
+- `approval.require_owner_approval`, `approval.seats` and
+  `approval.max_per_day` can't be evaluated on these hosts yet. When any is
+  set, Vee approves nothing there and a person approves.
 - These approvals carry no commit. A later push leaves them standing until
   Vee publishes again, unless the host resets approvals on a push:
   - **Bitbucket:** turn on resetting approvals when the source branch changes
@@ -288,8 +288,23 @@ approval then adds to the owners' approval and never replaces it.
 - Bots and Vee's own approvals don't count. A push makes every earlier
   approval stale.
 
+`approval.seats` asks for a number of people per path
+([ADR 0058](../adr/0058-approval-seats-per-path.md)):
+
+```yaml
+approval:
+  seats:
+    - { paths: ["src/payments/**"], approvals: 2, from: ["@acme/payments"] }
+    - { paths: ["**"], approvals: 1 }
+```
+
+Vee approves only once every rule a changed file matches has that many
+people whose approval of the current head stands, counted as for owners
+above. `from` limits who counts to those users and team members. Vee's
+approval is the last one and never fills a seat.
+
 On GitHub, add `pull_request_review` to the workflow's triggers, so Vee
-looks again when an owner approves. A re-run whose files haven't changed
+looks again when an owner or a seat's approver approves. A re-run whose files haven't changed
 carries the earlier findings and makes no model calls:
 
 ```yaml

@@ -2452,3 +2452,128 @@ fn rules_are_mined_from_review_comments_on_merged_pull_requests() {
         serde_json::json!(["review-comment:5:501", "review-comment:4:401"])
     );
 }
+
+/// With `approval.seats`, Vee approves only once enough people approved
+/// the head for every matched path; its own approval never fills a seat
+/// (ADR 0058).
+#[test]
+fn approval_waits_until_the_seats_for_changed_paths_are_filled() {
+    use std::os::unix::fs::PermissionsExt;
+    let outside = tempfile::tempdir().unwrap();
+    let provider = outside.path().join("provider");
+    std::fs::write(
+        &provider,
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"schema_version\":1,\"findings\":[]}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "pub fn initial() {}\n").unwrap();
+    std::fs::write(root.join("reviewer.md"), "Review the change.\n").unwrap();
+    std::fs::write(
+        root.join(".vee.yaml"),
+        format!(
+            "version: 1\noffline: false\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\napproval:\n  max_risk: elevated\n  mode: enforce\n  seats:\n    - {{ paths: ['src/**'], approvals: 2 }}\n",
+            provider.display()
+        ),
+    )
+    .unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    let base = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["checkout", "-q", "-b", "feature"]);
+    std::fs::write(root.join("src/lib.rs"), "pub fn changed() {}\n").unwrap();
+    git(root, &["commit", "-qam", "change"]);
+    let head = git(root, &["rev-parse", "HEAD"]);
+
+    let state = Arc::new(Mutex::new(State::default()));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = serve(
+        listener,
+        stop.clone(),
+        state.clone(),
+        base.clone(),
+        head.clone(),
+    );
+    let run_ci = || {
+        let event = outside.path().join("event.json");
+        std::fs::write(
+            &event,
+            serde_json::json!({"pull_request": {"number": 9, "base": {"sha": base}, "head": {"sha": head}}}).to_string(),
+        )
+        .unwrap();
+        let output = vee()
+            .args(["ci", "run", "--approve", "--output", "json"])
+            .env("GITHUB_ACTIONS", "true")
+            .env("GITHUB_EVENT_NAME", "pull_request")
+            .env("GITHUB_EVENT_PATH", &event)
+            .env("GITHUB_REPOSITORY", "team/repo")
+            .env("GITHUB_SERVER_URL", "http://127.0.0.1")
+            .env("GITHUB_API_URL", format!("http://{address}"))
+            .env("GH_TOKEN", "fixture-token")
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.code().is_some_and(|code| code <= 1),
+            "stdout={}\nstderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let human = |login: &str| {
+        serde_json::json!({
+            "id": 100 + login.len(), "state": "APPROVED", "commit_id": head,
+            "submitted_at": rfc3339(now()), "body": "",
+            "user": {"login": login, "type": "User"},
+        })
+    };
+    let summary_record = || {
+        let summary = state
+            .lock()
+            .unwrap()
+            .conversation
+            .iter()
+            .map(|c| c["body"].as_str().unwrap().to_owned())
+            .find(|body| body.contains("<!-- vee:summary -->"))
+            .unwrap();
+        vee_application::incremental::decode(&summary).unwrap()
+    };
+
+    // 1. Nobody has approved: Vee waits.
+    let run = run_ci();
+    assert_eq!(run["gate"], "pass", "{run:#}");
+    assert_eq!(run.get("approval_review_id"), None, "{run:#}");
+    let record = summary_record();
+    let verdict = record.approvals.last().unwrap();
+    assert!(!verdict.eligible);
+    assert!(verdict.failed_stages.contains(&"approval_seats".to_owned()));
+
+    // 2. One person of two: still waiting.
+    state.lock().unwrap().reviews.push(human("alice"));
+    let run = run_ci();
+    assert_eq!(run.get("approval_review_id"), None, "{run:#}");
+
+    // 3. A second person fills the seats; Vee gives the last approval.
+    state.lock().unwrap().reviews.push(human("carol"));
+    let run = run_ci();
+    assert!(run.get("approval_review_id").is_some(), "{run:#}");
+    let approvals: Vec<_> = state
+        .lock()
+        .unwrap()
+        .reviews
+        .iter()
+        .filter(|review| review["user"]["type"] == "Bot")
+        .cloned()
+        .collect();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0]["commit_id"], head.as_str());
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+}
