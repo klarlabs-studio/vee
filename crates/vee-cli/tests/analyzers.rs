@@ -225,3 +225,49 @@ fn an_analyzer_without_valid_sarif_leaves_the_gate_incomplete() {
     assert_eq!(code, Some(2), "{review:#}");
     assert_eq!(review["gate"]["status"], "incomplete");
 }
+
+/// SARIF as `ast-grep scan --format sarif` writes it: a rule's severity as
+/// the result level, columns and an end line on each region.
+const AST_GREP_SARIF: &str = r#"{"$schema":"https://json.schemastore.org/sarif-2.1.0.json","version":"2.1.0","runs":[{"tool":{"driver":{"name":"ast-grep","semanticVersion":"0.39.5","informationUri":"https://ast-grep.github.io/","rules":[{"id":"no-todo","shortDescription":{"text":"Do not leave todo!() in library code"}},{"id":"prefer-const","shortDescription":{"text":"Prefer a named constant"}}]}},"results":[
+{"ruleId":"no-todo","level":"error","message":{"text":"Do not leave todo!() in library code"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/lib.rs"},"region":{"startLine":2,"startColumn":10,"endLine":2,"endColumn":17}}}]},
+{"ruleId":"prefer-const","level":"note","message":{"text":"Prefer a named constant"},"locations":[{"physicalLocation":{"artifactLocation":{"uri":"src/lib.rs"},"region":{"startLine":3,"startColumn":10,"endLine":3,"endColumn":11}}}]}
+]}]}"#;
+
+/// The ast-grep preset (`vee init` with an `sgconfig.yml`): an `error` rule
+/// on a changed line blocks the gate; other severities are shown only.
+#[test]
+fn ast_grep_rules_on_changed_lines_block_at_error() {
+    let (_fixture, root) = repository(|tools| {
+        fs::write(tools.join("ast-grep.sarif"), AST_GREP_SARIF).unwrap();
+        // ast-grep exits 1 when an error rule matches.
+        format!(
+            "#!/bin/sh\ncat '{}'\nexit 1\n",
+            tools.join("ast-grep.sarif").display()
+        )
+    });
+    let (code, run) = vee(&root, &["verify", "--profile", "lint", "--working-tree"]);
+    assert_eq!(code, Some(1), "{run:#}");
+    let run_id = run["run_id"].as_str().unwrap().to_owned();
+    let (_, report) = vee(&root, &["verification", "findings", &run_id]);
+    assert_eq!(report["parsed"], true, "{report:#}");
+    assert_eq!(report["tools"], serde_json::json!(["ast-grep 0.39.5"]));
+    let findings = report["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 2, "{report:#}");
+    assert_eq!(
+        (findings[0]["line"].clone(), findings[0]["level"].clone()),
+        (2.into(), "error".into())
+    );
+    assert_eq!(findings[1]["level"], "note");
+
+    let (code, review) = vee(&root, &["review", "--working-tree", "--gate"]);
+    assert_eq!(code, Some(1), "{review:#}");
+    assert_eq!(review["gate"]["status"], "block");
+    assert_eq!(
+        review["gate"]["blocking_findings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "only the error blocks: {review:#}"
+    );
+}

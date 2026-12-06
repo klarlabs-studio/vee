@@ -1,4 +1,5 @@
-//! Security scanners `vee init` can set up as trusted analyzers (ADR 0029).
+//! Security scanners `vee init` can set up as trusted analyzers (ADR 0029),
+//! and ast-grep for a repository's own structural rules.
 //!
 //! Vee ships no scanner. It knows how to run a few common ones so that their
 //! SARIF reaches the gate: results on changed lines block the gate at the
@@ -17,9 +18,15 @@ struct Preset {
     covers: &'static str,
     /// Why Vee does not set it up, when it cannot gate a change.
     unsupported: Option<&'static str>,
+    /// Whether the `security` and `regulated` profiles require it. ast-grep
+    /// runs the team's own rules, which need not be about security.
+    security: bool,
+    /// A file the repository must hold for the scanner to have anything to
+    /// run, such as ast-grep's project configuration.
+    needs_file: Option<(&'static [&'static str], &'static str)>,
 }
 
-const PRESETS: [Preset; 5] = [
+const PRESETS: [Preset; 6] = [
     Preset {
         id: "nox",
         egress: "network",
@@ -30,6 +37,8 @@ const PRESETS: [Preset; 5] = [
         block_levels: &["error"],
         covers: "secrets, insecure code and vulnerable dependencies",
         unsupported: None,
+        security: true,
+        needs_file: None,
     },
     Preset {
         id: "gitleaks",
@@ -42,6 +51,8 @@ const PRESETS: [Preset; 5] = [
         block_levels: &["error", "warning"],
         covers: "committed secrets",
         unsupported: None,
+        security: true,
+        needs_file: None,
     },
     Preset {
         id: "semgrep",
@@ -50,6 +61,8 @@ const PRESETS: [Preset; 5] = [
         block_levels: &["error"],
         covers: "insecure code patterns",
         unsupported: None,
+        security: true,
+        needs_file: None,
     },
     Preset {
         id: "trivy",
@@ -60,6 +73,8 @@ const PRESETS: [Preset; 5] = [
         block_levels: &["error"],
         covers: "vulnerable dependencies, secrets and misconfiguration",
         unsupported: None,
+        security: true,
+        needs_file: None,
     },
     Preset {
         id: "osv-scanner",
@@ -70,6 +85,25 @@ const PRESETS: [Preset; 5] = [
         unsupported: Some(
             "its SARIF gives no line for a result, and Vee only counts results on changed lines; use trivy for dependencies",
         ),
+        security: true,
+        needs_file: None,
+    },
+    Preset {
+        id: "ast-grep",
+        egress: "local",
+        // Runs the rules `sgconfig.yml` names; it exits non-zero when an
+        // `error` rule matches, which with valid SARIF is a complete run.
+        args: &["scan", "--format", "sarif"],
+        // ast-grep's `error` severity; `warning`, `info` and `hint` rules
+        // are shown, never blocking.
+        block_levels: &["error"],
+        covers: "the repository's own ast-grep rules",
+        unsupported: None,
+        security: false,
+        needs_file: Some((
+            &["sgconfig.yml", "sgconfig.yaml"],
+            "the repository has no sgconfig.yml; create one with `ast-grep new project` and add rules first",
+        )),
     },
 ];
 
@@ -93,27 +127,35 @@ impl SecurityScanner {
     }
 }
 
-/// The known scanners on `PATH`.
-pub fn detect(probe: &dyn SystemProbe) -> Vec<SecurityScanner> {
+/// The known scanners on `PATH`, for the repository at `root`.
+pub fn detect(probe: &dyn SystemProbe, root: &std::path::Path) -> Vec<SecurityScanner> {
     PRESETS
         .iter()
         .filter_map(|preset| {
             let path = probe.find_executable(preset.id)?;
+            let missing_file = preset.needs_file.and_then(|(files, reason)| {
+                (!files.iter().any(|file| root.join(file).is_file())).then_some(reason)
+            });
+            let unsupported = preset.unsupported.or(missing_file);
             Some(SecurityScanner {
                 id: preset.id.to_owned(),
                 version: probe.command_version(&path),
                 path: path.display().to_string(),
                 covers: preset.covers.to_owned(),
-                status: if preset.unsupported.is_some() {
+                status: if unsupported.is_some() {
                     "unsupported"
                 } else {
                     "configured"
                 }
                 .to_owned(),
-                reason: preset.unsupported.map(str::to_owned),
+                reason: unsupported.map(str::to_owned),
             })
         })
         .collect()
+}
+
+fn preset(id: &str) -> Option<&'static Preset> {
+    PRESETS.iter().find(|preset| preset.id == id)
 }
 
 fn yaml_list(items: &[&str]) -> String {
@@ -128,10 +170,7 @@ fn yaml_list(items: &[&str]) -> String {
 pub fn verification_yaml(scanners: &[SecurityScanner]) -> String {
     let mut yaml = String::new();
     for scanner in scanners.iter().filter(|scanner| scanner.configurable()) {
-        let preset = PRESETS
-            .iter()
-            .find(|preset| preset.id == scanner.id)
-            .expect("detected scanners have presets");
+        let preset = preset(&scanner.id).expect("detected scanners have presets");
         yaml.push_str(&format!(
             "  # {covers}; results on changed lines at {levels} block the gate.\n{extra}  {id}:\n    executable: {id}\n    egress: {egress}\n    args: {args}\n    env_allowlist: [PATH, HOME]\n    timeout_seconds: 600\n    sarif:\n      block_levels: {levels}\n",
             covers = preset.covers,
@@ -154,7 +193,9 @@ pub fn verification_yaml(scanners: &[SecurityScanner]) -> String {
 pub fn policy_profiles_yaml(scanners: &[SecurityScanner], reviewer: &str) -> String {
     let ids: Vec<&str> = scanners
         .iter()
-        .filter(|scanner| scanner.configurable())
+        .filter(|scanner| {
+            scanner.configurable() && preset(&scanner.id).is_some_and(|preset| preset.security)
+        })
         .map(|scanner| scanner.id.as_str())
         .collect();
     let verifications = yaml_list(&ids);
@@ -219,5 +260,58 @@ mod tests {
         assert!(config.policy.allows_automatic_approval());
 
         assert_eq!(snippet(&[scanner("osv-scanner", "unsupported")], "c"), None);
+    }
+
+    struct Probe(&'static [&'static str]);
+
+    impl SystemProbe for Probe {
+        fn find_executable(&self, name: &str) -> Option<std::path::PathBuf> {
+            self.0
+                .contains(&name)
+                .then(|| std::path::PathBuf::from(format!("/bin/{name}")))
+        }
+        fn command_version(&self, _: &std::path::Path) -> Option<String> {
+            None
+        }
+        fn env_var(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn ollama_models(&self, _: &str) -> Result<Vec<String>, String> {
+            Err("none".into())
+        }
+        fn ollama_context_length(&self, _: &str, _: &str) -> Option<usize> {
+            None
+        }
+    }
+
+    #[test]
+    fn ast_grep_runs_the_repositorys_own_rules_outside_the_security_profiles() {
+        let root = tempfile::tempdir().unwrap();
+        let probe = Probe(&["ast-grep", "gitleaks"]);
+        // No project configuration: nothing to run.
+        let found = detect(&probe, root.path());
+        let ast_grep = found
+            .iter()
+            .find(|scanner| scanner.id == "ast-grep")
+            .unwrap();
+        assert!(!ast_grep.configurable());
+        assert!(ast_grep.reason.as_deref().unwrap().contains("sgconfig.yml"));
+
+        std::fs::write(root.path().join("sgconfig.yml"), "ruleDirs: [rules]\n").unwrap();
+        let found = detect(&probe, root.path());
+        assert!(found.iter().all(SecurityScanner::configurable));
+        let yaml = format!(
+            "version: 1\nreviewers:\n  correctness: {{ provider: default, instructions_file: r.md }}\n{}",
+            snippet(&found, "correctness").unwrap()
+        );
+        let mut config: vee_core::RepositoryConfig = serde_yaml::from_str(&yaml).unwrap();
+        let ast_grep = &config.verification["ast-grep"];
+        assert_eq!(ast_grep.args, ["scan", "--format", "sarif"]);
+        assert_eq!(
+            ast_grep.sarif.as_ref().unwrap().block_levels,
+            [vee_core::SarifLevel::Error]
+        );
+        config.select_policy_profile(Some("security")).unwrap();
+        assert_eq!(config.policy.required_verifications, ["gitleaks"]);
     }
 }

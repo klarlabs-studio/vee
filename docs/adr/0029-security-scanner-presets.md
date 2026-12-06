@@ -29,6 +29,13 @@ review incomplete.
   - trivy (`fs`, vulnerabilities, secrets and misconfiguration), network,
     blocking at `error`.
 
+  - ast-grep (`scan --format sarif`), local, blocking at `error`, for the
+    team's own structural rules. It is set up only when the repository has
+    an ast-grep project (`sgconfig.yml` or `sgconfig.yaml`), since without
+    rules it has nothing to run, and it is not required by the security
+    profiles below, since its rules need not be about security (amended
+    2026-12-06).
+
   osv-scanner is reported but not set up: its SARIF gives no line for a
   result, and Vee counts only results on changed lines, so it could never
   block. In an existing repository, `vee init` does not change `.vee.yaml`;

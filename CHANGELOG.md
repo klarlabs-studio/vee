@@ -6,6 +6,13 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### ast-grep preset
+
+- `vee init` sets up ast-grep as a trusted analyzer for a repository with
+  an ast-grep project (`sgconfig.yml`): `ast-grep scan --format sarif`,
+  local, with `error` rules on changed lines blocking the gate. It is not
+  part of the `security` and `regulated` profiles (ADR 0029).
+
 ### Approval seats per path
 
 - `approval.seats` asks for a number of people (1 to 10) per path, and

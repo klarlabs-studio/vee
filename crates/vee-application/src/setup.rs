@@ -924,7 +924,7 @@ pub fn init(
     let repository_config = root.join(".vee.yaml");
     let repository_exists = repository_config.exists();
     let detection = detect(probe);
-    let security_scanners = crate::security_presets::detect(probe);
+    let security_scanners = crate::security_presets::detect(probe, root);
     let mut user = read_user_providers(user_config).map_err(InitError::Configuration)?;
     let providers_key = serde_yaml::Value::from("providers");
     let existing_default = user
