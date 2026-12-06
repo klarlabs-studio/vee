@@ -49,6 +49,10 @@ pub struct TestPatchProposal {
     pub verification_runs: Vec<ProposalVerificationRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refinement: Option<ProposalRefinement>,
+    /// For end-to-end tests, the framework and where its tests may go
+    /// (ADR 0062); absent for unit tests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_to_end: Option<crate::end_to_end_tests::Target>,
     pub approval_instruction: String,
 }
 
@@ -196,9 +200,19 @@ struct ValidatedTestPatch {
     sandbox_result_digest: String,
 }
 
+/// Whether a proposal may touch `path`: a recognized test file, or for
+/// end-to-end tests, a test file of the framework in its directories.
+fn allowed_test_path(end_to_end: Option<&crate::end_to_end_tests::Target>, path: &str) -> bool {
+    match end_to_end {
+        Some(target) => target.allows(path),
+        None => test_generation::is_test_path(path),
+    }
+}
+
 fn validate_test_patch(
     root: &Path,
     patch_text: String,
+    end_to_end: Option<&crate::end_to_end_tests::Target>,
     outside_tests: &str,
 ) -> Result<ValidatedTestPatch> {
     let sandbox =
@@ -208,7 +222,7 @@ fn validate_test_patch(
             && sandbox
                 .result_files
                 .iter()
-                .all(|file| test_generation::is_test_path(&file.path)),
+                .all(|file| allowed_test_path(end_to_end, &file.path)),
         "{outside_tests}"
     );
     Ok(ValidatedTestPatch {
@@ -258,6 +272,44 @@ pub fn generate(
     scope: ScopeRequest,
     reviewer_id: &str,
 ) -> Result<TestPatchProposal> {
+    generate_for(workspace, scope, reviewer_id, None)
+}
+
+/// Generate end-to-end tests in the repository's own end-to-end framework,
+/// the one named or the only one found (ADR 0062).
+pub fn generate_end_to_end(
+    workspace: &Workspace,
+    scope: ScopeRequest,
+    reviewer_id: &str,
+    framework: Option<crate::end_to_end_tests::Framework>,
+) -> Result<TestPatchProposal> {
+    generate_for(workspace, scope, reviewer_id, Some(framework))
+}
+
+/// The end-to-end target of a recorded proposal, found again in `snapshot`
+/// so a saved record cannot widen the paths it may touch.
+fn recorded_end_to_end(
+    root: &Path,
+    snapshot: &ChangeSet,
+    proposal: &serde_json::Value,
+) -> Result<Option<crate::end_to_end_tests::Target>> {
+    let Some(name) = proposal["end_to_end"]["framework"].as_str() else {
+        return Ok(None);
+    };
+    let framework = crate::end_to_end_tests::Framework::parse(name)
+        .with_context(|| format!("unknown end-to-end framework {name}"))?;
+    let targets = crate::end_to_end_tests::detect(root, snapshot).map_err(anyhow::Error::msg)?;
+    crate::end_to_end_tests::choose(targets, Some(framework))
+        .map(Some)
+        .map_err(usage_failure)
+}
+
+fn generate_for(
+    workspace: &Workspace,
+    scope: ScopeRequest,
+    reviewer_id: &str,
+    end_to_end: Option<Option<crate::end_to_end_tests::Framework>>,
+) -> Result<TestPatchProposal> {
     let root = workspace.root();
     let change_set =
         crate::capture_change_set(root, scope.resolve(root)?).map_err(anyhow::Error::msg)?;
@@ -265,8 +317,22 @@ pub fn generate(
         !change_set.files.is_empty(),
         "test generation requires a non-empty change snapshot"
     );
+    let target = match end_to_end {
+        Some(framework) => Some(
+            crate::end_to_end_tests::choose(
+                crate::end_to_end_tests::detect(root, &change_set).map_err(anyhow::Error::msg)?,
+                framework,
+            )
+            .map_err(usage_failure)?,
+        ),
+        None => None,
+    };
     let config = workspace.effective_config(None)?;
-    let context = generation_context(root, &change_set, &config)?;
+    let mut context = generation_context(root, &change_set, &config)?;
+    if let Some(target) = &target {
+        context["end_to_end"] = crate::end_to_end_tests::context(root, &change_set, target)
+            .map_err(anyhow::Error::msg)?;
+    }
     let context_summary = test_generation::context_summary(&context)?;
     let report = crate::run_provider_task(
         crate::ProviderTaskRequest {
@@ -274,7 +340,11 @@ pub fn generate(
             snapshot_id: &change_set.digest,
             config: &config,
             reviewer_id,
-            task_instructions: test_generation::INSTRUCTIONS,
+            task_instructions: if target.is_some() {
+                crate::end_to_end_tests::INSTRUCTIONS
+            } else {
+                test_generation::INSTRUCTIONS
+            },
             context,
             output_schema: test_generation::output_schema(),
         },
@@ -300,7 +370,13 @@ pub fn generate(
     let patch = validate_test_patch(
         root,
         patch_text,
-        "generated patch touches paths outside recognized test files",
+        target.as_ref(),
+        match &target {
+            Some(_) => {
+                "generated patch touches paths outside the end-to-end framework's test files"
+            }
+            None => "generated patch touches paths outside recognized test files",
+        },
     )?;
     let proposal_id = test_proposal_id(&change_set.digest, &patch.digest)?;
     let directory = proposal_directory(root)?;
@@ -329,6 +405,7 @@ pub fn generate(
             tests_executed: false,
             verification_runs: Vec::new(),
             refinement: None,
+            end_to_end: target.clone(),
         }
     })
 }
@@ -404,6 +481,7 @@ pub fn refine(
     );
     let parent_patch =
         std::str::from_utf8(&parent_patch).context("parent test patch is not UTF-8")?;
+    let target = recorded_end_to_end(root, &current, &parent)?;
 
     let config = workspace.effective_config(None)?;
     let context = test_generation::refinement_context(
@@ -441,6 +519,7 @@ pub fn refine(
     let patch = validate_test_patch(
         root,
         patch_text,
+        target.as_ref(),
         "refined patch touches paths outside recognized test files",
     )?;
     let refined_id = test_proposal_id(&current.digest, &patch.digest)?;
@@ -474,6 +553,7 @@ pub fn refine(
                 failed_run_id: run_id.to_owned(),
                 attempt,
             }),
+            end_to_end: target.clone(),
         }
     })
 }
@@ -538,13 +618,14 @@ pub fn apply(
         proposal["snapshot_id"].as_str() == Some(source_snapshot.digest.as_str()),
         "source snapshot is stale; test patch was not applied"
     );
+    let end_to_end = recorded_end_to_end(root, &source_snapshot, &proposal)?;
     let sandbox = patch_sandbox::validate_bytes(root, &patch_bytes).map_err(anyhow::Error::msg)?;
     anyhow::ensure!(
         !sandbox.result_files.is_empty()
             && sandbox
                 .result_files
                 .iter()
-                .all(|file| test_generation::is_test_path(&file.path)),
+                .all(|file| allowed_test_path(end_to_end.as_ref(), &file.path)),
         "saved proposal no longer contains test-only paths"
     );
     let input_digest =

@@ -10,6 +10,7 @@ mod config;
 mod context_budget;
 pub mod coverage;
 pub mod documentation;
+pub mod end_to_end_tests;
 pub mod evidence_bundle;
 pub mod exploration;
 pub mod failure;

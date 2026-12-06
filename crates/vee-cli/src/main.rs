@@ -614,6 +614,19 @@ impl PullRequestFeedbackArgs {
     }
 }
 
+fn parse_e2e_framework(
+    name: &str,
+) -> std::result::Result<vee_application::end_to_end_tests::Framework, String> {
+    vee_application::end_to_end_tests::Framework::parse(name).ok_or_else(|| {
+        format!(
+            "unknown end-to-end framework {name}; expected one of {}",
+            vee_application::end_to_end_tests::Framework::ALL
+                .map(|framework| framework.as_str())
+                .join(", ")
+        )
+    })
+}
+
 #[derive(Subcommand)]
 enum TelemetryCommand {
     /// Send a saved review as an OTLP/HTTP JSON trace to the endpoint
@@ -808,6 +821,14 @@ enum TestsCommand {
         /// Configured reviewer that drafts the test patch.
         #[arg(long, default_value = operations::DEFAULT_DRAFTING_REVIEWER)]
         reviewer: String,
+        /// Write end-to-end tests for the affected user flows, in the
+        /// end-to-end framework the repository already uses (ADR 0062).
+        #[arg(long)]
+        e2e: bool,
+        /// With --e2e, the framework to write for when the repository has
+        /// several: playwright, cypress, webdriverio, selenium, detox or maestro.
+        #[arg(long, requires = "e2e", value_parser = parse_e2e_framework)]
+        framework: Option<vee_application::end_to_end_tests::Framework>,
         /// Output format.
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
@@ -3037,13 +3058,18 @@ fn run() -> Result<u8> {
                 working_tree,
                 commit,
                 reviewer,
+                e2e,
+                framework,
                 output,
             } => {
-                let proposal = test_proposals::generate(
-                    &operations::Workspace::discover(crate::local_stores())?,
-                    operations::ScopeRequest::from_flags(base, commit, staged, working_tree)?,
-                    &reviewer,
-                )?;
+                let workspace = operations::Workspace::discover(crate::local_stores())?;
+                let scope =
+                    operations::ScopeRequest::from_flags(base, commit, staged, working_tree)?;
+                let proposal = if e2e {
+                    test_proposals::generate_end_to_end(&workspace, scope, &reviewer, framework)?
+                } else {
+                    test_proposals::generate(&workspace, scope, &reviewer)?
+                };
                 match output {
                     // Through a Value, as before: keys stay sorted, as the saved record has them.
                     Output::Json => emit_json(&serde_json::to_value(&proposal)?)?,

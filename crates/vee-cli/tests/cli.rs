@@ -12846,3 +12846,150 @@ fn the_kiro_power_names_only_tools_and_skills_vee_ships() {
         .collect();
     assert!(keywords.contains(&"vee") && keywords.contains(&"code-review"));
 }
+
+/// `vee tests generate --e2e` writes end-to-end tests in the framework the
+/// repository already uses, only where its tests live, and `vee tests apply`
+/// checks those paths again; with no framework it refuses (ADR 0062).
+#[cfg(unix)]
+#[test]
+fn end_to_end_tests_are_generated_in_the_repositorys_own_framework() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    init_git(root);
+    fs::create_dir_all(root.join("app/.maestro")).unwrap();
+    fs::create_dir_all(root.join("app/src")).unwrap();
+    fs::write(root.join("app/src/cart.ts"), "export const total = 1;\n").unwrap();
+    fs::write(
+        root.join("app/.maestro/login.yaml"),
+        "appId: com.example.shop\n---\n- launchApp\n- tapOn: \"Sign in\"\n",
+    )
+    .unwrap();
+    fs::write(root.join("reviewer.md"), "Draft tests.\n").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let provider = outside.path().join("fake-provider");
+    let answer = outside.path().join("answer.json");
+    let request = outside.path().join("request.json");
+    fs::write(
+        &provider,
+        format!(
+            "#!/bin/sh\ncat > '{}'\ncat '{}'\n",
+            request.display(),
+            answer.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        root.join(".vee.yaml"),
+        format!(
+            "version: 1\nproviders:\n  local:\n    kind: cli\n    egress: local\n    executable: {}\nreviewers:\n  correctness:\n    provider: local\n    instructions_file: reviewer.md\n",
+            provider.display()
+        ),
+    )
+    .unwrap();
+    commit_all(root, "baseline");
+    fs::write(root.join("app/src/cart.ts"), "export const total = 2;\n").unwrap();
+    let answer_with = |path: &str| {
+        let patch = format!(
+            "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,3 @@\n+appId: com.example.shop\n+---\n+- assertVisible: \"Total: 2\"\n"
+        );
+        fs::write(
+            &answer,
+            serde_json::json!({"patch": patch, "summary": "Checkout total flow."}).to_string(),
+        )
+        .unwrap();
+    };
+    let generate = |extra: &[&str]| {
+        vee()
+            .args([
+                "tests",
+                "generate",
+                "--working-tree",
+                "--e2e",
+                "--output",
+                "json",
+            ])
+            .args(extra)
+            .current_dir(root)
+            .output()
+            .unwrap()
+    };
+
+    // A file outside the framework's test directory is refused.
+    answer_with("app/src/checkout.yaml");
+    let refused = generate(&[]);
+    assert!(!refused.status.success());
+    let message = format!(
+        "{}{}",
+        String::from_utf8_lossy(&refused.stdout),
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(
+        message.contains("outside the end-to-end framework"),
+        "{message}"
+    );
+
+    answer_with("app/.maestro/checkout.yaml");
+    let result = generate(&["--framework", "maestro"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let sent: serde_json::Value = serde_json::from_slice(&fs::read(&request).unwrap()).unwrap();
+    let context = serde_json::to_string(&sent).unwrap();
+    assert!(context.contains("\"framework\":\"maestro\""), "{context}");
+    assert!(
+        context.contains("tapOn"),
+        "existing flows are examples: {context}"
+    );
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/test-patch-proposal-v2.schema.json"
+    ))
+    .unwrap();
+    let errors: Vec<String> = jsonschema::validator_for(&schema)
+        .unwrap()
+        .iter_errors(&report)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(report["end_to_end"]["framework"], "maestro");
+    assert_eq!(
+        report["end_to_end"]["roots"],
+        serde_json::json!(["app/.maestro"])
+    );
+    assert_eq!(report["tests_executed"], false);
+    assert!(!root.join("app/.maestro/checkout.yaml").exists());
+
+    // Apply finds the framework again and accepts the flow, which is not a
+    // unit-test path.
+    let proposal_id = report["proposal_id"].as_str().unwrap();
+    let applied = vee_applying_without_terminal()
+        .args(["tests", "apply", proposal_id, "--approve", proposal_id])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        applied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    assert!(fs::read_to_string(root.join("app/.maestro/checkout.yaml"))
+        .unwrap()
+        .contains("Total: 2"));
+
+    // An unknown framework is a usage error; one the repository lacks is refused.
+    let unknown = generate(&["--framework", "puppeteer"]);
+    assert_eq!(unknown.status.code(), Some(3));
+    let missing = generate(&["--framework", "cypress"]);
+    assert!(!missing.status.success());
+    let message = format!(
+        "{}{}",
+        String::from_utf8_lossy(&missing.stdout),
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    assert!(message.contains("no cypress setup"), "{message}");
+}

@@ -6,6 +6,16 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### End-to-end test generation
+
+- `vee tests generate --e2e` drafts end-to-end tests for the affected user
+  flows in the repository's own framework (Playwright, Cypress,
+  WebdriverIO, Selenium, Detox or Maestro), detected from the snapshot;
+  `--framework` chooses when there are several. Patches may touch only
+  that framework's test files, which `vee tests apply` checks again
+  (ADR 0062). ADR 0063 proposes an advisory local agent that drives the
+  running application, for after the alpha.
+
 ### MCP servers for reviewers
 
 - `mcp_servers` in `.vee.yaml` defines MCP servers a Claude Code reviewer
