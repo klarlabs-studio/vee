@@ -15,6 +15,11 @@ change configuration and output contracts.
 
 ### Fixes
 
+- `vee hosting publish` and attestations compare a base-and-worktree review
+  with the commit the way git does: only the owner's execute bit counts.
+  Before, files left at 0664 or 0600 by the umask (the default on many
+  Linux setups) made a fully committed review look uncommitted, so
+  publishing was refused and attestations lost their commit subject.
 - `vee doctor` shows a reviewer that `.vee.yaml` switches off as
   `disabled` instead of `fails`. It is shown as a problem only when policy
   still requires it.
