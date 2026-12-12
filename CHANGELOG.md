@@ -4,6 +4,15 @@ All notable changes to Vee are recorded here. Vee follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change configuration and output contracts.
 
+## Unreleased
+
+### Security
+
+- serde_json 1.0.157, which fixes RUSTSEC-2026-0649 (a `RawValue`
+  deserialized from a map skipped JSON validation), RUSTSEC-2026-0650
+  (stack overflow when parsing untrusted input into a `Value`) and
+  RUSTSEC-2026-0659.
+
 ## 0.2.0-alpha.1 — 2026-12-06
 
 An alpha of 0.2.0. Its new features are tested against HTTP fixtures and
