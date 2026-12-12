@@ -358,12 +358,14 @@ pub fn committed_snapshot_matches_review(
             to: head_oid.to_owned(),
         },
     )?;
-    let normalize_mode = |mode: u32| {
-        if mode & 0o170000 == 0o100000 {
-            mode & 0o777
-        } else {
-            mode
-        }
+    // Compare regular files as git records them: a worktree capture keeps the
+    // permission bits the umask left (0600, 0664, ...), while a commit holds
+    // only 100644 or 100755, decided by the owner's execute bit. Symlinks and
+    // submodules keep their type bits.
+    let normalize_mode = |mode: u32| match mode & 0o170000 {
+        0 | 0o100000 if mode & 0o100 != 0 => 0o755,
+        0 | 0o100000 => 0o644,
+        _ => mode,
     };
     Ok(reviewed.files.len() == committed.files.len()
         && reviewed
@@ -412,6 +414,93 @@ pub fn rfc3339_utc(unix: i64) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A repository with a base commit and one committed change to `src.rs`,
+    /// returning the base commit's OID.
+    #[cfg(unix)]
+    fn repository_with_committed_change(root: &Path) -> String {
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?} failed");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "vee@example.invalid"]);
+        git(&["config", "user.name", "Vee test"]);
+        git(&["config", "core.fileMode", "true"]);
+        std::fs::write(root.join("src.rs"), "base\n").unwrap();
+        std::fs::write(root.join("run.sh"), "#!/bin/sh\n").unwrap();
+        chmod(&root.join("run.sh"), 0o755);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        std::fs::write(root.join("src.rs"), "change\n").unwrap();
+        std::fs::write(root.join("run.sh"), "#!/bin/sh\nexit 0\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "change"]);
+        base
+    }
+
+    #[cfg(unix)]
+    fn chmod(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn worktree_review(root: &Path, base: &str) -> ChangeSet {
+        crate::capture_change_set(
+            root,
+            vee_git::ChangeScope::BaseAndWorktree {
+                base_oid: Some(base.to_owned()),
+            },
+        )
+        .unwrap()
+    }
+
+    /// Git records only whether a file is executable by its owner, so
+    /// permission bits that depend on the umask (0600, 0664, 0775) must not
+    /// make committed content look uncommitted.
+    #[cfg(unix)]
+    #[test]
+    fn committed_content_matches_whatever_the_umask_left_on_disk() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let base = repository_with_committed_change(root);
+        for (plain, executable) in [(0o600, 0o700), (0o664, 0o775), (0o644, 0o755)] {
+            chmod(&root.join("src.rs"), plain);
+            chmod(&root.join("run.sh"), executable);
+            let review = worktree_review(root, &base);
+            assert!(
+                committed_snapshot_matches_review(root, &review).unwrap(),
+                "modes {plain:o}/{executable:o}: {:?}",
+                review.files
+            );
+        }
+    }
+
+    /// Changing whether a file is executable is a change git records, so it
+    /// still makes the reviewed content differ from the commit.
+    #[cfg(unix)]
+    #[test]
+    fn an_uncommitted_executable_bit_change_still_differs() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let base = repository_with_committed_change(root);
+        chmod(&root.join("src.rs"), 0o755);
+        let review = worktree_review(root, &base);
+        assert!(!committed_snapshot_matches_review(root, &review).unwrap());
+
+        chmod(&root.join("src.rs"), 0o644);
+        chmod(&root.join("run.sh"), 0o644);
+        let review = worktree_review(root, &base);
+        assert!(!committed_snapshot_matches_review(root, &review).unwrap());
+    }
 
     #[test]
     fn rfc3339_formats_known_instants() {

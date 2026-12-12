@@ -4,6 +4,16 @@ All notable changes to Vee are recorded here. Vee follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change configuration and output contracts.
 
+## Unreleased
+
+### Fixes
+
+- `vee hosting publish` and attestations compare a base-and-worktree review
+  with the commit the way git does: only the owner's execute bit counts.
+  Before, files left at 0664 or 0600 by the umask (the default on many
+  Linux setups) made a fully committed review look uncommitted, so
+  publishing was refused and attestations lost their commit subject.
+
 ## 0.2.0-alpha.1 — 2026-12-06
 
 An alpha of 0.2.0. Its new features are tested against HTTP fixtures and
