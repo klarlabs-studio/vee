@@ -6,6 +6,13 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Security
+
+- serde_json 1.0.157, which fixes RUSTSEC-2026-0649 (a `RawValue`
+  deserialized from a map skipped JSON validation), RUSTSEC-2026-0650
+  (stack overflow when parsing untrusted input into a `Value`) and
+  RUSTSEC-2026-0659.
+
 ### Fixes
 
 - `vee doctor` shows a reviewer that `.vee.yaml` switches off as
