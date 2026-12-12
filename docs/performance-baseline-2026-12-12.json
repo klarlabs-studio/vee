@@ -1,0 +1,113 @@
+{
+  "benchmark": "local_review_plumbing",
+  "environment": {
+    "os": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+    "python": "3.15.2",
+    "rustc": "rustc 1.97.0 (2d8144b78 2026-07-07)"
+  },
+  "limitations": [
+    "Measures local CLI, Git, storage, and fake-provider process overhead only.",
+    "Does not measure AI quality, network latency, token use, or provider cost.",
+    "Compare results only on equivalent hardware and tool versions."
+  ],
+  "matrix": [
+    {
+      "changed_files": 5,
+      "repo_files": 100
+    },
+    {
+      "changed_files": 25,
+      "repo_files": 1000
+    },
+    {
+      "changed_files": 100,
+      "repo_files": 5000
+    }
+  ],
+  "provider_mode": "deterministic_local_fake_no_network",
+  "schema_version": 1,
+  "strata": {
+    "1000_repo_files_25_changed": {
+      "repository": {
+        "changed_files_observed": 25,
+        "changed_files_requested": 25,
+        "changed_lines_estimated": 2500,
+        "lines_per_changed_file": 100,
+        "tracked_files": 1003
+      },
+      "runs": {
+        "latency_seconds": {
+          "max": 3.588754208991304,
+          "median": 3.1054400840075687,
+          "min": 2.944839208998019,
+          "p95_nearest_rank": 3.588754208991304,
+          "samples": [
+            3.014730625000084,
+            3.477524874993833,
+            3.1054400840075687,
+            2.944839208998019,
+            3.588754208991304
+          ]
+        },
+        "measured": 5,
+        "warmups": 1
+      }
+    },
+    "100_repo_files_5_changed": {
+      "repository": {
+        "changed_files_observed": 5,
+        "changed_files_requested": 5,
+        "changed_lines_estimated": 500,
+        "lines_per_changed_file": 100,
+        "tracked_files": 103
+      },
+      "runs": {
+        "latency_seconds": {
+          "max": 1.2789999170054216,
+          "median": 1.1660126250062604,
+          "min": 1.0913584580121096,
+          "p95_nearest_rank": 1.2789999170054216,
+          "samples": [
+            1.1660126250062604,
+            1.0913584580121096,
+            1.16523633300676,
+            1.2789999170054216,
+            1.2110190840030555
+          ]
+        },
+        "measured": 5,
+        "warmups": 1
+      }
+    },
+    "5000_repo_files_100_changed": {
+      "repository": {
+        "changed_files_observed": 100,
+        "changed_files_requested": 100,
+        "changed_lines_estimated": 10000,
+        "lines_per_changed_file": 100,
+        "tracked_files": 5003
+      },
+      "runs": {
+        "latency_seconds": {
+          "max": 7.694776416989043,
+          "median": 7.601214291993529,
+          "min": 7.576500374998432,
+          "p95_nearest_rank": 7.694776416989043,
+          "samples": [
+            7.694776416989043,
+            7.601214291993529,
+            7.630141250003362,
+            7.576500374998432,
+            7.590325833996758
+          ]
+        },
+        "measured": 5,
+        "warmups": 1
+      }
+    }
+  },
+  "vee": {
+    "binary_sha256": "f6670d94affcdde6317d2525b900599155bfe375adbcafb1d4c1953c368653fa",
+    "version": "vee 0.2.0-alpha.1"
+  }
+}
