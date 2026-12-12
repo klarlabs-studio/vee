@@ -20,6 +20,9 @@ change configuration and output contracts.
   Before, files left at 0664 or 0600 by the umask (the default on many
   Linux setups) made a fully committed review look uncommitted, so
   publishing was refused and attestations lost their commit subject.
+- `vee doctor` shows a reviewer that `.vee.yaml` switches off as
+  `disabled` instead of `fails`. It is shown as a problem only when policy
+  still requires it.
 
 ## 0.2.0-alpha.1 — 2026-12-06
 

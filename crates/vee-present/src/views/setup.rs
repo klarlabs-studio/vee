@@ -122,6 +122,17 @@ impl ToView for DoctorReport {
                         vec![
                             if check.usable {
                                 Cell::badge(Tone::Success, "ok")
+                            } else if !check.enabled {
+                                // Switched off on purpose: not a failure,
+                                // unless policy still requires it.
+                                Cell::badge(
+                                    if check.required {
+                                        Tone::Danger
+                                    } else {
+                                        Tone::Neutral
+                                    },
+                                    "disabled",
+                                )
                             } else if check.required {
                                 Cell::badge(Tone::Danger, "fails")
                             } else {
