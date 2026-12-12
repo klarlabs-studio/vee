@@ -5,7 +5,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use vee_application::operations::PatchApplication;
 use vee_application::packs::PackSummary;
-use vee_application::setup::{DetectionReport, InitReport};
+use vee_application::setup::{DetectionReport, DoctorReport, InitReport, ReviewerCheck};
 use vee_application::{ReviewResult, ReviewerOutcome};
 use vee_core::{ChangeSet, GateStatus, Waiver};
 use vee_present::{ansi, markdown, ToView};
@@ -83,6 +83,73 @@ fn init_view_says_when_the_repository_and_provider_already_existed() {
     assert!(plain.contains("REVIEW.md already present"), "{plain}");
     assert!(plain.contains("local already configured"), "{plain}");
     assert!(!plain.contains("created"), "{plain}");
+}
+
+fn reviewer_check(reviewer_id: &str, enabled: bool, required: bool, usable: bool) -> ReviewerCheck {
+    ReviewerCheck {
+        reviewer_id: reviewer_id.into(),
+        provider_id: "default".into(),
+        kind: "ollama_native".into(),
+        egress: "local".into(),
+        enabled,
+        required,
+        usable,
+        detail: (!enabled).then(|| "reviewer is disabled".into()),
+        problem: None,
+    }
+}
+
+fn doctor(reviewers: Vec<ReviewerCheck>) -> DoctorReport {
+    DoctorReport {
+        schema_version: 1,
+        repository_config: ".vee.yaml".into(),
+        config_valid: true,
+        config_error: None,
+        user_config: Some("~/.config/vee/config.yaml".into()),
+        user_config_exists: true,
+        offline: false,
+        reviewers,
+        detection: DetectionReport {
+            schema_version: 1,
+            candidates: vec![],
+            recommended: Some("ollama".into()),
+            model_suggestions: Default::default(),
+            effort_options: vec![],
+        },
+        ready: true,
+        next_steps: vec![],
+    }
+}
+
+#[test]
+fn doctor_view_marks_a_disabled_reviewer_as_disabled_not_failing() {
+    let report = doctor(vec![
+        reviewer_check("architecture", false, false, false),
+        reviewer_check("correctness", true, true, true),
+    ]);
+    let plain = text(&report);
+    let architecture = plain
+        .lines()
+        .find(|line| line.contains("architecture"))
+        .unwrap_or_else(|| panic!("{plain}"));
+    assert!(architecture.contains("disabled"), "{architecture}");
+    assert!(!architecture.contains("fails"), "{architecture}");
+    assert!(!plain.contains("fails"), "{plain}");
+    assert_round_trip(&report);
+}
+
+#[test]
+fn doctor_view_still_reports_a_failing_enabled_reviewer() {
+    let mut failing = reviewer_check("correctness", true, true, false);
+    failing.problem = Some("Ollama at http://127.0.0.1:11434 is not reachable".into());
+    let mut report = doctor(vec![failing]);
+    report.ready = false;
+    let plain = text(&report);
+    let correctness = plain
+        .lines()
+        .find(|line| line.contains("correctness"))
+        .unwrap_or_else(|| panic!("{plain}"));
+    assert!(correctness.contains("fails"), "{correctness}");
 }
 
 fn pack(pinned: bool, warnings: Vec<String>) -> PackSummary {

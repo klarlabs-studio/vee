@@ -4,6 +4,14 @@ All notable changes to Vee are recorded here. Vee follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change configuration and output contracts.
 
+## Unreleased
+
+### Fixes
+
+- `vee doctor` shows a reviewer that `.vee.yaml` switches off as
+  `disabled` instead of `fails`. It is shown as a problem only when policy
+  still requires it.
+
 ## 0.2.0-alpha.1 — 2026-12-06
 
 An alpha of 0.2.0. Its new features are tested against HTTP fixtures and
