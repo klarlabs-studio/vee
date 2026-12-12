@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import queue
 import subprocess
 import sys
@@ -136,6 +137,9 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="vee-installed-local-") as temporary:
         root = Path(temporary)
+        # The developer's own provider configuration must not change results:
+        # a network `default` provider there fails this offline workflow.
+        os.environ["VEE_CONFIG"] = str(root / "no-user-config.yaml")
         run(["git", "init", "-q"], root)
         run(["git", "config", "user.email", "vee@example.invalid"], root)
         run(["git", "config", "user.name", "Vee local acceptance"], root)
