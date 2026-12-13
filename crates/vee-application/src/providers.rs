@@ -733,7 +733,7 @@ pub(crate) fn execute_openai_compatible(
                 .iter()
                 .any(|(key, _)| key == name)
         })
-        .map(|(_, value)| value.clone());
+        .map(|(name, value)| (name.clone(), value.clone()));
     let limit = request.output_limit_bytes;
     let timeout = Duration::from_secs(request.timeout_seconds.max(1));
     let cancellation = cancellation.cloned();
@@ -759,8 +759,13 @@ pub(crate) fn execute_openai_compatible(
             .build()
             .map_err(|_| "could not initialize API provider client".to_string())?;
         let mut builder = client.post(endpoint).json(&payload);
-        if let Some(token) = token {
-            builder = builder.bearer_auth(token);
+        match token {
+            // An Azure resource key goes in its own header (ADR 0069).
+            Some((name, key)) if name == vee_core::AZURE_OPENAI_API_KEY => {
+                builder = builder.header("api-key", key);
+            }
+            Some((_, token)) => builder = builder.bearer_auth(token),
+            None => {}
         }
         let send = builder.send();
         let response = if let Some(cancel) = cancellation.as_ref() {

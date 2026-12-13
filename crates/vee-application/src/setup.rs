@@ -316,6 +316,46 @@ fn vertex_chat_endpoint(probe: &dyn SystemProbe) -> Result<String, String> {
         })
 }
 
+/// Azure OpenAI or Foundry through the v1 API (ADR 0069). The model is the
+/// deployment's name, so `--model` is needed and it is never picked unasked.
+const AZURE_CANDIDATE: &str = "azure-openai";
+
+/// The v1 chat endpoint of `AZURE_OPENAI_ENDPOINT`, and the credential
+/// variable to forward: the resource key when set, else an Entra token.
+fn azure_chat_endpoint(probe: &dyn SystemProbe) -> Result<(String, &'static str), String> {
+    let set = |name: &str| {
+        probe
+            .env_var(name)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    let credential = [
+        vee_core::AZURE_OPENAI_API_KEY,
+        vee_core::AZURE_OPENAI_ACCESS_TOKEN,
+    ]
+    .into_iter()
+    .find(|name| set(name).is_some())
+    .ok_or_else(|| {
+        format!(
+            "{} or {} is not set",
+            vee_core::AZURE_OPENAI_API_KEY,
+            vee_core::AZURE_OPENAI_ACCESS_TOKEN
+        )
+    })?;
+    let base = set("AZURE_OPENAI_ENDPOINT")
+        .ok_or_else(|| "AZURE_OPENAI_ENDPOINT is not set".to_string())?;
+    let base = base.trim_end_matches('/');
+    let base = base.strip_suffix("/openai/v1").unwrap_or(base);
+    let endpoint = format!("{base}/openai/v1/chat/completions");
+    url::Url::parse(&endpoint)
+        .ok()
+        .and_then(|url| vee_core::azure_openai_endpoint(&url))
+        .map(|_| (endpoint, credential))
+        .ok_or_else(|| {
+            format!("AZURE_OPENAI_ENDPOINT `{base}` is not an Azure OpenAI resource endpoint such as https://<resource>.openai.azure.com")
+        })
+}
+
 struct ApiVendor {
     candidate_id: &'static str,
     key: &'static str,
@@ -660,6 +700,26 @@ pub fn detect(probe: &dyn SystemProbe) -> DetectionReport {
             reason,
         ),
     });
+    candidates.push(match azure_chat_endpoint(probe) {
+        Ok((endpoint, _)) => Candidate {
+            candidate_id: AZURE_CANDIDATE.to_string(),
+            family: BackendFamily::ApiKey,
+            kind: "openai_compatible".to_string(),
+            egress: "network".to_string(),
+            available: true,
+            detail: Some(endpoint),
+            models: Vec::new(),
+            requires_model: true,
+            reason: None,
+        },
+        Err(reason) => Candidate::unavailable(
+            AZURE_CANDIDATE,
+            BackendFamily::ApiKey,
+            "openai_compatible",
+            "network",
+            reason,
+        ),
+    });
     let recommended = candidates
         .iter()
         .find(|candidate| candidate.available && !candidate.requires_model)
@@ -811,6 +871,23 @@ pub fn provider_for(
             provider.endpoint = Some(vertex_chat_endpoint(probe)?);
             provider.model = Some(model.to_owned());
             provider.env_allowlist = vec![vee_core::VERTEX_ACCESS_TOKEN.to_owned()];
+            Ok(provider)
+        }
+        BackendFamily::ApiKey if candidate.candidate_id == AZURE_CANDIDATE => {
+            let model = model
+                .filter(|model| !model.trim().is_empty() && !model.chars().any(char::is_control))
+                .ok_or_else(|| {
+                    "azure-openai needs --model: the name of your model deployment".to_string()
+                })?;
+            let (endpoint, credential) = azure_chat_endpoint(probe)?;
+            let mut provider = base_provider(
+                ProviderKind::OpenAiCompatible,
+                ProviderEgress::Network,
+                API_TIMEOUT_SECONDS,
+            );
+            provider.endpoint = Some(endpoint);
+            provider.model = Some(model.to_owned());
+            provider.env_allowlist = vec![credential.to_owned()];
             Ok(provider)
         }
         BackendFamily::ApiKey => {
@@ -1564,6 +1641,42 @@ mod tests {
     }
 
     #[test]
+    fn azure_openai_is_offered_with_an_endpoint_and_a_credential_but_never_picked_unasked() {
+        let mut system = FakeSystem {
+            env: [("AZURE_OPENAI_ENDPOINT", "https://acme.openai.azure.com/")].into(),
+            ..Default::default()
+        };
+        let azure = |report: &DetectionReport| {
+            report
+                .candidates
+                .iter()
+                .find(|candidate| candidate.candidate_id == "azure-openai")
+                .cloned()
+                .unwrap()
+        };
+        assert!(!azure(&detect(&system)).available);
+        system.env.insert("AZURE_OPENAI_ACCESS_TOKEN", "eyJ.entra");
+        let report = detect(&system);
+        let candidate = azure(&report);
+        assert!(candidate.available && candidate.requires_model);
+        assert_eq!(report.recommended, None);
+        let provider = provider_for(&system, &candidate, Some("gpt-5-review")).unwrap();
+        assert_eq!(
+            provider.endpoint.as_deref(),
+            Some("https://acme.openai.azure.com/openai/v1/chat/completions")
+        );
+        assert_eq!(provider.env_allowlist, ["AZURE_OPENAI_ACCESS_TOKEN"]);
+        // A resource key is preferred when both are set.
+        system.env.insert("AZURE_OPENAI_API_KEY", "key");
+        let provider = provider_for(&system, &azure(&detect(&system)), Some("d")).unwrap();
+        assert_eq!(provider.env_allowlist, ["AZURE_OPENAI_API_KEY"]);
+        system
+            .env
+            .insert("AZURE_OPENAI_ENDPOINT", "https://evil.example.com");
+        assert!(!azure(&detect(&system)).available);
+    }
+
+    #[test]
     fn local_model_is_preferred_over_agent_clis_and_api_keys() {
         let system = FakeSystem {
             executables: [
@@ -1588,7 +1701,8 @@ mod tests {
                 ("openai-api", true),
                 ("anthropic-api", false),
                 ("gemini-api", false),
-                ("vertex-api", false)
+                ("vertex-api", false),
+                ("azure-openai", false)
             ]
         );
     }
@@ -1775,6 +1889,8 @@ mod tests {
                 ("GEMINI_API_KEY", "k"),
                 ("GOOGLE_VERTEX_ACCESS_TOKEN", "k"),
                 ("GOOGLE_CLOUD_PROJECT", "acme"),
+                ("AZURE_OPENAI_API_KEY", "k"),
+                ("AZURE_OPENAI_ENDPOINT", "https://acme.openai.azure.com/"),
             ]
             .into(),
             ollama: Some(vec!["qwen3:8b"]),
@@ -1819,6 +1935,8 @@ mod tests {
                 ("GEMINI_API_KEY", "k"),
                 ("GOOGLE_VERTEX_ACCESS_TOKEN", "k"),
                 ("GOOGLE_CLOUD_PROJECT", "acme"),
+                ("AZURE_OPENAI_API_KEY", "k"),
+                ("AZURE_OPENAI_ENDPOINT", "https://acme.openai.azure.com/"),
             ]
             .into(),
             ollama: Some(vec!["qwen3:8b"]),

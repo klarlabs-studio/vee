@@ -3692,6 +3692,61 @@ policy_profiles:
     }
 
     #[test]
+    fn azure_credentials_reach_only_an_azure_openai_v1_endpoint() {
+        let parse = |text: &str| azure_openai_endpoint(&url::Url::parse(text).unwrap());
+        for (endpoint, resource) in [
+            (
+                "https://acme-ai.openai.azure.com/openai/v1/chat/completions",
+                "acme-ai",
+            ),
+            (
+                "https://acme.services.ai.azure.com/openai/v1/chat/completions",
+                "acme",
+            ),
+            (
+                "https://acme.cognitiveservices.azure.com/openai/v1/chat/completions",
+                "acme",
+            ),
+        ] {
+            assert_eq!(parse(endpoint).as_deref(), Some(resource), "{endpoint}");
+        }
+        for bad in [
+            "http://acme.openai.azure.com/openai/v1/chat/completions",
+            "https://acme.openai.azure.com.evil.com/openai/v1/chat/completions",
+            "https://openai.azure.com/openai/v1/chat/completions",
+            "https://a.b.openai.azure.com/openai/v1/chat/completions",
+            "https://acme.openai.azure.com/openai/deployments/x/chat/completions",
+            "https://acme.openai.azure.com/openai/v1/chat/completions?api-version=preview",
+            "https://acme.openai.azure.com:8443/openai/v1/chat/completions",
+        ] {
+            assert_eq!(parse(bad), None, "{bad}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let load = |endpoint: &str, key: &str| {
+            std::fs::write(
+                &file,
+                format!("version: 1\nproviders:\n  azure:\n    kind: openai_compatible\n    endpoint: {endpoint}\n    model: gpt-5-deployment\n    env_allowlist: [{key}]\n"),
+            )
+            .unwrap();
+            RepositoryConfig::load(&file)
+        };
+        let azure = "https://acme.openai.azure.com/openai/v1/chat/completions";
+        load(azure, "AZURE_OPENAI_API_KEY").unwrap();
+        load(azure, "AZURE_OPENAI_ACCESS_TOKEN").unwrap();
+        assert!(load(
+            "https://api.openai.com/v1/chat/completions",
+            "AZURE_OPENAI_API_KEY"
+        )
+        .unwrap_err()
+        .contains("only to an Azure OpenAI endpoint"));
+        assert!(
+            load(azure, "ANTHROPIC_API_KEY").is_err(),
+            "other vendors' keys stay bound"
+        );
+    }
+
+    #[test]
     fn openai_compatible_provider_requires_a_valid_endpoint_and_local_loopback_in_offline_mode() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(".vee.yaml");
@@ -5054,6 +5109,9 @@ pub const PROVIDER_API_KEYS: &[(&str, Option<&str>)] = &[
     ("GEMINI_API_KEY", Some("generativelanguage.googleapis.com")),
     // Bound by `vertex_endpoint`, not by this host alone (ADR 0068).
     (VERTEX_ACCESS_TOKEN, Some("aiplatform.googleapis.com")),
+    // Bound by `azure_openai_endpoint`, not by this host alone (ADR 0069).
+    (AZURE_OPENAI_API_KEY, Some("openai.azure.com")),
+    (AZURE_OPENAI_ACCESS_TOKEN, Some("openai.azure.com")),
 ];
 
 /// A short-lived Google Cloud OAuth access token for Vertex AI, as
@@ -5098,6 +5156,46 @@ pub fn vertex_endpoint(endpoint: &url::Url) -> Option<(String, String)> {
         .then(|| ((*project).to_owned(), (*location).to_owned()))
 }
 
+/// An Azure OpenAI or Foundry resource key, sent in the `api-key` header.
+pub const AZURE_OPENAI_API_KEY: &str = "AZURE_OPENAI_API_KEY";
+/// A Microsoft Entra ID access token for Azure OpenAI or Foundry, sent as a
+/// bearer token.
+pub const AZURE_OPENAI_ACCESS_TOKEN: &str = "AZURE_OPENAI_ACCESS_TOKEN";
+
+/// The resource of an Azure OpenAI v1 chat endpoint,
+/// `https://<resource>.{openai.azure.com,services.ai.azure.com,cognitiveservices.azure.com}/openai/v1/chat/completions`,
+/// or `None` for anything else, so an Azure credential never goes to
+/// another host or API.
+pub fn azure_openai_endpoint(endpoint: &url::Url) -> Option<String> {
+    if endpoint.scheme() != "https"
+        || endpoint.port().is_some()
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+        || endpoint.path() != "/openai/v1/chat/completions"
+    {
+        return None;
+    }
+    let Some(url::Host::Domain(host)) = endpoint.host() else {
+        return None;
+    };
+    let resource = [
+        ".openai.azure.com",
+        ".services.ai.azure.com",
+        ".cognitiveservices.azure.com",
+    ]
+    .iter()
+    .find_map(|suffix| host.strip_suffix(suffix))?;
+    let valid = (2..=64).contains(&resource.len())
+        && resource
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && !resource.starts_with('-')
+        && !resource.ends_with('-');
+    valid.then(|| resource.to_owned())
+}
+
 /// A repository configuration must not be able to route a vendor credential to an
 /// arbitrary endpoint, so vendor keys are accepted only for their vendor's HTTPS host.
 fn validate_api_key_binding(id: &str, names: &[String], endpoint: &url::Url) -> Result<(), String> {
@@ -5120,6 +5218,14 @@ fn validate_api_key_binding(id: &str, names: &[String], endpoint: &url::Url) -> 
         if vertex_endpoint(endpoint).is_none() {
             return Err(format!(
                 "provider {id}: {name} is forwarded only to a Vertex AI endpoint https://<location>-aiplatform.googleapis.com/v1/projects/<project>/locations/<location>/endpoints/openapi/chat/completions"
+            ));
+        }
+        return Ok(());
+    }
+    if *name == AZURE_OPENAI_API_KEY || *name == AZURE_OPENAI_ACCESS_TOKEN {
+        if azure_openai_endpoint(endpoint).is_none() {
+            return Err(format!(
+                "provider {id}: {name} is forwarded only to an Azure OpenAI endpoint https://<resource>.openai.azure.com/openai/v1/chat/completions (or .services.ai.azure.com, .cognitiveservices.azure.com)"
             ));
         }
         return Ok(());

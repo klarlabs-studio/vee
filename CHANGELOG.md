@@ -16,6 +16,17 @@ change configuration and output contracts.
   `provider: vertex-api` takes the token from `google-github-actions/auth`
   (ADR 0068).
 
+### Azure OpenAI and Foundry
+
+- `openai_compatible` providers may forward `AZURE_OPENAI_API_KEY` (sent in
+  the `api-key` header) or `AZURE_OPENAI_ACCESS_TOKEN` (a Microsoft Entra ID
+  bearer token), but only to an Azure OpenAI v1 endpoint,
+  `https://<resource>.openai.azure.com/openai/v1/chat/completions`, or its
+  `.services.ai.azure.com` and `.cognitiveservices.azure.com` forms.
+  `vee init --provider azure-openai --model <deployment>` builds it from
+  `AZURE_OPENAI_ENDPOINT`, and the Action accepts `provider: azure-openai`
+  (ADR 0069).
+
 ### The drafted description on the pull request
 
 - `vee ci run --describe body` (Action input `describe: body`, GitLab

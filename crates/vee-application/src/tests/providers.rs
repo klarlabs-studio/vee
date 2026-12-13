@@ -1726,3 +1726,58 @@ fn a_vertex_access_token_is_sent_as_the_bearer_token() {
         "{request}"
     );
 }
+
+#[test]
+fn an_azure_resource_key_goes_in_the_api_key_header_and_a_token_as_bearer() {
+    use std::io::Write;
+    let call = |name: &str, value: &str| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = String::from_utf8_lossy(&read_http_request(&mut stream)).into_owned();
+            let body =
+                br#"{"choices":[{"message":{"content":"{\"schema_version\":1,\"findings\":[]}"}}]}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(body).unwrap();
+            request
+        });
+        execute_openai_compatible(
+            &ProviderRequest {
+                kind: vee_core::ProviderKind::OpenAiCompatible,
+                executable: format!(
+                    "http://127.0.0.1:{}/openai/v1/chat/completions",
+                    address.port()
+                ),
+                args: vec![],
+                model: Some("gpt-5-review".into()),
+                working_directory: PathBuf::from("."),
+                stdin: br#"{"instructions":"Review","output_schema":{"type":"object"}}"#.to_vec(),
+                timeout_seconds: 2,
+                output_limit_bytes: 4096,
+                context_window_tokens: None,
+                max_output_tokens: None,
+                environment: vec![(name.into(), value.into())],
+                reasoning_effort: None,
+                sample: None,
+                exploration: None,
+                web_search: false,
+                mcp_servers: Vec::new(),
+            },
+            None,
+        )
+        .unwrap();
+        server.join().unwrap().to_ascii_lowercase()
+    };
+    let keyed = call(vee_core::AZURE_OPENAI_API_KEY, "resource-key");
+    assert!(keyed.contains("api-key: resource-key"), "{keyed}");
+    assert!(!keyed.contains("authorization:"), "{keyed}");
+    let entra = call(vee_core::AZURE_OPENAI_ACCESS_TOKEN, "eyj.entra");
+    assert!(entra.contains("authorization: bearer eyj.entra"), "{entra}");
+    assert!(!entra.contains("api-key:"), "{entra}");
+}
