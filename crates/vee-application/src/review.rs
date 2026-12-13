@@ -1119,7 +1119,7 @@ pub fn run_review_with_provider_and_selection_context(
         let request = serde_json::to_vec(&request_payload).map_err(|error| error.to_string())?;
         let mut environment =
             vee_core::resolve_environment_allowlist(&provider.env_allowlist, |name| {
-                std::env::var(name).ok()
+                crate::vertex_token::operator_env(name)
             })?;
         // The servers' variables reach them through the provider's
         // environment, never its command line.

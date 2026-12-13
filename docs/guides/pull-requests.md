@@ -94,6 +94,31 @@ set `GOOGLE_CLOUD_PROJECT`, then run
 `vee init --provider vertex-api --model google/gemini-2.5-pro`. The token
 lasts an hour.
 
+**Reviews longer than an hour.** Set `VEE_VERTEX_TOKEN_FROM_GCLOUD=true`
+and sign gcloud in instead of passing a token
+([ADR 0071](../adr/0071-fresh-vertex-tokens-from-gcloud.md)). Vee then runs
+`gcloud auth print-access-token` for its first Vertex request, and again
+once the token is 45 minutes old. gcloud keeps the credential and
+refreshes it. In a workflow:
+
+```yaml
+  - uses: google-github-actions/auth@v2
+    with:
+      workload_identity_provider: ${{ vars.VEE_GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      service_account: ${{ vars.VEE_GCP_SERVICE_ACCOUNT }}
+  - uses: google-github-actions/setup-gcloud@v2
+  - uses: klarlabs-studio/vee@v0.2.0
+    env:
+      VEE_VERTEX_TOKEN_FROM_GCLOUD: "true"
+    with:
+      provider: vertex-api
+      model: google/gemini-2.5-pro
+```
+
+Give the service account only `roles/aiplatform.user`. The token's
+`cloud-platform` scope then reaches nothing else, and Vee sends it only to
+the Vertex endpoint.
+
 The workflow `vee init --ci github` writes also answers commands in pull
 request comments; see [Commands in comments](#commands-in-comments).
 

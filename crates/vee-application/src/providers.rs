@@ -124,7 +124,7 @@ pub fn run_provider_task(
     }))
     .map_err(|error| format!("encoding provider task: {error}"))?;
     let environment = vee_core::resolve_environment_allowlist(&provider.env_allowlist, |name| {
-        std::env::var(name).ok()
+        crate::vertex_token::operator_env(name)
     })?;
     let request = ProviderRequest {
         kind: provider.kind,
