@@ -270,8 +270,11 @@ every pull request on Bitbucket Cloud
 ([ADR 0070](../adr/0070-bitbucket-pipelines.md)). Define two secured
 repository variables:
 - the model key, for example `ANTHROPIC_API_KEY`;
-- `BB_TOKEN`, a repository access token with **Repositories: Write** and
-  **Pull requests: Write**.
+- `BB_TOKEN`, a repository access token with **Repositories: Read** and
+  **Pull requests: Read**. Per Atlassian's scope tables, a build status
+  needs read access to the repository, and comments, resolving them and
+  approving need read access to pull requests. Vee never pushes, merges or
+  edits the pull request.
 
 If the repository already has a `bitbucket-pipelines.yml`, `vee init`
 refuses to overwrite it; copy the step into your `pull-requests` section
@@ -292,6 +295,20 @@ the gate: 0 pass, 1 block, 2 incomplete.
 
 For now, each push reviews the whole change. Comment commands, the
 summary comment and its incremental record are GitHub and GitLab only.
+
+**Who controls the review.** Bitbucket runs no `pull-requests` pipeline
+for pull requests from forks, so outsiders' pull requests are not
+reviewed here, and they never see the variables. For a branch in the
+repository, both `bitbucket-pipelines.yml` and `.vee.yaml` come from the
+pull request's branch. Anyone who can push a branch can therefore change
+the reviewers, the policy or the step itself, and can read the secured
+variables. This is Bitbucket's model for every pipeline, and the same as
+`pull_request` on GitHub. So the review is a check on the change, not a
+boundary against people with write access. Protect the destination
+branch with a required build and a human approval.
+
+`VEE_BITBUCKET_API_URL` points Vee at another Bitbucket API, for example a
+proxy. It must use `https://`, except on this machine.
 
 ### Bitbucket, Azure DevOps and Gerrit
 

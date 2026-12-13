@@ -459,8 +459,11 @@ variables:
 # repository's model key, and publishes a build status and inline comments.
 # Written by `vee init --ci bitbucket`; see https://github.com/klarlabs-studio/vee
 # Define these secured repository variables: {key}; BB_TOKEN, a repository
-# access token with Repositories: Write and Pull requests: Write. Vee posts
-# as its account.
+# access token with Repositories: Read and Pull requests: Read, which is
+# enough for build statuses and comments. Vee posts as its account.
+# Bitbucket runs no pull-request pipeline for pull requests from forks.
+# This file and .vee.yaml come from the pull request's branch, so anyone
+# who can push a branch controls them and can read these variables.
 image: atlassian/default-image:4
 pipelines:
   pull-requests:

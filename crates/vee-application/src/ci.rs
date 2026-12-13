@@ -185,6 +185,21 @@ fn detect_bitbucket(set: &dyn Fn(&str) -> Option<String>) -> Result<CiPullReques
     let api_base = with_trailing_slash(
         set("VEE_BITBUCKET_API_URL").unwrap_or_else(|| "https://api.bitbucket.org/2.0/".into()),
     );
+    // The token travels with every request: HTTPS only, except to this
+    // machine (a test fixture or a local proxy).
+    let parsed = url::Url::parse(&api_base)
+        .map_err(|_| configuration_failure("VEE_BITBUCKET_API_URL is not a URL"))?;
+    let loopback = match parsed.host() {
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        Some(url::Host::Domain(name)) => name == "localhost",
+        None => false,
+    };
+    if parsed.scheme() != "https" && !(parsed.scheme() == "http" && loopback) {
+        return Err(configuration_failure(
+            "VEE_BITBUCKET_API_URL must be an https:// URL; BB_TOKEN is not sent in plain text",
+        ));
+    }
     // The Bitbucket adapter matches the repository's host to the API's
     // host name, without a port.
     host_of(&api_base, "VEE_BITBUCKET_API_URL")?;
@@ -1591,6 +1606,24 @@ mod tests {
         .unwrap();
         assert_eq!(fixture.api_base, "http://127.0.0.1:8080/2.0/");
         assert_eq!(fixture.host, "127.0.0.1");
+
+        for plain in [
+            "http://bitbucket.example.com/2.0",
+            "http://10.0.0.5/2.0",
+            "ftp://127.0.0.1/2.0",
+        ] {
+            let error = detect(&environment(&[
+                ("BITBUCKET_BUILD_NUMBER", "41"),
+                ("BITBUCKET_PR_ID", "9"),
+                ("BITBUCKET_REPO_FULL_NAME", "team/repo"),
+                ("BITBUCKET_COMMIT", &"b".repeat(40)),
+                ("BITBUCKET_PR_DESTINATION_COMMIT", &"a".repeat(40)),
+                ("VEE_BITBUCKET_API_URL", plain),
+            ]))
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("https://"), "{plain}: {error}");
+        }
 
         let branch = detect(&environment(&[("BITBUCKET_BUILD_NUMBER", "41")]))
             .unwrap_err()

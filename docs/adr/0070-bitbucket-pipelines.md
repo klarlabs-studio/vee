@@ -38,8 +38,21 @@ Bitbucket Pipelines differs from the other two systems in three ways:
   The step uses Atlassian's default image and installs the release with
   its checksum, as the GitHub Action does.
 - **Fixtures.** `VEE_BITBUCKET_API_URL` points `vee ci run` at another API,
-  for tests and for a proxy. Credentials still go only to a host the
-  operator names (`VEE_HOSTING_HOSTS`).
+  for tests and for a proxy. It must be `https://`, unless it is a loopback
+  address, because the token goes with every request. Credentials still go
+  only to a host the operator names (`VEE_HOSTING_HOSTS`).
+- **Least privilege.** The generated step asks for a repository access
+  token with read access to repositories and pull requests. In Atlassian's
+  scope tables, that covers build statuses (`repository`) and comments,
+  resolution and approval (`pullrequest`).
+- **Trust.** Bitbucket starts no `pull-requests` pipeline for a fork's
+  pull request. A branch's pipeline runs that branch's
+  `bitbucket-pipelines.yml` and `.vee.yaml`, so anyone with push access
+  controls the review and can read its secured variables. This is
+  Bitbucket's model, and the same as `pull_request` on GitHub. The guide
+  says to require a human approval as well. ADR 0066's fork mode has no
+  counterpart here, since Bitbucket does not run fork pull requests at
+  all.
 
 ## Consequences
 
