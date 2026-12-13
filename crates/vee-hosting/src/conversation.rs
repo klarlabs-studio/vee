@@ -174,6 +174,8 @@ pub struct PullRequestText {
     pub title: String,
     /// The description; empty when there is none.
     pub body: String,
+    /// The pull request's head commit now, when the host says.
+    pub head_oid: Option<String>,
 }
 
 /// A change to a pull request's title, description or both. `None` leaves
@@ -184,7 +186,8 @@ pub struct PullRequestTextUpdate {
     pub body: Option<String>,
 }
 
-/// The longest description Vee writes, below GitHub's 65,536-character limit.
+/// The longest description Vee writes to GitHub, below its 65,536-character
+/// limit.
 pub const MAX_PULL_REQUEST_BODY_CHARS: usize = 65_000;
 
 pub trait PullRequestConversationProvider: Send + Sync {

@@ -1838,6 +1838,10 @@ impl PullRequestConversationProvider for GitHubAdapter {
         Ok(PullRequestText {
             title: text("title"),
             body: text("body"),
+            head_oid: pull
+                .pointer("/head/sha")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
         })
     }
 
@@ -2116,6 +2120,7 @@ mod tests {
         let text = adapter.pull_request_text(&reference).unwrap();
         assert_eq!(text.title, "");
         assert_eq!(text.body, long_body, "the body is not truncated");
+        assert_eq!(text.head_oid.as_deref(), Some("h"));
         adapter
             .update_pull_request_text(
                 &reference,

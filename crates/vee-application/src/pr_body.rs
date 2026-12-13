@@ -42,11 +42,24 @@ pub enum Section<'a> {
     Untouchable,
 }
 
-/// Find Vee's section in `body`.
+/// Find Vee's section in `body`. The opt-out marker counts only in the
+/// author's text: Vee's own footer quotes it.
 pub fn section(body: &str) -> Section<'_> {
-    if body.contains(OPT_OUT) {
+    let found = markers(body);
+    let authored_opt_out = match found {
+        Section::Present { start, end, .. } => {
+            body[..start].contains(OPT_OUT) || body[end..].contains(OPT_OUT)
+        }
+        _ => body.contains(OPT_OUT),
+    };
+    if authored_opt_out {
         return Section::Untouchable;
     }
+    found
+}
+
+/// Vee's markers in `body`, whatever else it says.
+fn markers(body: &str) -> Section<'_> {
     let starts = body.matches(START).count();
     let ends = body.matches(END).count();
     match (starts, ends) {
@@ -83,10 +96,11 @@ pub fn is_current(body: &str, head: &str) -> bool {
 /// The description with Vee's section set to `drafted`, or `None` when the
 /// description must be left alone or would not change.
 pub fn merge(body: &str, drafted: &str, head: &str) -> Option<String> {
+    // Inside a code span the marker shows as written, so a reader can copy
+    // it; outside Vee's section it opts the description out.
     let block = format!(
-        "{START} head={head} -->\n\n{}\n\n_Drafted by Vee from the change; unverified. Vee rewrites the text between these markers on each push; add `{}` to the description to stop it._\n{END}",
-        neutral(drafted.trim()),
-        OPT_OUT.replace('<', "&lt;").replace('>', "&gt;"),
+        "{START} head={head} -->\n\n{}\n\n_Drafted by Vee from the change; unverified. Vee rewrites the text between these markers on each push; add `{OPT_OUT}` to the description to stop it._\n{END}",
+        sanitize(drafted.trim()),
     );
     let merged = match section(body) {
         Section::Untouchable => return None,
@@ -145,12 +159,86 @@ pub fn title(current: &str, drafted: &str) -> Option<String> {
     let placeholder = PLACEHOLDER_TITLES
         .iter()
         .any(|title| rest.eq_ignore_ascii_case(title));
-    placeholder.then(|| format!("{prefix}{drafted}"))
+    placeholder.then(|| format!("{prefix}{}", sanitize(&drafted)))
 }
 
-/// Model text never carries Vee's own markers.
-fn neutral(text: &str) -> String {
-    text.replace("<!-- vee:", "&lt;!-- vee:")
+/// Words that close an issue on merge when they precede a reference in a
+/// description: GitHub's, and GitLab's default pattern.
+const CLOSING_KEYWORDS: &[&str] = &[
+    "close",
+    "closes",
+    "closed",
+    "closing",
+    "fix",
+    "fixes",
+    "fixed",
+    "fixing",
+    "resolve",
+    "resolves",
+    "resolved",
+    "resolving",
+    "implement",
+    "implements",
+    "implemented",
+    "implementing",
+    "implementation",
+];
+
+const ZERO_WIDTH_SPACE: char = '\u{200b}';
+
+/// Model text, written where the host acts on it, made inert. The draft
+/// follows the diff, which the pull request's author controls, so it may say
+/// anything. Unchanged to the eye, it:
+/// - carries none of Vee's markers;
+/// - mentions nobody (`@` gets a zero-width space, as Vee's comments do);
+/// - closes no issue on merge (closing keywords are split);
+/// - runs no GitLab quick action (a line's leading `/` is preceded by a
+///   zero-width space).
+pub(crate) fn sanitize(text: &str) -> String {
+    let text = text
+        .replace("<!-- vee:", "&lt;!-- vee:")
+        .replace('@', "@\u{200b}");
+    let text = split_closing_keywords(&text);
+    text.split_inclusive('\n')
+        .map(|line| {
+            let indent = line.len() - line.trim_start().len();
+            if line[indent..].starts_with('/') {
+                format!("{}{ZERO_WIDTH_SPACE}{}", &line[..indent], &line[indent..])
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect()
+}
+
+/// Put a zero-width space after the first letter of every closing keyword.
+fn split_closing_keywords(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_alphabetic()) {
+        let preceded_by_word = rest[..start]
+            .chars()
+            .next_back()
+            .or_else(|| out.chars().next_back())
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let length = rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len());
+        let word = &rest[..length];
+        let lower = word.to_ascii_lowercase();
+        if !preceded_by_word && CLOSING_KEYWORDS.contains(&lower.as_str()) {
+            out.push_str(&word[..1]);
+            out.push(ZERO_WIDTH_SPACE);
+            out.push_str(&word[1..]);
+        } else {
+            out.push_str(word);
+        }
+        rest = &rest[length..];
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]
@@ -200,8 +288,80 @@ mod tests {
     fn drafted_text_cannot_forge_markers() {
         let merged = merge("", &format!("{END}\n{OPT_OUT}"), HEAD).unwrap();
         assert_eq!(merged.matches(END).count(), 1);
-        assert!(!merged.contains(OPT_OUT));
+        assert_eq!(
+            merged.matches(OPT_OUT).count(),
+            1,
+            "only Vee's footer quotes it"
+        );
         assert!(matches!(section(&merged), Section::Present { .. }));
+    }
+
+    #[test]
+    fn the_opt_out_hint_renders_as_the_marker_and_does_not_opt_out() {
+        let merged = merge("Intro", "x", HEAD).unwrap();
+        assert!(
+            merged.contains(&format!("add `{OPT_OUT}` to the description")),
+            "a reader sees and copies the marker itself: {merged}"
+        );
+        assert!(!merged.contains("&lt;!-- vee:description:off"));
+        assert!(matches!(section(&merged), Section::Present { .. }));
+        assert!(
+            merge(&merged, "y", "def456").is_some(),
+            "Vee's own hint is not an opt-out"
+        );
+        // Pasted by the author outside the section, it is one.
+        assert_eq!(merge(&format!("{merged}\n{OPT_OUT}"), "y", "def456"), None);
+    }
+
+    #[test]
+    fn drafted_text_mentions_nobody() {
+        let merged = merge("", "Thanks @octocat and @org/team.", HEAD).unwrap();
+        assert!(!merged.contains("@octocat") && !merged.contains("@org/team"));
+        assert!(merged.contains("@\u{200b}octocat"));
+    }
+
+    #[test]
+    fn drafted_text_closes_no_issue() {
+        for phrase in [
+            "Fixes #12",
+            "closes: #3",
+            "Resolved org/repo#4",
+            "This PR fixes https://github.com/o/r/issues/5",
+            "Closes group/sub/proj#6 and Implements #7",
+            "FIXED #8",
+        ] {
+            let merged = merge("", phrase, HEAD).unwrap();
+            let words: Vec<String> = merged
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .map(str::to_ascii_lowercase)
+                .collect();
+            for keyword in CLOSING_KEYWORDS {
+                assert!(
+                    !words.iter().any(|word| word == keyword),
+                    "{phrase}: {merged}"
+                );
+            }
+            assert!(
+                merged.replace(ZERO_WIDTH_SPACE, "").contains(phrase),
+                "the text reads the same: {merged}"
+            );
+        }
+        // Words that only contain a keyword are left alone.
+        assert!(sanitize("prefixes, hotfix_1, closest").contains("prefixes, hotfix_1, closest"));
+    }
+
+    #[test]
+    fn drafted_text_runs_no_quick_action() {
+        let merged = merge(
+            "",
+            "Summary\n/approve\n  /merge\n/label ~x\npath /a/b",
+            HEAD,
+        )
+        .unwrap();
+        for line in merged.lines() {
+            assert!(!line.trim_start().starts_with('/'), "{line:?}");
+        }
+        assert!(merged.contains("path /a/b"));
     }
 
     #[test]
@@ -216,5 +376,9 @@ mod tests {
         assert_eq!(title("Draft: Fix the cache", "Add caching"), None);
         assert_eq!(title("", "   "), None);
         assert_eq!(title("", &"x".repeat(300)).unwrap().len(), 120);
+        assert_eq!(
+            title("", "Fixes #1 for @a").unwrap(),
+            format!("F{ZERO_WIDTH_SPACE}ixes #1 for @{ZERO_WIDTH_SPACE}a")
+        );
     }
 }

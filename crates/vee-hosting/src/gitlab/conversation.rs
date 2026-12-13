@@ -19,6 +19,8 @@ const PAGE_SIZE: usize = 100;
 const MAX_PAGES: usize = 30;
 /// The ID `approve` returns: GitLab keeps one approval per person.
 const APPROVAL_ID: &str = "approval";
+/// GitLab's limit for a merge request description.
+const MAX_DESCRIPTION_CHARS: usize = 1_000_000;
 
 /// A GitLab username: letters, digits, `_`, `-` and `.`.
 fn valid_username(login: &str) -> bool {
@@ -735,6 +737,7 @@ impl PullRequestConversationProvider for GitLabAdapter {
             body: text(&request, "/description")
                 .unwrap_or_default()
                 .to_owned(),
+            head_oid: text(&request, "/sha").map(str::to_owned),
         })
     }
 
@@ -748,9 +751,9 @@ impl PullRequestConversationProvider for GitLabAdapter {
             fields.insert("title".into(), title.clone().into());
         }
         if let Some(body) = &update.body {
-            if body.chars().count() > crate::conversation::MAX_PULL_REQUEST_BODY_CHARS {
+            if body.chars().count() > MAX_DESCRIPTION_CHARS {
                 return Err(HostingError::InvalidResponse(
-                    "description exceeds the limit Vee writes".into(),
+                    "description exceeds GitLab's limit".into(),
                 ));
             }
             fields.insert("description".into(), body.clone().into());
@@ -925,13 +928,14 @@ mod tests {
             (
                 "GET",
                 "/merge_requests/7",
-                r#"{"title": "Draft: x", "description": null}"#.into(),
+                r#"{"title": "Draft: x", "description": null, "sha": "h"}"#.into(),
             ),
             ("PUT", "/merge_requests/7", "{}".into()),
         ]);
         let text = adapter.pull_request_text(&merge_request()).unwrap();
         assert_eq!(text.title, "Draft: x");
         assert_eq!(text.body, "");
+        assert_eq!(text.head_oid.as_deref(), Some("h"));
         adapter
             .update_pull_request_text(
                 &merge_request(),

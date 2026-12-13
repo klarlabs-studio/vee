@@ -353,7 +353,7 @@ fn ci_run_describe_body_writes_the_description_into_the_pull_request() {
     let provider = outside.path().join("provider");
     std::fs::write(
         &provider,
-        "#!/bin/sh\ninput=$(/bin/cat)\ncase \"$input\" in *\"Draft a useful pull request\"*) printf '%s' '{\"title\":\"Rename initial\",\"body\":\"## Summary\\nRenames the function. <!-- vee:description:end -->\"}' ;; *) printf '%s' '{\"schema_version\":1,\"findings\":[]}' ;; esac\n",
+        "#!/bin/sh\ninput=$(/bin/cat)\ncase \"$input\" in *\"Draft a useful pull request\"*) printf '%s' '{\"title\":\"Rename initial\",\"body\":\"## Summary\\nRenames the function. Fixes #12, thanks @octocat.\\n/approve <!-- vee:description:end -->\"}' ;; *) printf '%s' '{\"schema_version\":1,\"findings\":[]}' ;; esac\n",
     )
     .unwrap();
     std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -413,6 +413,20 @@ fn ci_run_describe_body_writes_the_description_into_the_pull_request() {
         repository.head
     )));
     assert!(body.contains("Renames the function."));
+    // The draft follows the diff, which the author controls (ADR 0065).
+    assert!(
+        !body.contains("Fixes #12"),
+        "merging closes no issue: {body}"
+    );
+    assert!(
+        body.contains("F\u{200b}ixes #12"),
+        "the text reads the same: {body}"
+    );
+    assert!(!body.contains("@octocat"), "nobody is mentioned: {body}");
+    assert!(
+        body.lines().all(|line| !line.trim_start().starts_with('/')),
+        "no quick action: {body}"
+    );
     assert_eq!(
         body.matches("<!-- vee:description:end -->").count(),
         1,

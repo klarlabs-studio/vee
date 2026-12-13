@@ -287,6 +287,14 @@ fn write_description(
     // Drafting takes a while: merge into what the description says now, so
     // an edit the author made meanwhile is kept.
     let now = read()?;
+    // A push while drafting: the run for the new head writes its own section,
+    // and this one must not overwrite it with an older head's.
+    if now.head_oid.as_deref().is_some_and(|now| now != head_oid) {
+        eprintln!(
+            "note: the pull request moved past {head_oid} while its description was drafted; the description is left to the newer run"
+        );
+        return Ok(false);
+    }
     let update = vee_hosting::PullRequestTextUpdate {
         title: crate::pr_body::title(&now.title, &text("title")),
         body: crate::pr_body::merge(&now.body, &text("body"), head_oid),

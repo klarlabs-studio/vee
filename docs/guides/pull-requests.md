@@ -174,8 +174,8 @@ host's comment limit, the description is dropped first, then the graph.
 `VEE_DESCRIBE: body`) puts the drafted description in the pull request's own
 description instead, on GitHub and GitLab
 ([ADR 0065](../adr/0065-the-drafted-description-on-the-pull-request.md)).
-`vee init --ci` writes this setting; `--describe` alone, or `comment`, keeps
-the description in Vee's summary.
+It is opt-in: `vee init --ci` does not turn it on. `--describe` alone, or
+`comment`, keeps the description in Vee's summary.
 - Vee writes only between its markers, `<!-- vee:description:start … -->`
   and `<!-- vee:description:end -->`, and adds the section after the
   author's text the first time. Text outside the markers is kept byte for
@@ -189,6 +189,15 @@ the description in Vee's summary.
   description alone when its markers are not one ordered pair.
 - Linked context (`--linked-context`) reads only the author's text, never
   Vee's section.
+- The drafted text follows the diff, which the author controls, so Vee
+  makes it inert where the host would act on it. Without changing how it
+  reads, Vee makes sure that:
+  - `@` mentions notify nobody;
+  - closing keywords (`Fixes #12`, `Closes group/project#3`) close nothing
+    on merge;
+  - a line starting with `/` is not a GitLab quick action.
+- If the pull request gets a new head while Vee drafts, Vee leaves the
+  description to the run for the new head.
 
 Add `--policy-profile NAME` (Action input `policy-profile`) to gate with a
 policy profile, such as the `security` and `regulated` profiles `vee init`

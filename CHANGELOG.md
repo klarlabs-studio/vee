@@ -13,10 +13,10 @@ change configuration and output contracts.
   section of the pull request's description on GitHub and GitLab, and sets
   the title only when it is a placeholder. Text outside Vee's markers is
   kept byte for byte, a re-run on the same head changes nothing, and
-  `<!-- vee:description:off -->` keeps Vee out. `--describe` alone still
-  means `comment` (ADR 0065).
-- `vee init --ci github` and `--ci gitlab` now write `describe: body`, so
-  new installs get the walkthrough. The Action's own default stays off.
+  `<!-- vee:description:off -->` keeps Vee out. The drafted text mentions
+  nobody, closes no issue and runs no GitLab quick action, and a run whose
+  head was superseded while drafting writes nothing. `--describe` alone
+  still means `comment`. It is opt-in everywhere (ADR 0065).
 
 ### Grouping restated findings
 

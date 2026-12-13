@@ -32,16 +32,29 @@ With `body`, on GitHub and GitLab:
   Everything outside them is kept byte for byte.
 - **Once per head.** The start marker names the head it was drafted for. A
   run on the same head changes nothing and makes no model call.
-- **The author can opt out.** With `<!-- vee:description:off -->` anywhere
-  in the description, or markers that are not one ordered pair, Vee leaves
-  the description alone and says so.
+- **The author can opt out.** With `<!-- vee:description:off -->` in the
+  description outside Vee's section, or markers that are not one ordered
+  pair, Vee leaves the description alone and says so. Vee's footer quotes
+  the marker in a code span, so readers can copy it.
 - **Concurrent edits are kept.** Drafting takes a while, so Vee reads the
   description again after drafting and merges into what it says then.
 - **The title only replaces a placeholder:** an empty title, or one such as
   `WIP`, `Draft`, `Update` or `Untitled`. A `Draft:` or `WIP:` prefix is
   kept.
-- **Model text cannot forge markers.** Vee's markers in the draft are
-  neutralized, as in ADR 0032.
+- **Model text is made inert.** The draft follows the diff, which the
+  author controls, and the description is where hosts act on text. Without
+  changing how the text reads, Vee:
+  - neutralizes its own markers, as in ADR 0032;
+  - gives every `@` a zero-width space, as Vee's comments do, so nobody
+    is notified;
+  - splits closing keywords (`Fixes`, `Closes`, `Resolves`, `Implements`
+    and their forms) with a zero-width space, so merging closes no issue;
+  - puts a zero-width space before a line's leading `/`, so GitLab runs no
+    quick action as Vee's account.
+  The title gets the same treatment.
+- **A superseded run writes nothing.** After drafting, Vee reads the
+  pull request again. If its head is no longer the head Vee reviewed, Vee
+  leaves the description to the run for the new head.
 - **Vee's section is never read back.** Linked context (ADR 0050) reads only
   the author's text.
 - **The summary comment keeps the rest of the walkthrough:** risk, topics,
@@ -49,17 +62,16 @@ With `body`, on GitHub and GitLab:
 - **The gate is unaffected.** A failure to read or write the description is
   a warning.
 
-`vee init --ci github` and `--ci gitlab` write `describe: body`. This turns
-the walkthrough on for new installs. The Action's own default stays
-`false`, so existing workflows do not start making an extra model call on
-upgrade.
+Writing into the description stays opt-in. Neither `vee init --ci` nor the
+Action turns it on. Whether new installs should get it by default is the
+owner's decision.
 
 Other hosts keep `comment` behaviour. Their conversation providers report
 that they cannot read or write the description, and `vee ci run` warns.
 
 ## Consequences
 
-- New installs make one more model call per pushed head.
+- A repository that opts in makes one more model call per pushed head.
 - Text that a person writes inside Vee's markers is replaced on the next
   push. The section's footer says so.
 - An author who deletes the markers gets a new section on the next push.
