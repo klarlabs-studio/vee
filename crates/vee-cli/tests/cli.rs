@@ -5950,6 +5950,7 @@ fn rule_candidate_report_uses_versioned_schema_and_does_not_mutate_policy() {
         let finding_id = format!("finding-{index}");
         let snapshot_id = format!("snapshot-{index}");
         let finding = Finding {
+            restated_fingerprints: Vec::new(),
             suggestion: None,
             id: finding_id.clone(),
             fingerprint: format!("fingerprint-{index}"),
@@ -7309,6 +7310,7 @@ fn mcp_stdio_exposes_findings_tool_over_the_pinned_protocol() {
         "block",
         "{}",
         &[vee_core::Finding {
+            restated_fingerprints: Vec::new(),
             suggestion: None,
             id: "finding-for-status-test".into(),
             fingerprint: "fingerprint-for-status-test".into(),
@@ -7330,6 +7332,7 @@ fn mcp_stdio_exposes_findings_tool_over_the_pinned_protocol() {
     .unwrap();
     for (index, finding_id) in ["rule-finding-a", "rule-finding-b"].into_iter().enumerate() {
         let finding = vee_core::Finding {
+            restated_fingerprints: Vec::new(),
             suggestion: None,
             id: finding_id.into(),
             fingerprint: format!("rule-fingerprint-{index}"),
@@ -12992,4 +12995,98 @@ fn end_to_end_tests_are_generated_in_the_repositorys_own_framework() {
         String::from_utf8_lossy(&missing.stderr)
     );
     assert!(message.contains("no cypress setup"), "{message}");
+}
+
+#[cfg(unix)]
+#[test]
+fn meaning_grouping_merges_one_defect_restated_by_two_reviewers() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let review = |grouping: &str| -> serde_json::Value {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        assert!(git(&["init", "-q"]).status.success());
+        assert!(git(&["config", "user.email", "vee@example.invalid"])
+            .status
+            .success());
+        assert!(git(&["config", "user.name", "Vee test"]).status.success());
+        let before = (1..=20)
+            .map(|n| format!("let v{n} = {n};\n"))
+            .collect::<String>();
+        fs::write(root.join("tracked.rs"), &before).unwrap();
+        assert!(git(&["add", "tracked.rs"]).status.success());
+        assert!(git(&["commit", "-qm", "initial"]).status.success());
+        fs::write(
+            root.join("tracked.rs"),
+            before.replace("let v5 = 5;", "let v5 = 6;"),
+        )
+        .unwrap();
+        fs::write(root.join("reviewer.md"), "Look for correctness defects.\n").unwrap();
+        let provider = root.join("fake-provider");
+        fs::write(
+            &provider,
+            r#"#!/bin/sh
+request=$(cat)
+reviewer=$(printf '%s' "$request" | sed -n 's/.*"reviewer_id":"\([^" ]*\)".*/\1/p')
+case "$reviewer" in
+  consistency) printf '%s' '{"schema_version":1,"findings":[{"category":"logic","severity":"high","confidence":90,"rationale":"v5 is now off by one, so every caller that reads v5 gets 6 instead of 5","path":"tracked.rs","line":6}]}' ;;
+  *) printf '%s' '{"schema_version":1,"findings":[{"category":"logic","severity":"medium","confidence":80,"rationale":"off by one: callers reading v5 now get 6 instead of 5","path":"tracked.rs","line":5}]}' ;;
+esac
+"#,
+        )
+        .unwrap();
+        let mut permissions = fs::metadata(&provider).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&provider, permissions).unwrap();
+        fs::write(
+            root.join(".vee.yaml"),
+            format!(
+                "version: 1\nproviders:\n  fake:\n    kind: cli\n    executable: {}\nreviewers:\n  correctness:\n    provider: fake\n    instructions_file: reviewer.md\n  consistency:\n    provider: fake\n    instructions_file: reviewer.md\n{grouping}",
+                provider.display()
+            ),
+        )
+        .unwrap();
+        let output = vee()
+            .args(["review", "--output", "json"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+        assert_matches_schema(
+            &value,
+            include_str!("../../../schemas/review-output-v2.schema.json"),
+            "grouped review",
+        );
+        value
+    };
+
+    let separate = review("");
+    assert_eq!(separate["findings"].as_array().unwrap().len(), 2);
+
+    let grouped = review("review:\n  finding_grouping: meaning\n");
+    let findings = grouped["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert_eq!(findings[0]["severity"], "high");
+    assert_eq!(
+        findings[0]["reviewer_ids"],
+        serde_json::json!(["consistency", "correctness"])
+    );
+    assert_eq!(
+        findings[0]["restated_fingerprints"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    // the gate still decides on every reviewer's own report
+    assert_eq!(grouped["policy_findings"].as_array().unwrap().len(), 2);
 }

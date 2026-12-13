@@ -199,6 +199,106 @@ fn same_meaning_distance(left: &Finding, right: &Finding) -> Option<u32> {
     }
 }
 
+/// How the findings of all reviewers of one review are combined.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FindingGrouping {
+    /// Only findings with the same fingerprint are merged.
+    #[default]
+    Fingerprint,
+    /// Findings that restate one defect are merged too, by the rule
+    /// [`SampleGrouping::Meaning`] uses across samples: same file, and
+    /// nearby lines unless category and wording both differ, or lines up to
+    /// [`MEANING_LINE_WINDOW`] apart with the same category and wording.
+    Meaning,
+}
+
+/// Merge the findings of one review that restate one defect, whichever
+/// reviewer or sample reported them.
+///
+/// Restatement is transitive: findings linked through a chain of
+/// restatements form one group. Each group keeps its representative (located
+/// first, then most severe, then most confident, then lowest fingerprint),
+/// takes the union of the reporting reviewers, evidence, rule attributions
+/// and sources, stays advisory only while every member is, and records the
+/// merged fingerprints in `restated_fingerprints`. A group blocks when any
+/// member would: an unsampled member, or the member with the best agreement,
+/// gives the group its sample agreement. The output is ordered by
+/// fingerprint, like [`merge_sampled_findings`].
+pub fn group_restatements(findings: Vec<Finding>) -> Vec<Finding> {
+    let mut parent: Vec<usize> = (0..findings.len()).collect();
+    fn root(parent: &mut [usize], mut index: usize) -> usize {
+        while parent[index] != index {
+            parent[index] = parent[parent[index]];
+            index = parent[index];
+        }
+        index
+    }
+    for left in 0..findings.len() {
+        for right in left + 1..findings.len() {
+            if same_meaning_distance(&findings[left], &findings[right]).is_some() {
+                let (left_root, right_root) = (root(&mut parent, left), root(&mut parent, right));
+                parent[left_root.max(right_root)] = left_root.min(right_root);
+            }
+        }
+    }
+    let mut groups = std::collections::BTreeMap::<usize, Vec<Finding>>::new();
+    for (index, finding) in findings.into_iter().enumerate() {
+        let group = root(&mut parent, index);
+        groups.entry(group).or_default().push(finding);
+    }
+    let mut merged: Vec<Finding> = groups.into_values().map(merge_restatements).collect();
+    merged.sort_by(|left, right| left.fingerprint.cmp(&right.fingerprint));
+    merged
+}
+
+fn merge_restatements(mut members: Vec<Finding>) -> Finding {
+    members.sort_by(representative_order);
+    let agreement = if members
+        .iter()
+        .any(|member| member.sample_agreement.is_none())
+    {
+        None
+    } else {
+        members
+            .iter()
+            .filter_map(|member| member.sample_agreement)
+            .max_by_key(|agreement| (agreement.meets_quorum(), agreement.reported))
+    };
+    let mut representative = members.remove(0);
+    for member in members {
+        representative.advisory &= member.advisory;
+        if representative.suggestion.is_none() {
+            representative.suggestion = member.suggestion;
+        }
+        representative.reviewer_ids.extend(member.reviewer_ids);
+        representative.evidence_ids.extend(member.evidence_ids);
+        representative
+            .rule_attributions
+            .extend(member.rule_attributions);
+        representative.sources.extend(member.sources);
+        representative
+            .restated_fingerprints
+            .push(member.fingerprint);
+        representative
+            .restated_fingerprints
+            .extend(member.restated_fingerprints);
+    }
+    representative.sample_agreement = agreement;
+    for list in [
+        &mut representative.reviewer_ids,
+        &mut representative.evidence_ids,
+        &mut representative.sources,
+        &mut representative.restated_fingerprints,
+    ] {
+        list.sort();
+        list.dedup();
+    }
+    representative.rule_attributions.sort();
+    representative.rule_attributions.dedup();
+    representative
+}
+
 /// Words too common in review rationales to say what a defect is.
 const COMMON_WORDS: &[&str] = &[
     "the", "and", "for", "this", "that", "with", "when", "which", "from", "into", "are", "was",
@@ -251,6 +351,7 @@ mod tests {
 
     fn finding(fingerprint: &str, path: &str, line: Option<u32>, severity: Severity) -> Finding {
         Finding {
+            restated_fingerprints: Vec::new(),
             suggestion: None,
             id: format!("find_{fingerprint}"),
             fingerprint: fingerprint.into(),
@@ -557,5 +658,153 @@ mod tests {
         assert_eq!(default_sample_quorum(2), 2);
         assert_eq!(default_sample_quorum(3), 2);
         assert_eq!(default_sample_quorum(5), 3);
+    }
+
+    #[test]
+    fn restatements_from_different_reviewers_merge_into_the_most_severe() {
+        let mut correctness = said("a", 40, "logic", "cancelled booking reminders are deleted once per calendar reference, repeating delete calls");
+        correctness.severity = Severity::Medium;
+        let mut consistency = said("b", 52, "logic", "delete calls for reminders repeat once per calendar reference of the cancelled booking");
+        consistency.reviewer_ids = vec!["consistency".into()];
+        consistency.sample_agreement = Some(SampleAgreement {
+            reported: 3,
+            samples: 3,
+            quorum: 3,
+        });
+        let other = said("c", 41, "security", "token written to the log unredacted");
+        let merged = group_restatements(vec![correctness, consistency, other]);
+        assert_eq!(merged.len(), 2);
+        let restated = merged
+            .iter()
+            .find(|finding| finding.fingerprint == "b")
+            .unwrap();
+        assert_eq!(restated.severity, Severity::High);
+        assert_eq!(restated.restated_fingerprints, vec!["a".to_string()]);
+        assert_eq!(
+            restated.reviewer_ids,
+            vec!["consistency".to_string(), "correctness".to_string()]
+        );
+        // the unsampled correctness report makes the group unsampled: it blocks
+        assert_eq!(restated.sample_agreement, None);
+        assert!(merged
+            .iter()
+            .any(|finding| finding.fingerprint == "c" && finding.restated_fingerprints.is_empty()));
+    }
+
+    #[test]
+    fn restatement_is_transitive_and_order_independent() {
+        let findings = vec![
+            said(
+                "a",
+                10,
+                "logic",
+                "retry loop never stops when the server closes the connection",
+            ),
+            said("b", 12, "logic", "an unrelated name"),
+            said(
+                "c",
+                14,
+                "logic",
+                "the retry loop never stops after the connection closes",
+            ),
+        ];
+        let forward = group_restatements(findings.clone());
+        let mut reversed = findings;
+        reversed.reverse();
+        assert_eq!(forward, group_restatements(reversed));
+        assert_eq!(
+            forward.len(),
+            1,
+            "a-b and b-c are nearby with one category: one defect"
+        );
+        let mut absorbed = forward[0].restated_fingerprints.clone();
+        absorbed.sort();
+        assert_eq!(absorbed.len(), 2);
+    }
+
+    #[test]
+    fn distinct_defects_and_other_files_stay_apart() {
+        let mut elsewhere = said(
+            "b",
+            10,
+            "logic",
+            "retry loop never stops when the server closes the connection",
+        );
+        elsewhere.path = Some("src/other.rs".into());
+        let findings = vec![
+            said(
+                "a",
+                10,
+                "logic",
+                "retry loop never stops when the server closes the connection",
+            ),
+            elsewhere,
+            said(
+                "c",
+                200,
+                "logic",
+                "retry loop never stops when the server closes the connection",
+            ),
+            said("d", 11, "security", "secret written to the log unredacted"),
+        ];
+        assert_eq!(group_restatements(findings.clone()).len(), 4);
+        assert!(group_restatements(findings)
+            .iter()
+            .all(|finding| finding.restated_fingerprints.is_empty()));
+    }
+
+    #[test]
+    fn a_group_stays_advisory_only_while_every_member_is() {
+        let mut advisory = said(
+            "a",
+            10,
+            "logic",
+            "retry loop never stops when the server closes the connection",
+        );
+        advisory.advisory = true;
+        let blocking = said(
+            "b",
+            11,
+            "logic",
+            "the retry loop never stops after the server closes the connection",
+        );
+        let merged = group_restatements(vec![advisory, blocking]);
+        assert_eq!(merged.len(), 1);
+        assert!(!merged[0].advisory);
+    }
+
+    #[test]
+    fn a_group_takes_the_best_sample_agreement_of_its_members() {
+        let mut weak = said(
+            "a",
+            10,
+            "logic",
+            "retry loop never stops when the server closes the connection",
+        );
+        weak.sample_agreement = Some(SampleAgreement {
+            reported: 1,
+            samples: 3,
+            quorum: 2,
+        });
+        let mut strong = said(
+            "b",
+            11,
+            "logic",
+            "the retry loop never stops after the server closes the connection",
+        );
+        strong.severity = Severity::Low;
+        strong.sample_agreement = Some(SampleAgreement {
+            reported: 2,
+            samples: 3,
+            quorum: 2,
+        });
+        let merged = group_restatements(vec![weak, strong]);
+        assert_eq!(merged[0].fingerprint, "a");
+        assert!(merged[0].meets_sample_quorum());
+    }
+
+    #[test]
+    fn grouping_defaults_to_fingerprint() {
+        assert_eq!(FindingGrouping::default(), FindingGrouping::Fingerprint);
     }
 }

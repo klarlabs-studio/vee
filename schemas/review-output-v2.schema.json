@@ -98,6 +98,13 @@
               "maxLength": 2048
             }
           },
+          "restated_fingerprints": {
+            "type": "array",
+            "description": "Fingerprints of other findings of this review that restated this one and were merged into it (review.finding_grouping: meaning). Absent when none were.",
+            "items": {
+              "type": "string"
+            }
+          },
           "suggestion": {
             "type": "object",
             "description": "A reviewer's replacement for lines line..=end_line of the finding's file, published as a committable suggestion where the host supports one. Absent when the reviewer gave none or it could not be used.",

@@ -10,7 +10,8 @@ pub mod sampling;
 pub use lifecycle::{ActorName, FindingStatusChange, Reason, RuleApprovalStatus};
 pub use packs::{PackReference, PolicyPack};
 pub use sampling::{
-    merge_sampled_findings, merge_sampled_findings_by, SampleAgreement, SampleGrouping,
+    group_restatements, merge_sampled_findings, merge_sampled_findings_by, FindingGrouping,
+    SampleAgreement, SampleGrouping,
 };
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -468,6 +469,11 @@ pub struct Finding {
     /// the finding's identity.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
+    /// Fingerprints of other findings of the same review that restated this
+    /// one and were merged into it (`review.finding_grouping: meaning`).
+    /// Not part of the finding's identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restated_fingerprints: Vec<String>,
 }
 
 /// Replace lines `line..=end_line` of the finding's file with `replacement`.
@@ -966,6 +972,7 @@ where
         .findings
         .into_iter()
         .map(|finding| Finding {
+            restated_fingerprints: Vec::new(),
             id: String::new(),
             fingerprint: String::new(),
             category: finding.category,
@@ -1447,6 +1454,7 @@ mod tests {
 
     fn finding(id: &str, severity: Severity, confidence: Option<u8>) -> Finding {
         Finding {
+            restated_fingerprints: Vec::new(),
             suggestion: None,
             id: id.into(),
             fingerprint: id.into(),
@@ -3544,6 +3552,35 @@ policy_profiles:
     }
 
     #[test]
+    fn finding_grouping_parses_and_is_omitted_when_unset() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join(".vee.yaml");
+        let load = |review: &str| {
+            std::fs::write(
+                &file,
+                format!("version: 1\nproviders:\n  cli: {{ kind: cli, executable: reviewer }}\nreviewers:\n  r: {{ provider: cli, instructions_file: r.md }}\n{review}"),
+            )
+            .unwrap();
+            RepositoryConfig::load(&file)
+        };
+        let meaning = load("review:\n  finding_grouping: meaning\n").unwrap();
+        assert_eq!(
+            meaning.review.finding_grouping,
+            Some(FindingGrouping::Meaning)
+        );
+        let unset = load("").unwrap();
+        assert_eq!(
+            unset.review.finding_grouping.unwrap_or_default(),
+            FindingGrouping::Fingerprint
+        );
+        // unset adds nothing to the serialized config, so config digests do not change
+        assert!(!serde_json::to_string(&unset.review)
+            .unwrap()
+            .contains("finding_grouping"));
+        assert!(load("review:\n  finding_grouping: vibes\n").is_err());
+    }
+
+    #[test]
     fn sample_grouping_parses_and_defaults_to_location() {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join(".vee.yaml");
@@ -4288,6 +4325,11 @@ pub struct ReviewConfig {
     /// More standards documents, each optionally limited to changed paths.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub standards: Vec<StandardsSourceConfig>,
+    /// How the findings of all reviewers are combined into one list:
+    /// `fingerprint` (the default) merges identical findings only;
+    /// `meaning` also merges findings that restate one defect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding_grouping: Option<FindingGrouping>,
 }
 
 /// A standards document named in `.vee.yaml`.
@@ -4388,6 +4430,7 @@ impl Default for ReviewConfig {
             exploration: ReviewExplorationConfig::default(),
             max_standards_bytes: default_standards_bytes(),
             standards: Vec::new(),
+            finding_grouping: None,
         }
     }
 }

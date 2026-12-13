@@ -455,6 +455,7 @@ mod tests {
 
     fn finding(path: Option<&str>, reviewer: &str) -> Finding {
         Finding {
+            restated_fingerprints: Vec::new(),
             id: format!("f-{}", path.unwrap_or("none")),
             fingerprint: format!("fp-{}", path.unwrap_or("none")),
             category: "correctness".into(),

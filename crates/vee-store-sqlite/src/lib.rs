@@ -1961,6 +1961,7 @@ mod tests {
 
     fn finding(id: &str, severity: Severity, confidence: Option<u8>) -> Finding {
         Finding {
+            restated_fingerprints: Vec::new(),
             suggestion: None,
             id: id.into(),
             fingerprint: id.into(),

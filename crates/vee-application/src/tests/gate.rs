@@ -409,3 +409,33 @@ fn standing_approvers_are_people_whose_latest_review_approves_the_head() {
         ["alice", "dave"]
     );
 }
+
+#[test]
+fn a_blocking_finding_merged_as_a_restatement_maps_to_its_representative() {
+    let finding = |id: &str, fingerprint: &str| vee_core::Finding {
+        id: id.into(),
+        fingerprint: fingerprint.into(),
+        category: "logic".into(),
+        severity: vee_core::Severity::High,
+        confidence: Some(80),
+        rationale: "retry loop never stops".into(),
+        path: Some("src/lib.rs".into()),
+        line: Some(10),
+        provenance: "model_inference".into(),
+        reviewer_ids: vec!["correctness".into()],
+        evidence_ids: Vec::new(),
+        rule_attributions: Vec::new(),
+        sample_agreement: None,
+        advisory: false,
+        suggestion: None,
+        sources: Vec::new(),
+        restated_fingerprints: Vec::new(),
+    };
+    let policy = vec![finding("find_a", "fp-a"), finding("find_b", "fp-b")];
+    let mut representative = finding("find_a", "fp-a");
+    representative.restated_fingerprints = vec!["fp-b".into()];
+    assert_eq!(
+        visible_blocking_findings(&["find_b".into()], &policy, &[representative]),
+        vec!["find_a".to_string()]
+    );
+}

@@ -559,6 +559,7 @@ mod tests {
     #[test]
     fn a_thread_lists_the_pages_its_finding_cites() {
         let mut finding = Finding {
+            restated_fingerprints: Vec::new(),
             suggestion: None,
             id: "f".into(),
             fingerprint: "sha256:f".into(),
@@ -630,6 +631,7 @@ mod tests {
             ["sha256:gone", "sha256:kept"]
         );
         let kept = Finding {
+            restated_fingerprints: Vec::new(),
             suggestion: None,
             id: "f".into(),
             fingerprint: "sha256:kept".into(),
@@ -694,6 +696,7 @@ mod tests {
         }))
         .unwrap();
         let finding = |id: &str, path: &str| Finding {
+            restated_fingerprints: Vec::new(),
             suggestion: None,
             id: id.into(),
             fingerprint: id.into(),
@@ -742,6 +745,7 @@ mod tests {
 
     fn finding(id: &str, line: u32, severity: Severity) -> Finding {
         Finding {
+            restated_fingerprints: Vec::new(),
             suggestion: None,
             id: id.into(),
             fingerprint: format!("sha256:{id}"),
