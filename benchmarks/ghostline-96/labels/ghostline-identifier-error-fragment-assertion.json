@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "labels": [
+    {
+      "id": "fragment-assertion",
+      "path": "backend/qodo_mcp_test.go",
+      "start_line": 1393,
+      "end_line": 1395,
+      "category": "coverage-gap",
+      "rationale": "The test is meant to prove that a rejected Qodo identifier is not echoed into the error, but strings.Contains(err.Error(), test.raw) fails only when the complete raw value appears. An error that leaked a fragment such as the inner \"secret\" string or a nested value would pass. This is a test coverage gap, not a production defect: the follow-up asserts the exact expected message for each JSON kind and adds nested-object and array cases."
+    }
+  ]
+}

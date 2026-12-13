@@ -634,6 +634,28 @@ without weakening the benchmark score. Do not compress the outcome to one
 unmatched findings, incomplete cases, and corpus composition. These metrics are
 observational and depend on the selected provider, model, prompt, and corpus.
 
+The runner also sorts the displayed findings into three lists. It scores them
+as Vee showed them, after the sample quorum and finding grouping. Each finding
+keeps the blocking or advisory standing the review's gate gave it, so the
+benchmark applies no quorum or gate policy of its own.
+
+- `distinct_valid_findings` has one entry per matched label.
+- `duplicate_findings` holds further reports that would also strictly match an
+  already matched label. They do not raise recall, and they are not false
+  positives.
+- `false_positive_findings` holds unmatched findings on a defect case that are
+  not localization candidates, plus every finding on a control case.
+
+The report totals these lists, together with the blocking valid findings and
+the blocking false positives. Duplicate detection is strict: a restatement at
+another line or under an unaliased category still counts as a false positive
+or a localization candidate.
+
+A case can pin its quality-benchmark split with `"split"`, set to
+`development`, `calibration` or `holdout`. Cases used to tune reviewers stay
+in `development`. The pinned Ghostline cases from #96 are in
+[`benchmarks/ghostline-96`](../benchmarks/ghostline-96/README.md).
+
 Human adjudication is required for ambiguous matches and false positives.
 Benchmark outputs stay in the chosen local results directory and redact
 provider credentials. Reports must distinguish an empty completed review from

@@ -16,6 +16,19 @@ change configuration and output contracts.
   decides on every reviewer's own reports. Opt-in; the default
   `fingerprint` is unchanged (ADR 0064).
 
+### Historical review benchmark
+
+- The report sorts displayed findings into distinct valid findings,
+  duplicates of an already matched label, and false positives. Each
+  finding keeps its blocking or advisory standing from the review's own
+  gate. Duplicates no longer count as false positives, and recall is
+  unchanged.
+- A corpus case can pin its quality-benchmark split with `split`.
+- Three pinned Ghostline regression cases from #96, all in the
+  `development` split, live in `benchmarks/ghostline-96`: a stale async
+  copy status, a test assertion scored as a coverage gap, and a Bash
+  cleanup negative control.
+
 ## 0.2.0-alpha.1 — 2026-12-12
 
 An alpha of 0.2.0. Its new features are tested against HTTP fixtures and

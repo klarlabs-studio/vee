@@ -58,6 +58,14 @@
             "default": "defect",
             "description": "defect cases carry labels for a known defect; control cases are curator-presumed clean changes used to measure false blocks and noise."
           },
+          "split": {
+            "enum": [
+              "development",
+              "calibration",
+              "holdout"
+            ],
+            "description": "The quality benchmark split this case belongs to. A case used to tune reviewers is pinned to development so it can never be held out."
+          },
           "repository": {
             "type": "string",
             "minLength": 1

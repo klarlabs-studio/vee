@@ -352,6 +352,48 @@
             "type": "integer",
             "minimum": 0,
             "description": "Sampled findings below their quorum."
+          },
+          "split": {
+            "enum": [
+              "development",
+              "calibration",
+              "holdout",
+              null
+            ]
+          },
+          "distinct_valid_findings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "label_id",
+                "gate_standing"
+              ],
+              "properties": {
+                "label_id": {
+                  "type": "string"
+                },
+                "gate_standing": {
+                  "enum": [
+                    "blocking",
+                    "advisory"
+                  ],
+                  "description": "The finding's standing in the review's own gate decision."
+                }
+              }
+            }
+          },
+          "duplicate_findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/duplicate_finding"
+            }
+          },
+          "false_positive_findings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/displayed_finding"
+            }
           }
         },
         "additionalProperties": true
@@ -382,6 +424,31 @@
       "type": "integer",
       "minimum": 0,
       "description": "Blocking findings on completed control cases."
+    },
+    "distinct_valid_findings": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Labels matched once each, by the finding that matched them."
+    },
+    "blocking_valid_findings": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Distinct valid findings the review's gate treated as blocking."
+    },
+    "duplicate_findings": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Further reports that would also strictly match an already matched label."
+    },
+    "false_positive_findings": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Findings on defect cases that match no label and are not localization candidates, plus every finding on a control case."
+    },
+    "blocking_false_positive_findings": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "False positives the review's gate treated as blocking."
     }
   },
   "$defs": {
@@ -653,6 +720,67 @@
         }
       },
       "additionalProperties": false
+    },
+    "displayed_finding": {
+      "type": "object",
+      "required": [
+        "finding_id",
+        "gate_standing"
+      ],
+      "properties": {
+        "finding_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "category": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "severity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "gate_standing": {
+          "enum": [
+            "blocking",
+            "advisory"
+          ],
+          "description": "The finding's standing in the review's own gate decision."
+        }
+      }
+    },
+    "duplicate_finding": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/displayed_finding"
+        }
+      ],
+      "required": [
+        "duplicate_of_label_id"
+      ],
+      "properties": {
+        "duplicate_of_label_id": {
+          "type": "string"
+        }
+      }
     }
   },
   "additionalProperties": true
