@@ -544,8 +544,126 @@ def main() -> int:
             }), encoding="utf-8")
             rejected = execute(control_command, pathlib.Path.cwd())
             assert rejected.returncode == 2 and "control" in rejected.stderr, rejected.stderr
-        print("historical review benchmark acceptance passed: strict recall preserved, digest-recorded trusted verification overlays distinguished from source snapshots, buggy/fix verification profiles compared, conflicting overlays marked incomplete, resumed runs reuse only reviews from identical inputs, control cases count false blocks without affecting recall, wrong-location diagnostics reported, trusted instructions overlaid, and hostile config, hooks, filters, traversal, and symlink targets rejected")
+        check_displayed_finding_scoring(runner_api)
+        check_ghostline_regression_cases(runner_api, corpus_schema)
+        print("historical review benchmark acceptance passed: displayed findings scored as distinct valid, duplicate and false positive under the review's own gate, pinned Ghostline cases kept out of holdout, strict recall preserved, digest-recorded trusted verification overlays distinguished from source snapshots, buggy/fix verification profiles compared, conflicting overlays marked incomplete, resumed runs reuse only reviews from identical inputs, control cases count false blocks without affecting recall, wrong-location diagnostics reported, trusted instructions overlaid, and hostile config, hooks, filters, traversal, and symlink targets rejected")
     return 0
+
+
+def displayed_finding(finding_id: str, path: str, line: int | None, category: str) -> dict:
+    return {"id": finding_id, "fingerprint": finding_id, "path": path, "line": line, "category": category, "severity": "high"}
+
+
+def check_displayed_finding_scoring(runner_api: dict) -> None:
+    """Score the review's displayed findings without re-deciding quorum or the gate."""
+    score = runner_api["score_displayed_findings"]
+    race = {"id": "stale-copy-status", "path": "frontend/src/presentation/App.vue", "start_line": 67, "end_line": 70, "category": "concurrency", "rationale": "r"}
+    # The same race reported by correctness and consistency must count once.
+    findings = [
+        displayed_finding("find_b", race["path"], 69, "race-condition"),
+        displayed_finding("find_a", race["path"], 69, "concurrency"),
+        displayed_finding("find_c", "frontend/src/presentation/App.vue", 125, "accessibility"),
+    ]
+    result = score([race], findings, {"concurrency": ["race-condition"]}, {"find_a"})
+    assert [entry["finding_id"] for entry in result["distinct_valid_findings"]] == ["find_a"], result
+    assert result["distinct_valid_findings"][0]["gate_standing"] == "blocking"
+    assert [(entry["finding_id"], entry["duplicate_of_label_id"], entry["gate_standing"]) for entry in result["duplicate_findings"]] == [("find_b", "stale-copy-status", "advisory")], result
+    assert [(entry["finding_id"], entry["gate_standing"]) for entry in result["false_positive_findings"]] == [("find_c", "advisory")], result
+    assert result["missed_labels"] == [] and len(result["matched_labels"]) == 1
+    # Duplicates and false positives stay listed as unmatched for older readers.
+    assert {entry["finding_id"] for entry in result["unmatched_findings"]} == {"find_b", "find_c"}
+
+    # A same-file, same-category report at the wrong line is a localization
+    # candidate: neither valid, nor a duplicate, nor a false positive.
+    gap = {"id": "fragment-assertion", "path": "backend/qodo_mcp_test.go", "start_line": 1393, "end_line": 1395, "category": "coverage-gap", "rationale": "r"}
+    result = score([gap], [
+        displayed_finding("find_w", gap["path"], 1380, "test-coverage"),
+        displayed_finding("find_e", "backend/qodo_mcp.go", 492, "error-handling"),
+    ], {"coverage-gap": ["test-coverage"]}, set())
+    assert result["distinct_valid_findings"] == [] and [entry["label_id"] for entry in result["missed_labels"]] == ["fragment-assertion"]
+    assert [entry["finding_id"] for entry in result["localization_candidates"]] == ["find_w"]
+    assert [entry["finding_id"] for entry in result["false_positive_findings"]] == ["find_e"]
+    assert result["duplicate_findings"] == []
+
+    # On a control, every displayed finding is a false positive; its standing
+    # comes from the review's own gate decision.
+    control = runner_api["score_control_findings"]([
+        displayed_finding("find_s", ".agents/skills/ghostline-ready-issue/scripts/dev-servers.sh", 57, "error-handling"),
+        displayed_finding("find_t", ".agents/skills/ghostline-ready-issue/scripts/dev-servers.sh", 62, "correctness"),
+    ], {"find_s"})
+    assert [(entry["finding_id"], entry["gate_standing"]) for entry in control] == [("find_s", "blocking"), ("find_t", "advisory")]
+
+    aggregate = runner_api["displayed_finding_totals"]([
+        {"state": "complete", "kind": "defect", "distinct_valid_findings": [{"gate_standing": "blocking"}], "duplicate_findings": [{"gate_standing": "advisory"}], "false_positive_findings": [{"gate_standing": "advisory"}]},
+        {"state": "complete", "kind": "control", "false_positive_findings": [{"gate_standing": "blocking"}, {"gate_standing": "advisory"}]},
+        {"state": "incomplete", "kind": "defect", "false_positive_findings": [{"gate_standing": "blocking"}]},
+    ])
+    assert aggregate == {
+        "distinct_valid_findings": 1, "blocking_valid_findings": 1,
+        "duplicate_findings": 1,
+        "false_positive_findings": 3, "blocking_false_positive_findings": 1,
+    }, aggregate
+
+
+def check_ghostline_regression_cases(runner_api: dict, corpus_schema: dict) -> None:
+    """The pinned #96 cases: two expected findings and the Bash negative control."""
+    corpus_root = pathlib.Path(__file__).resolve().parents[2] / "benchmarks/ghostline-96"
+    manifest = json.loads((corpus_root / "manifest.json").read_text(encoding="utf-8"))
+    jsonschema.validate(manifest, corpus_schema)
+    cases = {case["id"]: case for case in manifest["cases"]}
+    assert sorted(cases) == ["ghostline-bash-cleanup-control", "ghostline-copy-sha-stale-status", "ghostline-identifier-error-fragment-assertion"], sorted(cases)
+    # These cases informed reviewer tuning for #96. They may never be held out.
+    assert all(case.get("split") == "development" and case.get("regression_only") is True for case in cases.values()), "every #96 case must be a regression-only case pinned to the development split"
+    assert cases["ghostline-bash-cleanup-control"]["kind"] == "control"
+    expected = {
+        "ghostline-copy-sha-stale-status": ("1ef065000ba893a0879ed8621e90b923a38cac9e", "06164e2271819a90e1d5e445ef91f2fb9727404a", "frontend/src/presentation/App.vue", 67, 70, "concurrency"),
+        "ghostline-identifier-error-fragment-assertion": ("7c99238dd6fc9024cfc13cfc127a6f9d7eea0902", "f44bca237b91011fa816fd292b0210f8400c232c", "backend/qodo_mcp_test.go", 1393, 1395, "coverage-gap"),
+    }
+    for case_id, (commit, fix_commit, path, start, end, category) in expected.items():
+        case = cases[case_id]
+        assert case["commit"] == commit and case["fix_commit"] == fix_commit, case_id
+        label_bytes = (corpus_root / case["labels"]).read_bytes()
+        assert case["labels_digest"] == "sha256:" + hashlib.sha256(label_bytes).hexdigest(), f"{case_id}: stale labels_digest"
+        (label,) = json.loads(label_bytes)["labels"]
+        assert (label["path"], label["start_line"], label["end_line"], label["category"]) == (path, start, end, category), label
+    assert cases["ghostline-bash-cleanup-control"]["commit"] == "0aded635f9593efeeb4630bcf16a8545b3fd02f0"
+    # The runner accepts the three known splits and refuses an unknown one. A
+    # regression-only case may only be in development: holdout, calibration or
+    # a missing split is refused, so tuned cases cannot be held out by mistake.
+    with tempfile.TemporaryDirectory(prefix="vee-split-") as temporary:
+        root = pathlib.Path(temporary).resolve()
+        subject = root / "subject"
+        subject.mkdir()
+        git(subject, "init", "-q")
+        absent = object()
+        for regression_only, split, accepted in (
+            (absent, "development", True), (absent, "calibration", True), (absent, "holdout", True),
+            (absent, "tuning", False), (absent, 7, False),
+            (True, "development", True), (True, "holdout", False), (True, "calibration", False), (True, absent, False),
+            (False, "holdout", True), ("yes", "development", False),
+        ):
+            case = {"id": "c", "kind": "control", "repository": "subject", "commit": "0" * 40, "control_rationale": "r"}
+            if split is not absent:
+                case["split"] = split
+            if regression_only is not absent:
+                case["regression_only"] = regression_only
+            path = root / "manifest.json"
+            path.write_text(json.dumps({"schema_version": 1, "corpus_id": "split-check", "source": "s", "cases": [case]}), encoding="utf-8")
+            try:
+                corpus = runner_api["load_corpus"](path, root)
+                assert accepted, f"{case} was accepted"
+                assert corpus["cases"][0][0]["split"] == split
+            except ValueError as error:
+                assert not accepted, f"{case} was refused: {error}"
+                assert "split" in str(error) or "regression_only" in str(error), error
+                if regression_only is True:
+                    assert "regression_only" in str(error), error
+            schema_valid = True
+            try:
+                jsonschema.validate({"schema_version": 1, "corpus_id": "split-check", "source": "s", "cases": [case]}, corpus_schema)
+            except jsonschema.ValidationError:
+                schema_valid = False
+            assert schema_valid == accepted, f"schema and runner disagree on {case}"
 
 
 if __name__ == "__main__":

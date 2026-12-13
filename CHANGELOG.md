@@ -14,6 +14,20 @@ change configuration and output contracts.
   token. `vee init --provider vertex-api` and the Action accept it in
   place of a token (ADR 0071).
 
+### Amazon Bedrock
+
+- `kind: bedrock` reviews with a model on Amazon Bedrock through the
+  Converse API. Requests are signed with AWS Signature Version 4 from
+  `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, sent
+  only to the configured `https://bedrock-runtime.<region>.amazonaws.com`
+  endpoint, and their token usage is recorded. `vee init --provider
+  bedrock`, `vee doctor` and the Action's `provider: bedrock` (with
+  `aws-actions/configure-aws-credentials`) support it (ADR 0067).
+  `max_output_tokens` caps each answer (Converse `maxTokens`; `vee init`
+  writes 4,096), China
+  regions (`.amazonaws.com.cn`) are supported, and `HTTPS_PROXY` is
+  honored for Bedrock.
+
 ### Google Vertex AI
 
 - `openai_compatible` providers may forward `GOOGLE_VERTEX_ACCESS_TOKEN`, a
@@ -23,6 +37,18 @@ change configuration and output contracts.
   `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION`, and the Action's
   `provider: vertex-api` takes the token from `google-github-actions/auth`
   (ADR 0068).
+
+### Azure OpenAI and Foundry
+
+- `openai_compatible` providers may forward `AZURE_OPENAI_API_KEY` (sent in
+  the `api-key` header) or `AZURE_OPENAI_ACCESS_TOKEN` (a Microsoft Entra ID
+  bearer token), but only to an Azure OpenAI v1 endpoint,
+  `https://<resource>.openai.azure.com/openai/v1/chat/completions`, or its
+  `.services.ai.azure.com` and `.cognitiveservices.azure.com` forms, on
+  the resource the operator set in `AZURE_OPENAI_ENDPOINT`.
+  `vee init --provider azure-openai --model <deployment>` builds it from
+  `AZURE_OPENAI_ENDPOINT`, and the Action accepts `provider: azure-openai`
+  (ADR 0069).
 
 ### The drafted description on the pull request
 
@@ -45,6 +71,24 @@ change configuration and output contracts.
   see the pointer as `git diff` shows it (`Subproject commit <oid>`), on
   both sides of the change.
 
+### Pull requests from forks
+
+- `vee init --ci github --forks` writes a workflow that reviews pull
+  requests from forks on `pull_request_target`. Under that event, `vee ci
+  run` reviews the change from Git objects, with configuration, reviewers,
+  policy and standards from the checked-out base branch. Nothing from the
+  pull request runs. Only HTTP providers may review. Agent CLIs, `cli`
+  providers and reviewers with MCP servers are refused (exit 3).
+  Verification profiles and language servers do not run. Vee runs only
+  on a checkout of exactly the base commit, unchanged and with a committed
+  `.vee.yaml`. It never approves, sends one request per reviewer (one
+  sample, whole change, whatever the configured sampling) within a token
+  budget (`--fork-input-tokens`, default 60,000, a hard total), and drafts
+  no description. The generated job reviews only pull requests into the
+  default branch, cancels a review still running when a newer one starts,
+  and reviews an outsider's pull request once per `vee:review` label, which
+  it removes (ADR 0066).
+
 ### Grouping restated findings
 
 - `review.finding_grouping: meaning` merges findings of one review that
@@ -54,6 +98,21 @@ change configuration and output contracts.
   `restated_fingerprints` field of the review output. The gate still
   decides on every reviewer's own reports. Opt-in; the default
   `fingerprint` is unchanged (ADR 0064).
+
+### Historical review benchmark
+
+- The report sorts displayed findings into distinct valid findings,
+  duplicates of an already matched label, and false positives. Each
+  finding keeps its blocking or advisory standing from the review's own
+  gate. Duplicates no longer count as false positives, and recall is
+  unchanged.
+- A corpus case can pin its quality-benchmark split with `split`. A case
+  marked `regression_only` must use the `development` split. The runner
+  refuses it otherwise.
+- Three pinned Ghostline regression cases from #96, all in the
+  `development` split, live in `benchmarks/ghostline-96`: a stale async
+  copy status, a test assertion scored as a coverage gap, and a Bash
+  cleanup negative control.
 
 ## 0.2.0-alpha.1 — 2026-12-12
 

@@ -58,6 +58,19 @@
             "default": "defect",
             "description": "defect cases carry labels for a known defect; control cases are curator-presumed clean changes used to measure false blocks and noise."
           },
+          "split": {
+            "enum": [
+              "development",
+              "calibration",
+              "holdout"
+            ],
+            "description": "The quality benchmark split this case belongs to. A case used to tune reviewers is pinned to development so it can never be held out."
+          },
+          "regression_only": {
+            "type": "boolean",
+            "default": false,
+            "description": "A regression case used while tuning reviewers. It must declare split development and can never be held out or used for calibration."
+          },
           "repository": {
             "type": "string",
             "minLength": 1
@@ -168,6 +181,28 @@
                 "required": [
                   "control_rationale"
                 ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "regression_only": {
+                  "const": true
+                }
+              },
+              "required": [
+                "regression_only"
+              ]
+            },
+            "then": {
+              "required": [
+                "split"
+              ],
+              "properties": {
+                "split": {
+                  "const": "development"
+                }
               }
             }
           }

@@ -10,18 +10,29 @@ branding:
 inputs:
   provider:
     description: >-
-      Model provider: anthropic-api, openai-api, gemini-api or vertex-api. For
-      vertex-api, pass an access token from google-github-actions/auth as
-      api-key, or set VEE_VERTEX_TOKEN_FROM_GCLOUD=true on the step to have
-      Vee mint fresh ones with gcloud; GOOGLE_CLOUD_PROJECT (which that action exports) and,
+      Model provider: anthropic-api, openai-api, gemini-api, vertex-api,
+      azure-openai or bedrock. For vertex-api, pass an access token from
+      google-github-actions/auth as api-key, or set
+      VEE_VERTEX_TOKEN_FROM_GCLOUD=true on the step to have Vee mint fresh
+      ones with gcloud; GOOGLE_CLOUD_PROJECT (which that action exports) and,
       optionally, GOOGLE_CLOUD_LOCATION (default global) pick the endpoint.
+      For azure-openai, pass the resource key as api-key, the deployment name
+      as model, and set AZURE_OPENAI_ENDPOINT (such as
+      https://<resource>.openai.azure.com) in the step's env. For bedrock, run
+      aws-actions/configure-aws-credentials first; Vee reads
+      AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN and
+      AWS_REGION from the job.
     required: true
   model:
-    description: The model to review with.
+    description: The model to review with; for bedrock, a model ID or inference profile ID.
     required: true
   api-key:
-    description: The provider's API key. Pass it from a secret.
-    required: true
+    description: >-
+      The provider's API key. Pass it from a secret. Not used for bedrock,
+      or for vertex-api when VEE_VERTEX_TOKEN_FROM_GCLOUD=true is set on the
+      step; required otherwise.
+    required: false
+    default: ""
   effort:
     description: "Review effort: low runs each reviewer once, medium three times, high five times; auto picks one from the change's risk tier."
     default: medium
@@ -66,6 +77,12 @@ inputs:
       title only when it is a placeholder. `false` turns it off. It never
       affects the gate.
     default: "false"
+  fork-input-tokens:
+    description: >-
+      Under pull_request_target: input tokens one review may send in all,
+      split over the enabled reviewers, each run once. Empty means 60000. A
+      change that does not fit fails the job without publishing a review.
+    default: ""
   policy-profile:
     description: >-
       Policy profile from .vee.yaml to gate with, such as `security` or
@@ -130,6 +147,7 @@ runs:
         VEE_FULL_REVIEW: ${{ inputs.full-review }}
         VEE_POLICY_PROFILE: ${{ inputs.policy-profile }}
         VEE_DESCRIBE: ${{ inputs.describe }}
+        VEE_FORK_INPUT_TOKENS: ${{ inputs.fork-input-tokens }}
         VEE_HISTORY_PULL_REQUESTS: ${{ inputs.history-pull-requests }}
         VEE_LINKED_CONTEXT: ${{ inputs.linked-context }}
         VEE_LABELS: ${{ inputs.labels }}
@@ -148,8 +166,19 @@ runs:
             if [ "${VEE_VERTEX_TOKEN_FROM_GCLOUD:-}" != true ]; then
               export GOOGLE_VERTEX_ACCESS_TOKEN="$VEE_API_KEY"
             fi ;;
-          *) echo "::error::provider must be anthropic-api, openai-api, gemini-api or vertex-api." >&2; exit 2 ;;
+          azure-openai) export AZURE_OPENAI_API_KEY="$VEE_API_KEY" ;;
+          bedrock)
+            if [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "${AWS_REGION:-${AWS_DEFAULT_REGION:-}}" ]; then
+              echo "::error::bedrock needs AWS credentials and a region; run aws-actions/configure-aws-credentials before Vee." >&2
+              exit 2
+            fi ;;
+          *) echo "::error::provider must be anthropic-api, openai-api, gemini-api, vertex-api, azure-openai or bedrock." >&2; exit 2 ;;
         esac
+        if [ -z "$VEE_API_KEY" ] && [ "$VEE_PROVIDER" != "bedrock" ] \
+          && { [ "$VEE_PROVIDER" != "vertex-api" ] || [ "${VEE_VERTEX_TOKEN_FROM_GCLOUD:-}" != true ]; }; then
+          echo "::error::api-key is required for $VEE_PROVIDER." >&2
+          exit 2
+        fi
         unset VEE_API_KEY
         vee init --provider "$VEE_PROVIDER" --model "$VEE_MODEL" --effort "$VEE_EFFORT" --no-input || exit 2
         # Comments run `vee ci command`; everything else reviews the pull request.
@@ -175,6 +204,9 @@ runs:
           false|off|"") ;;
           *) echo "::error::describe must be false, comment or body" >&2; exit 2 ;;
         esac
+        if [ -n "$VEE_FORK_INPUT_TOKENS" ] && [ "${args[1]}" = "run" ]; then
+          args+=(--fork-input-tokens "$VEE_FORK_INPUT_TOKENS")
+        fi
         if [ -n "$VEE_POLICY_PROFILE" ]; then
           args+=(--policy-profile "$VEE_POLICY_PROFILE")
         fi
