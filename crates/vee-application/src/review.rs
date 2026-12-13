@@ -1409,6 +1409,9 @@ pub fn run_review_with_provider_and_selection_context(
         .chain(carried_findings)
         .collect::<Vec<_>>();
     let mut findings = deduplicate_findings(policy_findings.clone());
+    if config.review.finding_grouping.unwrap_or_default() == vee_core::FindingGrouping::Meaning {
+        findings = vee_core::group_restatements(findings);
+    }
     let mut reviewer_outcomes = reviewer_outcomes.into_iter().flatten().collect::<Vec<_>>();
     let mut invalid_source_locations = Vec::new();
     for outcome in &mut reviewer_outcomes {
@@ -2122,6 +2125,7 @@ mod rule_attribution_contract_tests {
 
     fn finding() -> vee_core::Finding {
         vee_core::Finding {
+            restated_fingerprints: Vec::new(),
             suggestion: None,
             id: "FIND-1".into(),
             fingerprint: "fp-1".into(),
@@ -2353,6 +2357,7 @@ mod finding_deduplication_tests {
 
     fn finding(severity: vee_core::Severity, confidence: Option<u8>) -> vee_core::Finding {
         vee_core::Finding {
+            restated_fingerprints: Vec::new(),
             suggestion: None,
             id: format!("{severity:?}-{confidence:?}"),
             fingerprint: "same-fingerprint".into(),

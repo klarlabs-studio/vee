@@ -4,6 +4,18 @@ All notable changes to Vee are recorded here. Vee follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change configuration and output contracts.
 
+## Unreleased
+
+### Grouping restated findings
+
+- `review.finding_grouping: meaning` merges findings of one review that
+  restate one defect, across reviewers and within a run, by ADR 0046's
+  rule. The merged finding keeps its most severe report, lists every
+  reporting reviewer, and names the merged findings in the new
+  `restated_fingerprints` field of the review output. The gate still
+  decides on every reviewer's own reports. Opt-in; the default
+  `fingerprint` is unchanged (ADR 0064).
+
 ## 0.2.0-alpha.1 — 2026-12-12
 
 An alpha of 0.2.0. Its new features are tested against HTTP fixtures and

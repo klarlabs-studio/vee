@@ -604,6 +604,7 @@ mod tests {
         FindingRecord {
             assessments: Vec::new(),
             finding: Finding {
+                restated_fingerprints: Vec::new(),
                 suggestion: None,
                 id: id.into(),
                 fingerprint: format!("fingerprint-{id}"),

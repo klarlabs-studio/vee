@@ -4,6 +4,7 @@ use vee_core::{FindingFeedbackLabel, SampleAgreement};
 fn record(index: usize, reviewer: &str, reported: u32, samples: u32) -> vee_core::FindingRecord {
     vee_core::FindingRecord {
         finding: vee_core::Finding {
+            restated_fingerprints: Vec::new(),
             suggestion: None,
             id: format!("find_{index:012x}"),
             fingerprint: format!("fp-{index}"),

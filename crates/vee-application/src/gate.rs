@@ -44,9 +44,15 @@ pub fn visible_blocking_findings(
     policy_findings: &[vee_core::Finding],
     visible_findings: &[vee_core::Finding],
 ) -> Vec<String> {
+    // A visible finding stands for its own fingerprint and for every
+    // restatement merged into it.
     let visible: std::collections::HashMap<_, _> = visible_findings
         .iter()
-        .map(|finding| (finding.fingerprint.as_str(), finding.id.as_str()))
+        .flat_map(|finding| {
+            std::iter::once(finding.fingerprint.as_str())
+                .chain(finding.restated_fingerprints.iter().map(String::as_str))
+                .map(|fingerprint| (fingerprint, finding.id.as_str()))
+        })
         .collect();
     blocking
         .iter()
