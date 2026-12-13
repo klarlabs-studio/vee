@@ -1,33 +1,31 @@
 # Vee
 
-See the [local historical review benchmark guide](docs/local-historical-review-benchmark.md) for reviewer-quality evaluation without a hosted service.
+Vee reviews code changes with the AI model you choose, on your machine or your CI runner, and decides with a deterministic gate whether the change may merge. No Vee service sits between your code and your model.
 
-Run `vee analytics` for repository-local counts of saved reviews, each review's latest gate decision, finding lifecycle/severity, persisted verification outcomes by profile, recognized test failure/retry/flaky events in saved verification logs, explicit reviewed feedback labels, provider adapter latency, and token usage. Provider latency reports sample counts and nearest-rank p50/p95 wall-clock duration over the latest 500 reviews; it excludes cached outcomes, review preparation, and policy evaluation, and does not represent model compute time. Provider-reported token counts are aggregated when available (currently OpenAI-compatible API, Gemini CLI, Claude CLI, and Codex CLI JSONL responses). Optional user-maintained per-model token prices in `.vee.yaml` enable informational USD estimates; estimates require explicit input/output usage and a matching model rate, exclude cache-tier pricing and billing adjustments, and never affect review gates. Test event totals are observations from saved artifacts, not complete CI denominators or a flaky-test rate. JSON also reports observed finding-accuracy and actionability rates among uniquely labeled finding/snapshot pairs. Contradictory labels are excluded from each denominator and counted as disputed; these rates describe only reviewed occurrences and are not population estimates. Use `vee analytics --output json` for the versioned [quality-analytics-v9](schemas/quality-analytics-v9.schema.json) contract.
+**Start in three steps** (on GitHub; [other hosts](docs/guides/pull-requests.md)):
 
-For a whole team, run `vee analytics aggregate <files or directories>` over the JSON of `vee analytics`, `vee ci approvals` and `vee rules effectiveness` collected from several repositories, for example as CI artifacts. It sums the counts and recomputes each rate from the summed numerator and denominator, and shows both. It covers gate outcomes, finding accuracy, approval agreement and override, cost, and rule effectiveness. No person is named. `--html report.html` also writes the report as one self-contained page. JSON follows [team-analytics-v1](schemas/team-analytics-v1.schema.json) ([ADR 0044](docs/adr/0044-team-analytics-without-a-server.md)).
+1. Install: `brew install klarlabs-studio/tap/vee` ([other ways](#install)).
+2. In your repository, run `vee init`, then `vee init --ci github --provider anthropic-api --model <model>`.
+3. Add the model key as a repository secret (`ANTHROPIC_API_KEY`) and commit `.github/workflows/vee.yml`. The next pull request gets a "Vee" check and a thread per finding.
 
-Configure prices using the exact model identifier recorded by the provider adapter; Vee does not fetch or update rates:
+To review locally before you push, run `vee review --base main --gate`. See [using Vee day to day](docs/guides/daily-use.md) and [getting the best reviews](docs/guides/best-results.md).
 
-```yaml
-providers:
-  codex:
-    kind: codex_cli
-    executable: codex
-    pricing:
-      model-id-from-provider:
-        input_usd_per_million: 2.5
-        output_usd_per_million: 10
-```
+## Why Vee
 
-Record explicit feedback separately from lifecycle state with `vee findings feedback set FINDING_ID --snapshot SNAPSHOT_ID --label confirmed|false-positive|actionable|not-actionable --reason "..." --reviewer "..."`; retrieve it later with `vee findings feedback list [--finding FINDING_ID]`. The snapshot must be one where the finding occurred; repeating the exact same label is idempotent. Feedback labels are attributed records, not authenticated identities or gate inputs. MCP clients can use `record_finding_feedback`; analytics count the labels but do not infer precision/recall from them. JSON for each saved record follows [finding-feedback-v1.schema.json](schemas/finding-feedback-v1.schema.json).
-
-Vee is a local-first tool for reviewing code changes and evaluating deterministic quality gates. It is independent of any orchestrator and exposes a CLI contract first.
+- **No vendor in the data path.** Vee runs where you run it, with your API key, a local Ollama model or a coding-agent CLI you already use.
+- **A gate that fails closed.** An incomplete review never counts as a pass, a trusted policy can only tighten, and each gate decision can be exported as a signed in-toto attestation.
+- **Findings the runs agree on.** Each reviewer can run several times, and only findings a majority of runs report can block.
+- **Fixes that are checked.** The [steward](#the-steward) keeps a fix only when a new review passes and no verification regresses; generated tests come with a mutation check.
+- **Many hosts in one tool:** GitHub, GitLab, Bitbucket Cloud and Data Center, Azure DevOps, Gerrit, Gitea and Forgejo.
+- **Costs you can see.** Token usage per review, your own per-model prices, and [analytics](docs/guides/analytics.md) without a server.
 
 ## Status
 
+Vee is a local-first tool for reviewing code changes and evaluating deterministic quality gates. It is independent of any orchestrator and exposes a CLI contract first.
+
 Rust CLI, stdio MCP server, and optional local UI (loopback only; direct network access awaits native TLS support). `vee review` captures Git changes into a content-addressed snapshot, resolves merge-base for `--base`, invokes configured CLI or OpenAI-compatible API reviewers with bounded execution, evaluates a local deterministic policy, and persists review records in SQLite under `.vee/vee.sqlite`. The configured `review.include` and `review.exclude` globs limit changed-file context sent to reviewers; all captured changes remain in the snapshot used for stale-review checks. Each textual changed file includes its baseline and captured contents so reviewers can reason about the actual change. Binary, non-UTF-8, and LFS pointer content is disclosed as omitted and makes reviewer analysis incomplete. Provider output must match [provider-findings-v1.schema.json](schemas/provider-findings-v1.schema.json). Vee assigns finding identity and model-inference provenance; providers cannot submit those fields. Reviewers with malformed output, nonzero exit, or timeouts make the review incomplete.
 
-The local UI's **Insights** view charts saved reviews using each review's latest gate decision and showing reviews without a gate separately. Provider latency compares measured adapter p50/p95 durations and daily history across the latest 2,000 reviews with measured, unmeasured, and failed sample counts; exports include the selected date/provider measurements and history coverage. These values exclude cached outcomes, preparation, and gate evaluation and do not represent model compute time. Choose the 7 or 14 latest active dates, or set a custom inclusive start/end date range. Save named filter and date-range views in the current browser profile for this local Vee instance. Gate trend date filters apply to the available latest 500 saved reviews; exports record the date bounds and completeness state. Finding severity shows current unique findings; feedback is shown only as explicit label counts. Export JSON or CSV from Insights to retain the displayed gate trend window alongside full severity/feedback counts and completeness notes. The dashboard never treats unlabeled findings as accepted/rejected feedback or presents those counts as a quality rate.
+For reviewer-quality evaluation without a hosted service, see the [local historical review benchmark guide](docs/local-historical-review-benchmark.md). For analytics, finding feedback and the local UI's Insights view, see [analytics and feedback](docs/guides/analytics.md).
 
 ## Install
 
