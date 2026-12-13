@@ -345,7 +345,7 @@ pub fn run(
     options: CiRunOptions,
 ) -> Result<CiRun> {
     if pull_request.fork_safe {
-        let (workspace, options) = fork_safe_limits(workspace, options);
+        let (workspace, options) = fork_safe_limits(workspace, options)?;
         let reviewed = review(&workspace, &pull_request, &options)?;
         return publish(&workspace, pull_request, &options, reviewed);
     }
@@ -360,7 +360,10 @@ pub const DEFAULT_FORK_INPUT_TOKENS: usize = 60_000;
 /// What a pull request whose author may be anyone can make Vee do
 /// (ADR 0066): never approve, and spend at most one capped request per
 /// reviewer.
-fn fork_safe_limits(workspace: &Workspace, mut options: CiRunOptions) -> (Workspace, CiRunOptions) {
+fn fork_safe_limits(
+    workspace: &Workspace,
+    mut options: CiRunOptions,
+) -> Result<(Workspace, CiRunOptions)> {
     if options.approve || options.approval {
         eprintln!(
             "note: under `pull_request_target` Vee neither approves nor publishes an approval verdict: the author may be anyone, and the diff steers the model"
@@ -377,10 +380,30 @@ fn fork_safe_limits(workspace: &Workspace, mut options: CiRunOptions) -> (Worksp
         );
     }
     options.effort = Some(vee_core::EffortSetting::Low);
+    // A drafted description is one more model request outside the budget.
+    if options.describe != DescribeMode::Off {
+        eprintln!(
+            "note: under `pull_request_target` Vee drafts no description, so the review stays within its token budget"
+        );
+    }
+    options.describe = DescribeMode::Off;
     let budget = options
         .fork_input_tokens
         .unwrap_or(DEFAULT_FORK_INPUT_TOKENS);
-    (workspace.with_input_token_budget(budget), options)
+    // A hard total: every enabled reviewer needs at least 1,024 tokens.
+    let reviewers = workspace
+        .effective_config(options.policy_profile.as_deref())?
+        .reviewers
+        .values()
+        .filter(|reviewer| reviewer.enabled)
+        .count();
+    if reviewers.saturating_mul(1024) > budget {
+        return Err(configuration_failure(format!(
+            "a fork review's token budget of {budget} cannot give each of the {reviewers} enabled reviewers its minimum of 1,024; raise --fork-input-tokens to at least {}",
+            reviewers * 1024
+        )));
+    }
+    Ok((workspace.with_input_token_budget(budget), options))
 }
 
 /// A review of a pull request's head, not yet published.

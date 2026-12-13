@@ -364,14 +364,30 @@ pub fn ci_workflow(
     };
     let review_steps = if forks {
         r#"    # Anyone can open a pull request from a fork, and each review spends
-    # this repository's model key. Members' pull requests are reviewed at
-    # once; anyone else's only after a maintainer adds the `vee:review`
-    # label, which needs triage access.
+    # this repository's model key. Members' pull requests are reviewed on
+    # every push. Anyone else's are reviewed once each time a maintainer
+    # adds the `vee:review` label (it needs triage access); the job takes
+    # the label off again, so a later push needs a new one. Only pull
+    # requests into the default branch are reviewed, so a fork cannot pick
+    # an older branch's configuration.
     if: >-
       github.event_name == 'pull_request_target'
-      && (contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)
-          || contains(github.event.pull_request.labels.*.name, 'vee:review'))
+      && github.event.pull_request.base.ref == github.event.repository.default_branch
+      && ((github.event.action != 'labeled'
+           && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association))
+          || (github.event.action == 'labeled' && github.event.label.name == 'vee:review'))
+    # A newer push or label replaces a review still running.
+    concurrency:
+      group: vee-review-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     steps:
+      - name: Use up the maintainer's one-review grant
+        if: github.event.action == 'labeled'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: gh pr edit "$NUMBER" --remove-label vee:review
       - uses: actions/checkout@v4
         with:
           # Exactly the base commit: its .vee.yaml, reviewers and policy
@@ -1666,23 +1682,47 @@ mod tests {
         let condition = job["if"].as_str().unwrap();
         assert!(condition.contains("github.event_name == 'pull_request_target'"));
         assert!(
-            condition.contains("author_association") && condition.contains("'vee:review'"),
-            "outsiders wait for a maintainer's label: {condition}"
+            condition.contains("author_association")
+                && condition.contains(
+                    "github.event.action == 'labeled' && github.event.label.name == 'vee:review'"
+                ),
+            "outsiders get one review per maintainer label: {condition}"
         );
+        assert!(
+            condition.contains("github.event.action != 'labeled'"),
+            "another label does not re-run a member's review: {condition}"
+        );
+        assert!(
+            condition.contains(
+                "github.event.pull_request.base.ref == github.event.repository.default_branch"
+            ),
+            "only pull requests into the default branch: {condition}"
+        );
+        assert_eq!(job["concurrency"]["cancel-in-progress"], true);
+        assert_eq!(
+            job["concurrency"]["group"],
+            "vee-review-${{ github.event.pull_request.number }}"
+        );
+        let grant = &job["steps"][0];
+        assert_eq!(grant["if"], "github.event.action == 'labeled'");
+        assert!(grant["run"]
+            .as_str()
+            .unwrap()
+            .contains("--remove-label vee:review"));
         assert!(parsed_forks["on"]["pull_request_target"]["types"]
             .as_sequence()
             .unwrap()
             .contains(&"labeled".into()));
         assert_eq!(
-            job["steps"][0]["with"]["ref"], "${{ github.event.pull_request.base.sha }}",
+            job["steps"][1]["with"]["ref"], "${{ github.event.pull_request.base.sha }}",
             "exactly the base is checked out"
         );
-        assert!(job["steps"][1]["run"]
+        assert!(job["steps"][2]["run"]
             .as_str()
             .unwrap()
             .contains("refs/pull/${NUMBER}/head"));
         assert_eq!(
-            job["steps"][2]["uses"],
+            job["steps"][3]["uses"],
             format!("klarlabs-studio/vee@v{version}").as_str()
         );
         assert!(!forks.content.contains("head.sha"));

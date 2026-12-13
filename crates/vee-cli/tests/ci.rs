@@ -774,7 +774,12 @@ fn a_fork_is_never_approved_even_when_the_review_is_clean() {
         fork.base_tip.clone(),
         fork.head.clone(),
     );
-    let output = run_fork_review_with(&fork, address, &["--approve", "--approval"], &[]);
+    let output = run_fork_review_with(
+        &fork,
+        address,
+        &["--approve", "--approval", "--describe", "body"],
+        &[],
+    );
     stop.store(true, Ordering::SeqCst);
     let requests = server.join().unwrap();
     assert!(
@@ -797,6 +802,23 @@ fn a_fork_is_never_approved_even_when_the_review_is_clean() {
         "only the gate's check, no approval verdict: {requests:#?}"
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("neither approves"));
+    // A drafted description would be a model request outside the budget,
+    // and text the diff steers into the pull request.
+    assert!(
+        !requests
+            .iter()
+            .any(|line| line.starts_with("PATCH /repos/team/repo/pulls/9 ")),
+        "no description is written: {requests:#?}"
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.contains("/chat/completions"))
+            .count(),
+        1,
+        "one model request, the review's"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("drafts no description"));
 }
 
 /// Anyone can push to a fork as often and as much as they like; each
@@ -853,6 +875,33 @@ fn a_fork_review_stays_within_its_token_budget() {
             .iter()
             .any(|line| line.starts_with("POST /repos/team/repo/check-runs")),
         "nothing is published as a review of the whole change"
+    );
+}
+
+/// The budget is a total: a configuration with more reviewers than it can
+/// give their minimum to is refused before any model request.
+#[cfg(unix)]
+#[test]
+fn a_fork_review_budget_is_a_hard_total() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let config = http_reviewer_config(address).replace(
+        "policy:\n",
+        "  security: { provider: api, instructions_file: reviewer.md }\npolicy:\n",
+    );
+    let fork = fork_pull_request(&config);
+    let output = run_fork_review_with(&fork, address, &["--fork-input-tokens", "1500"], &[]);
+    assert_eq!(
+        output.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let error = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        error.contains("2 enabled reviewers") && error.contains("at least 2048"),
+        "{error}"
     );
 }
 

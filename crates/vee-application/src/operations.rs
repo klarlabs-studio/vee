@@ -60,10 +60,12 @@ impl Workspace {
     }
 
     /// This workspace, with reviews limited to `tokens` input tokens. Each
-    /// enabled reviewer's provider gets an even share (at least 1,024) as its
+    /// enabled reviewer's provider gets an even share as its
     /// `max_input_tokens`, lowered from any configured value, so one request
     /// per reviewer stays within the budget; a change that does not fit makes
-    /// the reviewer incomplete instead of costing more.
+    /// the reviewer incomplete instead of costing more. Callers make sure the
+    /// budget gives each reviewer at least 1,024 tokens, the smallest
+    /// `max_input_tokens` a provider accepts.
     pub fn with_input_token_budget(&self, tokens: usize) -> Self {
         Self {
             root: self.root.clone(),

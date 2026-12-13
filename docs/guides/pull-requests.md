@@ -68,19 +68,31 @@ workflow and Vee make sure nothing from the pull request runs:
 - **Each review has a token budget.** Every reviewer runs once (effort
   `low`). The review sends at most `--fork-input-tokens` input tokens in
   all (Action input `fork-input-tokens`, default 60,000), split evenly
-  over the enabled reviewers as their `max_input_tokens`. A change that
+  over the enabled reviewers as their `max_input_tokens`. The total is
+  hard: a budget below 1,024 tokens per enabled reviewer stops the run
+  (exit 3). A change that
   does not fit is not sent whole: the review is incomplete, the job fails,
   and nothing is published as a pass.
-- **Outsiders wait for a maintainer.** GitHub does not ask you to approve
-  `pull_request_target` runs from first-time contributors. The generated
-  job therefore runs at once only for owners, members and collaborators.
-  For anyone else, it runs once a maintainer adds the `vee:review` label,
-  which needs triage access. To gate every run on a person instead, put
-  the job in a GitHub environment with required reviewers.
+- **Outsiders wait for a maintainer, every time.** GitHub does not ask you
+  to approve `pull_request_target` runs from first-time contributors.
+  - Owners', members' and collaborators' pull requests are reviewed on
+    every push.
+  - Anyone else's are reviewed once each time a maintainer adds the
+    `vee:review` label, which needs triage access. The job removes the
+    label first, so a later push needs a new one.
+  - Other labels start no review.
+  - To gate every run on a person instead, put the job in a GitHub
+    environment with required reviewers.
+- **One review at a time.** A newer push or label cancels a review of the
+  same pull request that is still running.
+- **Only the default branch.** The job reviews pull requests into the
+  repository's default branch, so a fork cannot target an older branch to
+  pick that branch's configuration or workflow.
+- **No description is drafted** under `pull_request_target`, since it
+  would be one more model request outside the budget.
 
 Comment commands that need the head (`review`, `explain`, `ask`, `fix`,
-`steward`, `waive`) are still refused on forks. A new push reviews again,
-and so does adding a label.
+`steward`, `waive`) are still refused on forks.
 
 Do not change this workflow's checkout `ref:`, and do not add build or
 test steps to it. Either would run the contributor's code, or read their

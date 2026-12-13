@@ -66,15 +66,29 @@ request, from forks too, on `pull_request_target`. `vee ci run` reviews a
 - **A token budget per review.** Each reviewer runs once (effort `low`,
   which replaces configured sampling). The review may send
   `--fork-input-tokens` input tokens in all (default 60,000), split evenly
-  over the enabled reviewers as their `max_input_tokens`, with at least
-  1,024 each. A change that does not fit makes the review incomplete,
-  which fails the job and publishes no pass.
-- **Outsiders wait for a maintainer.** GitHub does not ask anyone to
-  approve `pull_request_target` runs. The generated job therefore runs at
-  once only for an author who is an owner, member or collaborator. For
-  anyone else, it runs once a maintainer adds the `vee:review` label, which
-  needs triage access. A GitHub environment with required reviewers is the
-  stricter alternative.
+  over the enabled reviewers as their `max_input_tokens`. The total is
+  hard: a budget that cannot give each enabled reviewer the minimum of
+  1,024 stops the run before any model request. A change that does not fit
+  makes the review incomplete, which fails the job and publishes no pass.
+- **Outsiders wait for a maintainer, per review.** GitHub does not ask
+  anyone to approve `pull_request_target` runs.
+  - The generated job reviews owners', members' and collaborators' pull
+    requests on every push.
+  - It reviews anyone else's once, on the event that adds the `vee:review`
+    label (which needs triage access), and removes the label first. A
+    label that stayed on would let the fork's later pushes spend the key
+    without a person looking.
+  - Other labels start no review.
+  - A GitHub environment with required reviewers is the stricter
+    alternative.
+- **One review at a time.** A concurrency group per pull request cancels a
+  review still running when a newer push or label arrives.
+- **Only the default branch.** A fork may open its pull request against any
+  branch. That branch's `.vee.yaml` and workflow would then apply, perhaps
+  an older one. The generated job reviews only pull requests into the
+  default branch.
+- **No description** is drafted (ADR 0065). It would be a model request
+  outside the budget.
 - **A refusal fails closed.** A configuration that needs any of the above
   stops the run as a configuration error (exit 3), before any model call.
 
@@ -93,8 +107,10 @@ point: one workflow, one rule.
 - Teams that need verifications or agent CLIs on every pull request keep
   the `pull_request` workflow for same-repository pull requests. Their
   forks remain unreviewed.
-- Each labelled fork's review costs at most its token budget per push.
-  Output tokens are bounded by the model, not by Vee.
+- An outsider's pull request costs at most one token budget per
+  maintainer label. Output tokens are bounded by the model, not by Vee.
+- GitHub reports members with private membership as `CONTRIBUTOR`, so
+  their pull requests wait for the label too.
 - A large pull request from a fork is not reviewed until it is split or
   the budget is raised.
 - `--labels` still applies. A `vee:gate:pass` label on a fork is as
