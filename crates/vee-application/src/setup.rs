@@ -27,6 +27,10 @@ const DEFAULT_OLLAMA_HOST: &str = "127.0.0.1:11434";
 const MAX_OLLAMA_CONTEXT_WINDOW: usize = 32_768;
 const FALLBACK_OLLAMA_CONTEXT_WINDOW: usize = 8_192;
 const OLLAMA_OUTPUT_TOKENS: usize = 2_048;
+/// The answer cap `vee init` writes for Bedrock: Converse's `maxTokens`
+/// default is the model's own and varies, and 4,096 is within the output
+/// limit of every model with forced tool choice (Claude, Nova, Mistral).
+const BEDROCK_OUTPUT_TOKENS: usize = 4_096;
 const LOCAL_TIMEOUT_SECONDS: u64 = 600;
 const AGENT_CLI_TIMEOUT_SECONDS: u64 = 600;
 const API_TIMEOUT_SECONDS: u64 = 180;
@@ -278,6 +282,35 @@ const AGENT_CLIS: &[AgentCli] = &[
         environment: &["PATH", "HOME", "CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY"],
     },
 ];
+
+/// Amazon Bedrock, with AWS credentials from the environment (ADR 0067).
+/// Like the API vendors it needs `--model`, so it is never picked unasked.
+const BEDROCK_CANDIDATE: &str = "bedrock";
+
+/// The Bedrock runtime endpoint for this machine's AWS region, when AWS
+/// credentials and a region are set.
+fn bedrock_endpoint(probe: &dyn SystemProbe) -> Result<String, String> {
+    let set = |name: &str| probe.env_var(name).filter(|value| !value.trim().is_empty());
+    for name in ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"] {
+        if set(name).is_none() {
+            return Err(format!("{name} is not set"));
+        }
+    }
+    let region = set("AWS_REGION")
+        .or_else(|| set("AWS_DEFAULT_REGION"))
+        .ok_or_else(|| "AWS_REGION is not set".to_string())?;
+    let region = region.trim();
+    // China regions are a separate partition with their own domain.
+    let domain = if region.starts_with("cn-") {
+        "amazonaws.com.cn"
+    } else {
+        "amazonaws.com"
+    };
+    let endpoint = format!("https://bedrock-runtime.{region}.{domain}");
+    vee_core::bedrock_region(&endpoint)
+        .map(|_| endpoint)
+        .ok_or_else(|| format!("AWS_REGION `{region}` is not an AWS region"))
+}
 
 /// Vertex AI's OpenAI-compatible endpoint, with a short-lived access token
 /// (ADR 0068). It needs `--model`, so it is never picked unasked.
@@ -735,6 +768,26 @@ pub fn detect(probe: &dyn SystemProbe) -> DetectionReport {
             )
         });
     }
+    candidates.push(match bedrock_endpoint(probe) {
+        Ok(endpoint) => Candidate {
+            candidate_id: BEDROCK_CANDIDATE.to_string(),
+            family: BackendFamily::ApiKey,
+            kind: "bedrock".to_string(),
+            egress: "network".to_string(),
+            available: true,
+            detail: Some(endpoint),
+            models: Vec::new(),
+            requires_model: true,
+            reason: None,
+        },
+        Err(reason) => Candidate::unavailable(
+            BEDROCK_CANDIDATE,
+            BackendFamily::ApiKey,
+            "bedrock",
+            "network",
+            reason,
+        ),
+    });
     candidates.push(match vertex_chat_endpoint(probe) {
         Ok(endpoint) => Candidate {
             candidate_id: VERTEX_CANDIDATE.to_string(),
@@ -910,6 +963,26 @@ pub fn provider_for(
                 .map(|name| (*name).to_owned())
                 .collect();
             provider.model = model.map(str::to_owned);
+            Ok(provider)
+        }
+        BackendFamily::ApiKey if candidate.candidate_id == BEDROCK_CANDIDATE => {
+            let model = model
+                .filter(|model| !model.trim().is_empty() && !model.chars().any(char::is_control))
+                .ok_or_else(|| {
+                    "bedrock needs --model: a Bedrock model ID or inference profile ID, such as us.anthropic.claude-sonnet-4-5-20250929-v1:0".to_string()
+                })?;
+            let mut provider = base_provider(
+                ProviderKind::Bedrock,
+                ProviderEgress::Network,
+                API_TIMEOUT_SECONDS,
+            );
+            provider.endpoint = Some(bedrock_endpoint(probe)?);
+            provider.model = Some(model.to_owned());
+            provider.max_output_tokens = Some(BEDROCK_OUTPUT_TOKENS);
+            provider.env_allowlist = vee_core::BEDROCK_CREDENTIAL_VARIABLES
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect();
             Ok(provider)
         }
         BackendFamily::ApiKey if candidate.candidate_id == VERTEX_CANDIDATE => {
@@ -1343,6 +1416,7 @@ fn kind_name(kind: ProviderKind) -> &'static str {
         ProviderKind::ClaudeCli => "claude_cli",
         ProviderKind::OpenAiCompatible => "openai_compatible",
         ProviderKind::OllamaNative => "ollama_native",
+        ProviderKind::Bedrock => "bedrock",
     }
 }
 
@@ -1367,8 +1441,11 @@ fn check_provider(
                 ))
             }
         }
-        ProviderKind::OpenAiCompatible => {
-            for name in &provider.env_allowlist {
+        ProviderKind::OpenAiCompatible | ProviderKind::Bedrock => {
+            for name in provider.env_allowlist.iter().filter(|name| {
+                // A session token is optional for Bedrock.
+                provider.kind != ProviderKind::Bedrock || *name != "AWS_SESSION_TOKEN"
+            }) {
                 if probe
                     .env_var(name)
                     .is_none_or(|value| value.trim().is_empty())
@@ -1660,6 +1737,81 @@ mod tests {
     }
 
     #[test]
+    fn bedrock_is_offered_with_aws_credentials_and_a_region_but_never_picked_unasked() {
+        let mut system = FakeSystem {
+            env: [
+                ("AWS_ACCESS_KEY_ID", "AKID"),
+                ("AWS_SECRET_ACCESS_KEY", "secret"),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let report = detect(&system);
+        let bedrock = report
+            .candidates
+            .iter()
+            .find(|candidate| candidate.candidate_id == "bedrock")
+            .unwrap();
+        assert!(!bedrock.available);
+        assert_eq!(bedrock.reason.as_deref(), Some("AWS_REGION is not set"));
+
+        system.env.insert("AWS_REGION", "eu-central-1");
+        let report = detect(&system);
+        let bedrock = report
+            .candidates
+            .iter()
+            .find(|candidate| candidate.candidate_id == "bedrock")
+            .unwrap();
+        assert!(bedrock.available && bedrock.requires_model);
+        assert_eq!(report.recommended, None, "a model must be named");
+        let provider = provider_for(&system, bedrock, Some("eu.anthropic.claude-v1:0")).unwrap();
+        assert_eq!(provider.kind, ProviderKind::Bedrock);
+        assert_eq!(
+            provider.max_output_tokens,
+            Some(4_096),
+            "init caps answers at what every supported model accepts"
+        );
+        assert_eq!(
+            provider.endpoint.as_deref(),
+            Some("https://bedrock-runtime.eu-central-1.amazonaws.com")
+        );
+        assert_eq!(
+            provider.env_allowlist,
+            [
+                "AWS_ACCESS_KEY_ID",
+                "AWS_SECRET_ACCESS_KEY",
+                "AWS_SESSION_TOKEN"
+            ]
+        );
+        assert!(provider_for(&system, bedrock, None)
+            .unwrap_err()
+            .contains("--model"));
+
+        // China regions live under their own domain.
+        system.env.insert("AWS_REGION", "cn-north-1");
+        let report = detect(&system);
+        let china = report
+            .candidates
+            .iter()
+            .find(|candidate| candidate.candidate_id == "bedrock")
+            .unwrap();
+        assert_eq!(
+            provider_for(&system, china, Some("model"))
+                .unwrap()
+                .endpoint
+                .as_deref(),
+            Some("https://bedrock-runtime.cn-north-1.amazonaws.com.cn")
+        );
+
+        system.env.insert("AWS_REGION", "evil.example.com/");
+        let report = detect(&system);
+        assert!(!report
+            .candidates
+            .iter()
+            .any(|candidate| candidate.candidate_id == "bedrock" && candidate.available));
+    }
+
+    #[test]
     fn vertex_is_offered_with_a_token_and_a_project_but_never_picked_unasked() {
         let mut system = FakeSystem {
             env: [("GOOGLE_VERTEX_ACCESS_TOKEN", "ya29.token")].into(),
@@ -1756,6 +1908,7 @@ mod tests {
                 ("openai-api", true),
                 ("anthropic-api", false),
                 ("gemini-api", false),
+                ("bedrock", false),
                 ("vertex-api", false),
                 ("azure-openai", false)
             ]
@@ -2003,6 +2156,9 @@ mod tests {
                 ("OPENAI_API_KEY", "k"),
                 ("ANTHROPIC_API_KEY", "k"),
                 ("GEMINI_API_KEY", "k"),
+                ("AWS_ACCESS_KEY_ID", "k"),
+                ("AWS_SECRET_ACCESS_KEY", "k"),
+                ("AWS_REGION", "us-east-1"),
                 ("GOOGLE_VERTEX_ACCESS_TOKEN", "k"),
                 ("GOOGLE_CLOUD_PROJECT", "acme"),
                 ("AZURE_OPENAI_API_KEY", "k"),
@@ -2049,6 +2205,9 @@ mod tests {
                 ("OPENAI_API_KEY", "k"),
                 ("ANTHROPIC_API_KEY", "k"),
                 ("GEMINI_API_KEY", "k"),
+                ("AWS_ACCESS_KEY_ID", "k"),
+                ("AWS_SECRET_ACCESS_KEY", "k"),
+                ("AWS_REGION", "us-east-1"),
                 ("GOOGLE_VERTEX_ACCESS_TOKEN", "k"),
                 ("GOOGLE_CLOUD_PROJECT", "acme"),
                 ("AZURE_OPENAI_API_KEY", "k"),

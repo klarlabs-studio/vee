@@ -123,6 +123,60 @@ resolved, leaves the thread open, and lists it under `resolution_refused`
 in its output. The action's outputs are `gate` (`pass`, `block` or `incomplete`) and
 `review-id`; it runs on Linux and macOS runners.
 
+### Amazon Bedrock
+
+To review with a model on Amazon Bedrock, sign in to AWS with the
+workflow's OIDC token and pass `provider: bedrock`
+([ADR 0067](../adr/0067-amazon-bedrock-provider.md)). No API key is stored:
+
+```yaml
+permissions:
+  id-token: write        # for the AWS role
+  contents: read
+  checks: write
+  pull-requests: write
+steps:
+  - uses: actions/checkout@v4
+    with:
+      ref: ${{ github.event.pull_request.head.sha }}
+      fetch-depth: 0
+  - uses: aws-actions/configure-aws-credentials@v4
+    with:
+      role-to-assume: ${{ vars.VEE_AWS_ROLE_ARN }}
+      aws-region: eu-central-1
+  - uses: klarlabs-studio/vee@v0.2.0
+    with:
+      provider: bedrock
+      model: eu.anthropic.claude-sonnet-4-5-20250929-v1:0   # a model ID or inference profile ID
+```
+
+The role needs `bedrock:InvokeModel` on the model or inference profile.
+Vee calls the Converse API at
+`https://bedrock-runtime.<region>.amazonaws.com` and signs each request
+with the job's credentials. It sends them to no other host. The model must
+support Converse tool use with a forced tool choice, as Anthropic Claude,
+Amazon Nova and Mistral Large do: Vee asks for the findings as a tool's
+input. On a machine, set `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (and
+`AWS_SESSION_TOKEN`), plus `AWS_REGION`, then run
+`vee init --provider bedrock --model <model-id>`.
+
+- **Output cap.** `providers.<id>.max_output_tokens` (1–131,072) caps each
+  answer; Vee sends it as the Converse `maxTokens`. `vee init` writes
+  4,096, which every supported model accepts; raise it for a model that
+  allows more. A cap above the model's limit fails with a 400. Without a
+  cap, Bedrock applies the model's own default, which varies by model.
+- **China regions.** `cn-north-1` and `cn-northwest-1` use
+  `https://bedrock-runtime.<region>.amazonaws.com.cn`; `vee init` picks it
+  from `AWS_REGION`.
+- **Proxies.** Behind a corporate proxy, set `HTTPS_PROXY` (an `http://` or
+  `https://` URL) and, if needed, `NO_PROXY`. Vee tunnels to AWS through
+  it, and TLS runs end to end. `HTTP_PROXY` is not used, and neither is
+  any other proxy for other providers.
+- **Not for forks.** Reviews of pull requests from forks
+  (`pull_request_target`) refuse `kind: bedrock` and accept only HTTP
+  providers whose endpoint the base configuration pins. Use a separate
+  `openai_compatible` provider there.
+
 ### Google Vertex AI
 
 To review with a model on Vertex AI, sign in to Google Cloud with the
