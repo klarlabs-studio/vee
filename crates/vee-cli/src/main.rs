@@ -1029,6 +1029,22 @@ enum VerificationCommand {
     },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum DescribeArg {
+    Off,
+    Comment,
+    Body,
+}
+
+fn describe_mode(describe: Option<DescribeArg>) -> vee_application::ci::DescribeMode {
+    use vee_application::ci::DescribeMode;
+    match describe {
+        None | Some(DescribeArg::Off) => DescribeMode::Off,
+        Some(DescribeArg::Comment) => DescribeMode::Comment,
+        Some(DescribeArg::Body) => DescribeMode::Body,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 enum EffortArg {
     Low,
     Medium,
@@ -1371,8 +1387,12 @@ enum CiCommand {
         full: bool,
         /// Add a walkthrough to Vee's summary: the risk tier, a graph of what
         /// the change reaches, and a drafted description (one more model call).
-        #[arg(long)]
-        describe: bool,
+        /// `--describe` or `--describe comment` folds the description into the
+        /// summary; `--describe body` writes it into a marked section of the
+        /// pull request's own description, and sets the title when it is a
+        /// placeholder (GitHub, GitLab).
+        #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "comment", value_name = "WHERE")]
+        describe: Option<DescribeArg>,
         /// Keep `vee:gate:*`, `vee:risk:*` and `vee:topic:*` labels on the pull request (GitHub, GitLab).
         #[arg(long)]
         labels: bool,
@@ -1437,8 +1457,12 @@ enum CiCommand {
         actor_login: Option<String>,
         /// Add a walkthrough to Vee's summary: the risk tier, a graph of what
         /// the change reaches, and a drafted description (one more model call).
-        #[arg(long)]
-        describe: bool,
+        /// `--describe` or `--describe comment` folds the description into the
+        /// summary; `--describe body` writes it into a marked section of the
+        /// pull request's own description, and sets the title when it is a
+        /// placeholder (GitHub, GitLab).
+        #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "comment", value_name = "WHERE")]
+        describe: Option<DescribeArg>,
         /// Keep `vee:gate:*`, `vee:risk:*` and `vee:topic:*` labels on the pull request (GitHub, GitLab).
         #[arg(long)]
         labels: bool,
@@ -4025,7 +4049,7 @@ fn run() -> Result<u8> {
                 &operations::Workspace::new(top, crate::local_stores()),
                 pull_request,
                 vee_application::ci::CiRunOptions {
-                    describe,
+                    describe: describe_mode(describe),
                     approval,
                     effort: effort.map(Into::into),
                     policy_profile,
@@ -4129,7 +4153,7 @@ fn run() -> Result<u8> {
                 event,
                 vee_application::pr_commands::CommandOptions {
                     run: vee_application::ci::CiRunOptions {
-                        describe,
+                        describe: describe_mode(describe),
                         approval,
                         effort: effort.map(Into::into),
                         policy_profile,

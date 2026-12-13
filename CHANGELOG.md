@@ -6,6 +6,27 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### The drafted description on the pull request
+
+- `vee ci run --describe body` (Action input `describe: body`, GitLab
+  `VEE_DESCRIBE: body`) writes the drafted description into a marked
+  section of the pull request's description on GitHub and GitLab, and sets
+  the title only when it is a placeholder. Text outside Vee's markers is
+  kept byte for byte, a re-run on the same head changes nothing, and
+  `<!-- vee:description:off -->` keeps Vee out. The drafted text mentions
+  nobody, closes no issue and runs no GitLab quick action, and a run whose
+  head was superseded while drafting writes nothing. `--describe` alone
+  still means `comment`. It is opt-in everywhere (ADR 0065).
+
+### Fixed
+
+- A commit or commit-range review of a change that adds, moves or removes a
+  submodule pointer is no longer incomplete. The commit capture recorded the
+  pointer as a deleted file, so no reviewer received it and the default
+  `on_unreviewed: block` marked the whole review incomplete. Reviewers now
+  see the pointer as `git diff` shows it (`Subproject commit <oid>`), on
+  both sides of the change.
+
 ### Grouping restated findings
 
 - `review.finding_grouping: meaning` merges findings of one review that
