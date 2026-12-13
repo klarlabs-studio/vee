@@ -28,6 +28,15 @@ change configuration and output contracts.
   head was superseded while drafting writes nothing. `--describe` alone
   still means `comment`. It is opt-in everywhere (ADR 0065).
 
+### Fixed
+
+- A commit or commit-range review of a change that adds, moves or removes a
+  submodule pointer is no longer incomplete. The commit capture recorded the
+  pointer as a deleted file, so no reviewer received it and the default
+  `on_unreviewed: block` marked the whole review incomplete. Reviewers now
+  see the pointer as `git diff` shows it (`Subproject commit <oid>`), on
+  both sides of the change.
+
 ### Grouping restated findings
 
 - `review.finding_grouping: meaning` merges findings of one review that
