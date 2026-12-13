@@ -6,6 +6,14 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Vertex AI reviews longer than an hour
+
+- With `VEE_VERTEX_TOKEN_FROM_GCLOUD=true`, Vee mints
+  `GOOGLE_VERTEX_ACCESS_TOKEN` with `gcloud auth print-access-token` and
+  mints it again once it is 45 minutes old, so long reviews keep a live
+  token. `vee init --provider vertex-api` and the Action accept it in
+  place of a token (ADR 0071).
+
 ### Google Vertex AI
 
 - `openai_compatible` providers may forward `GOOGLE_VERTEX_ACCESS_TOKEN`, a

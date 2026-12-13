@@ -293,8 +293,13 @@ fn vertex_chat_endpoint(probe: &dyn SystemProbe) -> Result<String, String> {
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty())
     };
-    if set(vee_core::VERTEX_ACCESS_TOKEN).is_none() {
-        return Err(format!("{} is not set", vee_core::VERTEX_ACCESS_TOKEN));
+    let from_gcloud = set(crate::vertex_token::FROM_GCLOUD).as_deref() == Some("true");
+    if set(vee_core::VERTEX_ACCESS_TOKEN).is_none() && !from_gcloud {
+        return Err(format!(
+            "{} is not set (or set {}=true to mint it with gcloud)",
+            vee_core::VERTEX_ACCESS_TOKEN,
+            crate::vertex_token::FROM_GCLOUD
+        ));
     }
     let project =
         set("GOOGLE_CLOUD_PROJECT").ok_or_else(|| "GOOGLE_CLOUD_PROJECT is not set".to_string())?;
@@ -1548,6 +1553,18 @@ mod tests {
         );
         system.env.insert("GOOGLE_CLOUD_PROJECT", "acme-1");
         system.env.insert("GOOGLE_CLOUD_LOCATION", "europe-west4");
+        // With gcloud minting the token, none need be set.
+        system.env.remove("GOOGLE_VERTEX_ACCESS_TOKEN");
+        assert!(vertex(&detect(&system))
+            .reason
+            .unwrap()
+            .contains("VEE_VERTEX_TOKEN_FROM_GCLOUD"));
+        system.env.insert("VEE_VERTEX_TOKEN_FROM_GCLOUD", "true");
+        assert!(vertex(&detect(&system)).available);
+        system.env.remove("VEE_VERTEX_TOKEN_FROM_GCLOUD");
+        system
+            .env
+            .insert("GOOGLE_VERTEX_ACCESS_TOKEN", "ya29.token");
         let report = detect(&system);
         let candidate = vertex(&report);
         assert!(candidate.available && candidate.requires_model);
