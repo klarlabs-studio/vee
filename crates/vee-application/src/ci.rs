@@ -182,9 +182,10 @@ pub struct CiRunOptions {
     /// Approve the pull request when the change is eligible, and withdraw
     /// Vee's approvals that no longer hold (ADR 0024).
     pub approve: bool,
-    /// Add a walkthrough to the summary: the risk tier, a graph of what the
-    /// change reaches, and a drafted description (ADR 0032).
-    pub describe: bool,
+    /// Add a walkthrough to the summary: the risk tier and a graph of what
+    /// the change reaches (ADR 0032), and where the drafted description goes
+    /// (ADR 0065).
+    pub describe: DescribeMode,
     /// Read what people did with Vee's threads on this many recently closed
     /// pull requests, and show each finding how its category fared. Zero
     /// reads none.
@@ -192,6 +193,21 @@ pub struct CiRunOptions {
     /// Give reviewers the pull requests and issues the description links
     /// to, as untrusted context (ADR 0050).
     pub linked_context: bool,
+}
+
+/// Where `vee ci run` puts the walkthrough and the drafted description.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DescribeMode {
+    /// Neither.
+    #[default]
+    Off,
+    /// The walkthrough, with the drafted description folded into Vee's
+    /// summary comment (ADR 0032).
+    Comment,
+    /// The walkthrough in the summary comment, and the drafted description
+    /// in a marked section of the pull request's own description, with a
+    /// title when the pull request has only a placeholder (ADR 0065).
+    Body,
 }
 
 /// What a summary's walkthrough is made of.
@@ -206,23 +222,81 @@ struct WalkthroughInputs {
 fn walkthrough_inputs(
     workspace: &Workspace,
     review: &crate::ReviewResult,
+    with_draft: bool,
 ) -> Result<WalkthroughInputs> {
     let detail = crate::operations::review_detail(workspace, &review.review_id)?;
-    let draft = review.selected_reviewers.first().and_then(|reviewer| {
-        crate::operations::draft_pr_description(
-            workspace,
-            crate::operations::ChangeTarget::Review(review.review_id.clone()),
-            reviewer,
-        )
-        .map(|result| result.output)
-        .map_err(|error| eprintln!("warning: the description was not drafted: {error:#}"))
-        .ok()
-    });
+    let draft = with_draft.then(|| draft(workspace, review)).flatten();
     Ok(WalkthroughInputs {
         draft,
         risk: detail.risk,
         impact: detail.impact,
     })
+}
+
+/// A description drafted by the review's first reviewer, or `None` with a
+/// warning when it cannot be drafted.
+fn draft(workspace: &Workspace, review: &crate::ReviewResult) -> Option<serde_json::Value> {
+    let reviewer = review.selected_reviewers.first()?;
+    crate::operations::draft_pr_description(
+        workspace,
+        crate::operations::ChangeTarget::Review(review.review_id.clone()),
+        reviewer,
+    )
+    .map(|result| result.output)
+    .map_err(|error| eprintln!("warning: the description was not drafted: {error:#}"))
+    .ok()
+}
+
+/// Put the drafted description into Vee's marked section of the pull
+/// request's description, and a title when the pull request has only a
+/// placeholder (ADR 0065). The author's text outside the markers is kept
+/// byte for byte; a section already drafted for `head_oid` is left as it is
+/// and costs no model call. Returns whether the pull request was edited.
+fn write_description(
+    workspace: &Workspace,
+    host: &dyn vee_hosting::PullRequestConversationProvider,
+    reference: &vee_hosting::PullRequestRef,
+    review: &crate::ReviewResult,
+    head_oid: &str,
+) -> Result<bool> {
+    let read = || {
+        host.pull_request_text(reference)
+            .map_err(|error| anyhow::anyhow!("reading the pull request's description: {error}"))
+    };
+    let before = read()?;
+    match crate::pr_body::section(&before.body) {
+        crate::pr_body::Section::Untouchable => {
+            eprintln!(
+                "note: the pull request's description opts out of Vee's section, or its Vee markers are not one pair; it is left alone"
+            );
+            return Ok(false);
+        }
+        _ if crate::pr_body::is_current(&before.body, head_oid) => return Ok(false),
+        _ => {}
+    }
+    let Some(drafted) = draft(workspace, review) else {
+        return Ok(false);
+    };
+    let text = |name: &str| {
+        drafted
+            .get(name)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    // Drafting takes a while: merge into what the description says now, so
+    // an edit the author made meanwhile is kept.
+    let now = read()?;
+    let update = vee_hosting::PullRequestTextUpdate {
+        title: crate::pr_body::title(&now.title, &text("title")),
+        body: crate::pr_body::merge(&now.body, &text("body"), head_oid),
+    };
+    if update.title.is_none() && update.body.is_none() {
+        return Ok(false);
+    }
+    host.update_pull_request_text(reference, &update)
+        .map_err(|error| anyhow::anyhow!("editing the pull request's description: {error}"))?;
+    Ok(true)
 }
 
 /// Hosts take comments up to 65,536 characters; the walkthrough gets what
@@ -592,10 +666,14 @@ pub(crate) fn publish(
                 .map(|record| record.approvals)
                 .unwrap_or_default(),
         };
-        let walkthrough = if options.describe {
-            walkthrough_inputs(workspace, &review)
-                .map_err(|error| eprintln!("warning: the walkthrough was left out: {error:#}"))
-                .ok()
+        let walkthrough = if options.describe != DescribeMode::Off {
+            walkthrough_inputs(
+                workspace,
+                &review,
+                options.describe == DescribeMode::Comment,
+            )
+            .map_err(|error| eprintln!("warning: the walkthrough was left out: {error:#}"))
+            .ok()
         } else {
             None
         };
@@ -615,6 +693,17 @@ pub(crate) fn publish(
         ) {
             // The next review is then a full one.
             eprintln!("warning: Vee's summary comment was not updated: {error:#}");
+        }
+        if options.describe == DescribeMode::Body {
+            if let Err(error) = write_description(
+                workspace,
+                host.as_ref(),
+                &reference,
+                &review,
+                &pull_request.head_oid,
+            ) {
+                eprintln!("warning: the pull request's description was not updated: {error:#}");
+            }
         }
         if self_review_on {
             let check = crate::self_review::check_run(
@@ -950,8 +1039,9 @@ fn linked_items(pull_request: &CiPullRequest) -> Result<Vec<vee_hosting::WorkIte
         &settings,
         &format!("{}#{}", pull_request.repository, pull_request.number),
     )?;
+    // Only what the author wrote: Vee's own section is never read back.
     Ok(crate::linked_context::references(
-        own.body.as_deref().unwrap_or_default(),
+        &crate::pr_body::authored(own.body.as_deref().unwrap_or_default()),
         &pull_request.host,
         &pull_request.repository,
         pull_request.number,

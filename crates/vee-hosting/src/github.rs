@@ -1824,6 +1824,54 @@ impl PullRequestConversationProvider for GitHubAdapter {
         Ok(())
     }
 
+    fn pull_request_text(
+        &self,
+        pull_request: &PullRequestRef,
+    ) -> Result<PullRequestText, HostingError> {
+        let pull = self.get_json(self.path(pull_request, "")?)?;
+        let text = |name: &str| {
+            pull.get(name)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        Ok(PullRequestText {
+            title: text("title"),
+            body: text("body"),
+        })
+    }
+
+    fn update_pull_request_text(
+        &self,
+        pull_request: &PullRequestRef,
+        update: &PullRequestTextUpdate,
+    ) -> Result<(), HostingError> {
+        let mut fields = serde_json::Map::new();
+        if let Some(title) = &update.title {
+            fields.insert("title".into(), title.clone().into());
+        }
+        if let Some(body) = &update.body {
+            if body.chars().count() > crate::conversation::MAX_PULL_REQUEST_BODY_CHARS {
+                return Err(HostingError::InvalidResponse(
+                    "description exceeds GitHub's limit".into(),
+                ));
+            }
+            fields.insert("body".into(), body.clone().into());
+        }
+        if fields.is_empty() {
+            return Ok(());
+        }
+        let response = self
+            .request(Method::PATCH, self.path(pull_request, "")?)?
+            .json(&fields)
+            .send()
+            .map_err(|error| {
+                HostingError::Transport(format!("editing the pull request: {error}"))
+            })?;
+        self.send(response)?;
+        Ok(())
+    }
+
     fn set_thread_resolved(
         &self,
         pull_request: &PullRequestRef,
@@ -2046,6 +2094,47 @@ mod tests {
         assert!(requests[0]
             .to_ascii_lowercase()
             .contains("authorization: bearer test-token"));
+    }
+
+    #[test]
+    fn the_pull_request_text_is_read_whole_and_written_only_where_asked() {
+        let long_body = "a".repeat(20_000);
+        let pr = format!(
+            r#"{{"number":9,"title":"","body":"{long_body}","state":"open","base":{{"sha":"b"}},"head":{{"sha":"h"}}}}"#
+        );
+        let (base, server) = fixture_server(vec![
+            (200, vec![], pr),
+            (200, vec![], r#"{"number":9}"#.into()),
+            (
+                200,
+                vec![],
+                r#"{"number":9,"title":"T","body":null}"#.into(),
+            ),
+        ]);
+        let adapter = adapter(&base);
+        let reference = reference("127.0.0.1");
+        let text = adapter.pull_request_text(&reference).unwrap();
+        assert_eq!(text.title, "");
+        assert_eq!(text.body, long_body, "the body is not truncated");
+        adapter
+            .update_pull_request_text(
+                &reference,
+                &PullRequestTextUpdate {
+                    title: None,
+                    body: Some("new body".into()),
+                },
+            )
+            .unwrap();
+        assert_eq!(adapter.pull_request_text(&reference).unwrap().body, "");
+        let requests = server.join().unwrap();
+        assert!(requests[0].starts_with("GET /api/v3/repos/octo/repo/pulls/9 HTTP/1.1"));
+        assert!(requests[1].starts_with("PATCH /api/v3/repos/octo/repo/pulls/9 HTTP/1.1"));
+        let sent = requests[1].split("\r\n\r\n").nth(1).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(sent).unwrap(),
+            serde_json::json!({"body": "new body"}),
+            "the title is left out when it is not changed"
+        );
     }
 
     #[test]

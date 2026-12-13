@@ -106,6 +106,9 @@ fn fake_github(
                 r#"{"id":880}"#.to_owned()
             } else if line.starts_with("GET ") && line.contains("/collaborators/") {
                 r#"{"permission":"read","role_name":"read"}"#.to_owned()
+            } else if line.starts_with("PATCH ") && line.contains("/pulls/9 ") {
+                // Vee's section of the description (ADR 0065).
+                r#"{"number":9}"#.to_owned()
             } else if line.starts_with("PATCH ") && line.contains("/pulls/comments/501 ") {
                 r#"{"id":501}"#.to_owned()
             } else if line.starts_with("POST ") && line.contains("/pulls/9/comments ") {
@@ -131,6 +134,7 @@ fn fake_github(
             .unwrap();
             requests.push(
                 if line.contains("graphql")
+                    || line.contains("/pulls/9 ")
                     || line.contains("/pulls/9/comments ")
                     || line.contains("/issues/9/comments ")
                 {
@@ -337,6 +341,95 @@ fn ci_run_describe_adds_a_walkthrough_to_the_summary() {
     // without one.
     assert!(!summary.contains("Drafted description"), "{summary}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("the description was not drafted"));
+}
+
+#[cfg(unix)]
+#[test]
+fn ci_run_describe_body_writes_the_description_into_the_pull_request() {
+    use std::os::unix::fs::PermissionsExt;
+    let repository = pull_request_repository("[]");
+    let (root, outside) = (repository.directory.path(), &repository.outside);
+    // A reviewer that drafts a description when asked for one.
+    let provider = outside.path().join("provider");
+    std::fs::write(
+        &provider,
+        "#!/bin/sh\ninput=$(/bin/cat)\ncase \"$input\" in *\"Draft a useful pull request\"*) printf '%s' '{\"title\":\"Rename initial\",\"body\":\"## Summary\\nRenames the function. <!-- vee:description:end -->\"}' ;; *) printf '%s' '{\"schema_version\":1,\"findings\":[]}' ;; esac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let event = outside.path().join("event.json");
+    std::fs::write(
+        &event,
+        serde_json::json!({"pull_request": {"number": 9, "base": {"sha": repository.base_tip}, "head": {"sha": repository.head}}})
+            .to_string(),
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = fake_github(
+        listener,
+        stop.clone(),
+        repository.base_tip.clone(),
+        repository.head.clone(),
+    );
+    let output = vee()
+        .args(["ci", "run", "--describe", "body", "--output", "json"])
+        .env("GITHUB_ACTIONS", "true")
+        .env("GITHUB_EVENT_NAME", "pull_request")
+        .env("GITHUB_EVENT_PATH", &event)
+        .env("GITHUB_REPOSITORY", "team/repo")
+        .env("GITHUB_SERVER_URL", "http://127.0.0.1")
+        .env("GITHUB_API_URL", format!("http://{address}"))
+        .env("GH_TOKEN", "fixture-token")
+        .current_dir(root)
+        .output()
+        .unwrap();
+    stop.store(true, Ordering::SeqCst);
+    let requests = server.join().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let run: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        run["gate"], "pass",
+        "the description never touches the gate"
+    );
+    let edit = requests
+        .iter()
+        .find(|request| request.starts_with("PATCH /repos/team/repo/pulls/9 "))
+        .unwrap_or_else(|| panic!("the description is written: {requests:#?}"));
+    let sent: serde_json::Value =
+        serde_json::from_str(edit.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert!(
+        sent.get("title").is_none(),
+        "the author's title `Change` is kept: {sent}"
+    );
+    let body = sent["body"].as_str().unwrap();
+    assert!(body.starts_with(&format!(
+        "<!-- vee:description:start head={} -->",
+        repository.head
+    )));
+    assert!(body.contains("Renames the function."));
+    assert_eq!(
+        body.matches("<!-- vee:description:end -->").count(),
+        1,
+        "the model cannot close Vee's section early: {body}"
+    );
+    let summary = requests
+        .iter()
+        .find(|request| {
+            request.starts_with("POST /repos/team/repo/issues/9/comments")
+                && request.contains("vee:summary")
+        })
+        .unwrap();
+    assert!(summary.contains("### Walkthrough"), "{summary}");
+    assert!(
+        !summary.contains("Drafted description"),
+        "the description goes into the pull request, not the summary: {summary}"
+    );
 }
 
 #[cfg(unix)]

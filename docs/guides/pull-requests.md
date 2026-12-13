@@ -170,6 +170,26 @@ walkthrough to Vee's summary comment
 The walkthrough never affects the gate. When the summary would exceed the
 host's comment limit, the description is dropped first, then the graph.
 
+`--describe body` (Action input `describe: body`, GitLab
+`VEE_DESCRIBE: body`) puts the drafted description in the pull request's own
+description instead, on GitHub and GitLab
+([ADR 0065](../adr/0065-the-drafted-description-on-the-pull-request.md)).
+`vee init --ci` writes this setting; `--describe` alone, or `comment`, keeps
+the description in Vee's summary.
+- Vee writes only between its markers, `<!-- vee:description:start … -->`
+  and `<!-- vee:description:end -->`, and adds the section after the
+  author's text the first time. Text outside the markers is kept byte for
+  byte.
+- On each push Vee rewrites the section once. A run on the same head
+  changes nothing and makes no model call.
+- The title is set only when it is empty or a placeholder such as `WIP`
+  or `Draft: Update`; a host's `Draft:` prefix is kept.
+- To keep Vee out of one pull request's description, write
+  `<!-- vee:description:off -->` anywhere in it. Vee also leaves the
+  description alone when its markers are not one ordered pair.
+- Linked context (`--linked-context`) reads only the author's text, never
+  Vee's section.
+
 Add `--policy-profile NAME` (Action input `policy-profile`) to gate with a
 policy profile, such as the `security` and `regulated` profiles `vee init`
 writes when it finds security scanners

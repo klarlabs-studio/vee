@@ -23,7 +23,7 @@ pub mod trackers;
 pub use conversation::{
     Approval, ConversationComment, ConversationKind, OpenPullRequest,
     PullRequestConversationProvider, PullRequestOrigin, PullRequestReview, PullRequestSummary,
-    Reaction, ReplyTarget, RepositoryPermission,
+    PullRequestText, PullRequestTextUpdate, Reaction, ReplyTarget, RepositoryPermission,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]

@@ -388,6 +388,10 @@ jobs:
           model: "{model}"
           effort: {effort}
           api-key: ${{{{ secrets.{key} }}}}
+          # The walkthrough in Vee's summary, and a drafted description in a
+          # marked section of the pull request's description; text outside
+          # Vee's markers is never changed. `comment` keeps it in the summary.
+          describe: body
   vee-command:
     runs-on: ubuntu-latest
     # Comments that mention Vee on a pull request. Vee checks who wrote the
@@ -422,6 +426,10 @@ jobs:
           model: "{model}"
           effort: {effort}
           api-key: ${{{{ secrets.{key} }}}}
+          # The walkthrough in Vee's summary, and a drafted description in a
+          # marked section of the pull request's description; text outside
+          # Vee's markers is never changed. `comment` keeps it in the summary.
+          describe: body
 "#
             ),
         },
@@ -445,6 +453,9 @@ variables:
   VEE_PROVIDER: {candidate_id}
   VEE_MODEL: "{model}"
   VEE_EFFORT: {effort}
+  # The walkthrough, and a drafted description in a marked section of the
+  # merge request's description; `comment` keeps it in Vee's summary note.
+  VEE_DESCRIBE: body
 "#
             ),
         },
@@ -1605,6 +1616,14 @@ mod tests {
             "${{ secrets.ANTHROPIC_API_KEY }}"
         );
         assert_eq!(parsed["permissions"]["checks"], "write");
+        // New installs get the walkthrough and the description on the pull
+        // request (ADR 0065); writing it needs `pull-requests: write`.
+        assert_eq!(steps[1]["with"]["describe"], "body");
+        assert_eq!(
+            parsed["jobs"]["vee-command"]["steps"][1]["with"]["describe"],
+            "body"
+        );
+        assert_eq!(parsed["permissions"]["pull-requests"], "write");
 
         let gitlab = ci_workflow(
             CiTarget::Gitlab,
@@ -1625,6 +1644,7 @@ mod tests {
                 "/v{version}/integrations/gitlab/vee.gitlab-ci.yml"
             )));
         assert!(gitlab.secrets.contains(&"GL_TOKEN".to_string()));
+        assert_eq!(parsed["variables"]["VEE_DESCRIBE"], "body");
 
         let cli = ci_workflow(
             CiTarget::Github,
