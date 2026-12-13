@@ -112,7 +112,12 @@ pass the resource key, the deployment name and the resource endpoint
 
 Vee calls the v1 API, `https://<resource>.openai.azure.com/openai/v1/chat/completions`.
 `.services.ai.azure.com` and `.cognitiveservices.azure.com` resources work
-too. The key goes in the `api-key` header, and only to such an endpoint.
+too. The key goes in the `api-key` header, and only to the resource in
+`AZURE_OPENAI_ENDPOINT`. That variable comes from the job's or machine's
+environment, never from `.vee.yaml`. A provider whose endpoint names any
+other resource gets no credential, even another `*.openai.azure.com` one,
+because anyone can create such a resource. So set
+`AZURE_OPENAI_ENDPOINT` wherever Vee runs with an Azure credential.
 To use Microsoft Entra ID instead of a key, set `AZURE_OPENAI_ACCESS_TOKEN`
 to a token for `https://cognitiveservices.azure.com`, for example from
 `az account get-access-token --resource https://cognitiveservices.azure.com --query accessToken -o tsv`.

@@ -32,6 +32,16 @@ refuse.
   exact path `/openai/v1/chat/completions` and no port, query or
   credentials. Anything else is refused when the configuration loads,
   like the other vendor-key bindings.
+- **Bound to the operator's resource.** Azure's suffix is not enough:
+  anyone can create `attacker.openai.azure.com`. A `.vee.yaml` the team
+  does not control could otherwise send the code, and the key in its
+  header, to someone else's resource. Examples are a same-repository
+  pull request, or `vee review` in an untrusted clone. So, when it sends
+  either credential, the adapter also requires the endpoint's scheme,
+  host and port to match `AZURE_OPENAI_ENDPOINT` in Vee's own process
+  environment, which the operator sets and a repository cannot. Without
+  that variable, or with another resource in it, the request is refused
+  before anything is sent.
 - **Only the v1 API.** Deployment-scoped URLs with an `api-version`
   query are not accepted.
 - **Setup.** `vee init --provider azure-openai --model <deployment>`

@@ -22,7 +22,8 @@ change configuration and output contracts.
   the `api-key` header) or `AZURE_OPENAI_ACCESS_TOKEN` (a Microsoft Entra ID
   bearer token), but only to an Azure OpenAI v1 endpoint,
   `https://<resource>.openai.azure.com/openai/v1/chat/completions`, or its
-  `.services.ai.azure.com` and `.cognitiveservices.azure.com` forms.
+  `.services.ai.azure.com` and `.cognitiveservices.azure.com` forms, on
+  the resource the operator set in `AZURE_OPENAI_ENDPOINT`.
   `vee init --provider azure-openai --model <deployment>` builds it from
   `AZURE_OPENAI_ENDPOINT`, and the Action accepts `provider: azure-openai`
   (ADR 0069).
