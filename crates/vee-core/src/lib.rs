@@ -3404,6 +3404,27 @@ policy_profiles:
     }
 
     #[test]
+    fn a_budgeted_review_sends_one_request_per_reviewer_whatever_the_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        std::fs::write(
+            &file,
+            "version: 1\nproviders:\n  local: { kind: ollama_native, endpoint: 'http://127.0.0.1:11434', model: m, egress: local, context_window_tokens: 8192, max_input_tokens: 4096 }\nreviewers:\n  plain: { provider: local, instructions_file: r.md, samples: 5 }\n  kept: { provider: local, instructions_file: r.md, samples: 5, sample_quorum: 4, min_effort: low }\n  focused: { provider: local, instructions_file: r.md, strategy: focused, effort: high }\n",
+        )
+        .unwrap();
+        let mut config = RepositoryConfig::load_with_provider_defaults(&file, None).unwrap();
+        config.limit_to_one_request_per_reviewer();
+        // The effort a fork review applies afterwards must not undo it.
+        config.override_review_effort(ReviewEffort::Low);
+        for (name, reviewer) in &config.reviewers {
+            assert!(reviewer.enabled, "{name}");
+            assert_eq!(reviewer.sample_count(), 1, "{name}");
+            assert_eq!(reviewer.effective_sample_quorum(), 1, "{name}");
+            assert!(reviewer.strategy.is_whole_change(), "{name}");
+        }
+    }
+
+    #[test]
     fn an_automatic_machine_effort_waits_for_the_change_and_then_applies_like_a_fixed_one() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(".vee.yaml");
@@ -5287,6 +5308,19 @@ impl RepositoryConfig {
             {
                 reviewer.effort = Some(effort);
             }
+        }
+    }
+
+    /// Hold every reviewer to one model request per review, for a review
+    /// with a hard token budget: one sample, and the whole change in one
+    /// request instead of one per file. Configured `samples`, `sample_quorum`
+    /// and `strategy` are replaced, including those of reviewers with
+    /// `min_effort`, which a later effort override leaves alone.
+    pub fn limit_to_one_request_per_reviewer(&mut self) {
+        for reviewer in self.reviewers.values_mut() {
+            reviewer.samples = Some(1);
+            reviewer.sample_quorum = None;
+            reviewer.strategy = ReviewStrategy::WholeChange;
         }
     }
 

@@ -26,7 +26,78 @@ The workflow checks out the pull request's head with full history and uses
 the Vee action at the release that wrote it. The action installs that
 release, checking its checksum, sets up the provider and runs `vee ci run`
 with the workflow's own `GITHUB_TOKEN`. Pull requests from forks are skipped,
-because GitHub gives them no secrets.
+because GitHub gives them no secrets. To review them too, see the next
+section.
+
+### Pull requests from forks
+
+`vee init --ci github --forks` writes a workflow that reviews every pull
+request, from forks too, on `pull_request_target`
+([ADR 0066](../adr/0066-reviewing-pull-requests-from-forks.md)). That event
+runs the base branch's workflow with the repository's secrets, so the
+workflow and Vee make sure nothing from the pull request runs:
+
+- **The checkout is exactly the base commit.** The workflow checks out
+  `github.event.pull_request.base.sha` and fetches the pull request's
+  commits (`refs/pull/N/head`) without checking them out. Vee refuses to
+  run on any other commit (the head, the merge commit `refs/pull/N/merge`,
+  a newer base), when a tracked file differs from the base, or when the
+  base has no committed `.vee.yaml`. Otherwise a pull request could bring
+  its own configuration, for example an endpoint that collects the model
+  key.
+- **Configuration comes from the base.** `.vee.yaml`, reviewer
+  instructions, policy and standards come from the checkout, so a pull
+  request cannot change how it is reviewed.
+- **The change is read from Git objects.** The review covers the commits
+  from the merge base to the head. The pull request's files are never
+  written to disk.
+- **Nothing from the pull request runs:**
+  - Only `openai_compatible` and `ollama_native` reviewers may review. The
+    Action's `anthropic-api`, `openai-api` and `gemini-api` are all
+    `openai_compatible`.
+  - Agent CLIs, `cli` providers and reviewers with MCP servers stop the run
+    as a configuration error (exit 3).
+  - Verification profiles do not run. A policy that requires them leaves the
+    gate incomplete.
+  - Language servers are not started, so impact analysis falls back to
+    syntax and names.
+
+- **Vee never approves.** Under `pull_request_target`, `--approve` and
+  `--approval` are ignored, with a note. The author may be anyone, and the
+  diff can steer the model towards a clean review.
+- **Each review has a token budget.** Every reviewer sends one request
+  (effort `low`, one sample, the whole change at once), whatever its
+  `samples`, `min_effort` or `strategy` says. The review sends at most `--fork-input-tokens` input tokens in
+  all (Action input `fork-input-tokens`, default 60,000), split evenly
+  over the enabled reviewers as their `max_input_tokens`. The total is
+  hard: a budget below 1,024 tokens per enabled reviewer stops the run
+  (exit 3). A change that
+  does not fit is not sent whole: the review is incomplete, the job fails,
+  and nothing is published as a pass.
+- **Outsiders wait for a maintainer, every time.** GitHub does not ask you
+  to approve `pull_request_target` runs from first-time contributors.
+  - Owners', members' and collaborators' pull requests are reviewed on
+    every push.
+  - Anyone else's are reviewed once each time a maintainer adds the
+    `vee:review` label, which needs triage access. The job removes the
+    label first, so a later push needs a new one.
+  - Other labels start no review.
+  - To gate every run on a person instead, put the job in a GitHub
+    environment with required reviewers.
+- **One review at a time.** A newer push or label cancels a review of the
+  same pull request that is still running.
+- **Only the default branch.** The job reviews pull requests into the
+  repository's default branch, so a fork cannot target an older branch to
+  pick that branch's configuration or workflow.
+- **No description is drafted** under `pull_request_target`, since it
+  would be one more model request outside the budget.
+
+Comment commands that need the head (`review`, `explain`, `ask`, `fix`,
+`steward`, `waive`) are still refused on forks.
+
+Do not change this workflow's checkout `ref:`, and do not add build or
+test steps to it. Either would run the contributor's code, or read their
+configuration, with your secrets.
 
 To add Vee to an existing workflow instead, check out the head with full
 history and add the action:

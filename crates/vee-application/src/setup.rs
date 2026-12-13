@@ -384,6 +384,9 @@ const API_VENDORS: &[ApiVendor] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CiTarget {
     Github,
+    /// GitHub, reviewing pull requests from forks too, on
+    /// `pull_request_target` with the base's configuration (ADR 0066).
+    GithubForks,
     Gitlab,
 }
 
@@ -424,18 +427,78 @@ pub fn ci_workflow(
     }
     let version = env!("CARGO_PKG_VERSION");
     let effort = effort.as_str();
+    let forks = target == CiTarget::GithubForks;
+    let forks_flag = if forks { " --forks" } else { "" };
+    let review_trigger = if forks {
+        "  # Pull requests from forks too: this runs the base branch's workflow
+  # with its secrets, so the job below never checks out the pull request's
+  # code. Vee reviews it from Git objects under the base's configuration
+  # and runs nothing from it (ADR 0066).
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]"
+    } else {
+        "  pull_request:"
+    };
+    let review_steps = if forks {
+        r#"    # Anyone can open a pull request from a fork, and each review spends
+    # this repository's model key. Members' pull requests are reviewed on
+    # every push. Anyone else's are reviewed once each time a maintainer
+    # adds the `vee:review` label (it needs triage access); the job takes
+    # the label off again, so a later push needs a new one. Only pull
+    # requests into the default branch are reviewed, so a fork cannot pick
+    # an older branch's configuration.
+    if: >-
+      github.event_name == 'pull_request_target'
+      && github.event.pull_request.base.ref == github.event.repository.default_branch
+      && ((github.event.action != 'labeled'
+           && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association))
+          || (github.event.action == 'labeled' && github.event.label.name == 'vee:review'))
+    # A newer push or label replaces a review still running.
+    concurrency:
+      group: vee-review-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - name: Use up the maintainer's one-review grant
+        if: github.event.action == 'labeled'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: gh pr edit "$NUMBER" --remove-label vee:review
+      - uses: actions/checkout@v4
+        with:
+          # Exactly the base commit: its .vee.yaml, reviewers and policy
+          # apply. Never the head or the merge commit; Vee refuses both.
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+      - name: Fetch the pull request's commits without checking them out
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: git fetch --no-tags origin "+refs/pull/${NUMBER}/head""#
+    } else {
+        r#"    # Pull requests from forks get no secrets; Vee needs the model key.
+    # `vee init --ci github --forks` reviews them on `pull_request_target`.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Vee reviews the pull request's head, not GitHub's merge commit,
+          # and needs the history back to the base.
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0"#
+    };
     let key = vendor.key;
     Ok(match target {
-        CiTarget::Github => CiWorkflow {
+        CiTarget::Github | CiTarget::GithubForks => CiWorkflow {
             path: ".github/workflows/vee.yml".into(),
             secrets: vec![key.into()],
             content: format!(
                 r#"# Vee reviews each pull request on this repository's runner, with this
 # repository's model key, and publishes a check and finding threads.
-# Written by `vee init --ci github`; see https://github.com/klarlabs-studio/vee
+# Written by `vee init --ci github{forks_flag}`; see https://github.com/klarlabs-studio/vee
 name: Vee review
 on:
-  pull_request:
+{review_trigger}
   # `@vee review`, `status`, `explain`, `dismiss`, `waive` and `help` in
   # pull request comments; `edited` for the author's self-review box.
   issue_comment:
@@ -450,15 +513,7 @@ permissions:
 jobs:
   vee:
     runs-on: ubuntu-latest
-    # Pull requests from forks get no secrets; Vee needs the model key.
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # Vee reviews the pull request's head, not GitHub's merge commit,
-          # and needs the history back to the base.
-          ref: ${{{{ github.event.pull_request.head.sha }}}}
-          fetch-depth: 0
+{review_steps}
       - uses: klarlabs-studio/vee@v{version}
         with:
           provider: {candidate_id}
@@ -1834,6 +1889,67 @@ mod tests {
         // which the workflow already has.
         assert!(steps[1]["with"]["describe"].is_null());
         assert_eq!(parsed["permissions"]["pull-requests"], "write");
+
+        // Forks: `pull_request_target`, the base checked out, the head's
+        // commits only fetched (ADR 0066).
+        let forks = ci_workflow(
+            CiTarget::GithubForks,
+            "anthropic-api",
+            "claude-sonnet-5-5",
+            vee_core::EffortSetting::Medium,
+        )
+        .unwrap();
+        let parsed_forks: serde_yaml::Value = serde_yaml::from_str(&forks.content).unwrap();
+        assert!(parsed_forks["on"]["pull_request_target"].is_mapping());
+        assert!(parsed_forks["on"]["pull_request"].is_null());
+        let job = &parsed_forks["jobs"]["vee"];
+        let condition = job["if"].as_str().unwrap();
+        assert!(condition.contains("github.event_name == 'pull_request_target'"));
+        assert!(
+            condition.contains("author_association")
+                && condition.contains(
+                    "github.event.action == 'labeled' && github.event.label.name == 'vee:review'"
+                ),
+            "outsiders get one review per maintainer label: {condition}"
+        );
+        assert!(
+            condition.contains("github.event.action != 'labeled'"),
+            "another label does not re-run a member's review: {condition}"
+        );
+        assert!(
+            condition.contains(
+                "github.event.pull_request.base.ref == github.event.repository.default_branch"
+            ),
+            "only pull requests into the default branch: {condition}"
+        );
+        assert_eq!(job["concurrency"]["cancel-in-progress"], true);
+        assert_eq!(
+            job["concurrency"]["group"],
+            "vee-review-${{ github.event.pull_request.number }}"
+        );
+        let grant = &job["steps"][0];
+        assert_eq!(grant["if"], "github.event.action == 'labeled'");
+        assert!(grant["run"]
+            .as_str()
+            .unwrap()
+            .contains("--remove-label vee:review"));
+        assert!(parsed_forks["on"]["pull_request_target"]["types"]
+            .as_sequence()
+            .unwrap()
+            .contains(&"labeled".into()));
+        assert_eq!(
+            job["steps"][1]["with"]["ref"], "${{ github.event.pull_request.base.sha }}",
+            "exactly the base is checked out"
+        );
+        assert!(job["steps"][2]["run"]
+            .as_str()
+            .unwrap()
+            .contains("refs/pull/${NUMBER}/head"));
+        assert_eq!(
+            job["steps"][3]["uses"],
+            format!("klarlabs-studio/vee@v{version}").as_str()
+        );
+        assert!(!forks.content.contains("head.sha"));
 
         let gitlab = ci_workflow(
             CiTarget::Gitlab,

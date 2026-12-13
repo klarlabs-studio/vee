@@ -5257,6 +5257,9 @@ fn resolve_rust_consumer_references(
 }
 
 fn find_rust_analyzer_executable() -> Option<PathBuf> {
+    if !crate::fork_safe::language_servers_allowed() {
+        return None;
+    }
     if let Some(configured) = std::env::var_os("VEE_RUST_ANALYZER") {
         let path = PathBuf::from(configured);
         return absolute_executable_path(&path);
@@ -5902,6 +5905,9 @@ fn resolve_typescript_consumer_references(
 }
 
 fn find_typescript_server() -> Option<PathBuf> {
+    if !crate::fork_safe::language_servers_allowed() {
+        return None;
+    }
     if let Some(configured) = std::env::var_os("VEE_TSSERVER") {
         let path = PathBuf::from(configured);
         if path.is_file() {
@@ -6155,6 +6161,9 @@ fn run_typescript_definition(
 }
 
 fn find_gopls_executable() -> Option<PathBuf> {
+    if !crate::fork_safe::language_servers_allowed() {
+        return None;
+    }
     let name = if cfg!(windows) { "gopls.exe" } else { "gopls" };
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|directory| directory.join(name))

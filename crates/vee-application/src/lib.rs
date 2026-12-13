@@ -17,6 +17,7 @@ pub mod failure;
 pub mod finding_history;
 pub mod finding_task;
 mod focused_review;
+pub mod fork_safe;
 mod gate;
 pub mod hooks;
 pub mod hosting;
