@@ -16,9 +16,12 @@ evaluation reviewed it.
 
 ## Split
 
-Every case is pinned to `"split": "development"`. These cases were used while
-tuning reviewers for #96, so they must never enter the quality benchmark's
-holdout split. The runner rejects an unknown split.
+Every case is marked `"regression_only": true` and pinned to
+`"split": "development"`. These cases were used while tuning reviewers for
+#96, so they must never enter the quality benchmark's holdout split. The runner
+and the corpus schema refuse a regression-only case whose split is anything
+other than `development`, including a missing split. They also refuse an
+unknown split.
 
 ## Running
 

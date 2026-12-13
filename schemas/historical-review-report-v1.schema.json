@@ -394,6 +394,9 @@
             "items": {
               "$ref": "#/$defs/displayed_finding"
             }
+          },
+          "regression_only": {
+            "type": "boolean"
           }
         },
         "additionalProperties": true

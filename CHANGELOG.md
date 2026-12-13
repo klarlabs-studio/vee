@@ -23,7 +23,9 @@ change configuration and output contracts.
   finding keeps its blocking or advisory standing from the review's own
   gate. Duplicates no longer count as false positives, and recall is
   unchanged.
-- A corpus case can pin its quality-benchmark split with `split`.
+- A corpus case can pin its quality-benchmark split with `split`. A case
+  marked `regression_only` must use the `development` split. The runner
+  refuses it otherwise.
 - Three pinned Ghostline regression cases from #96, all in the
   `development` split, live in `benchmarks/ghostline-96`: a stale async
   copy status, a test assertion scored as a coverage gap, and a Bash

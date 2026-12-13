@@ -613,7 +613,7 @@ def check_ghostline_regression_cases(runner_api: dict, corpus_schema: dict) -> N
     cases = {case["id"]: case for case in manifest["cases"]}
     assert sorted(cases) == ["ghostline-bash-cleanup-control", "ghostline-copy-sha-stale-status", "ghostline-identifier-error-fragment-assertion"], sorted(cases)
     # These cases informed reviewer tuning for #96. They may never be held out.
-    assert all(case.get("split") == "development" for case in cases.values()), "every #96 case must be pinned to the development split"
+    assert all(case.get("split") == "development" and case.get("regression_only") is True for case in cases.values()), "every #96 case must be a regression-only case pinned to the development split"
     assert cases["ghostline-bash-cleanup-control"]["kind"] == "control"
     expected = {
         "ghostline-copy-sha-stale-status": ("1ef065000ba893a0879ed8621e90b923a38cac9e", "06164e2271819a90e1d5e445ef91f2fb9727404a", "frontend/src/presentation/App.vue", 67, 70, "concurrency"),
@@ -627,23 +627,43 @@ def check_ghostline_regression_cases(runner_api: dict, corpus_schema: dict) -> N
         (label,) = json.loads(label_bytes)["labels"]
         assert (label["path"], label["start_line"], label["end_line"], label["category"]) == (path, start, end, category), label
     assert cases["ghostline-bash-cleanup-control"]["commit"] == "0aded635f9593efeeb4630bcf16a8545b3fd02f0"
-    # Splits are validated by the runner; a holdout or unknown split is refused.
+    # The runner accepts the three known splits and refuses an unknown one. A
+    # regression-only case may only be in development: holdout, calibration or
+    # a missing split is refused, so tuned cases cannot be held out by mistake.
     with tempfile.TemporaryDirectory(prefix="vee-split-") as temporary:
         root = pathlib.Path(temporary).resolve()
         subject = root / "subject"
         subject.mkdir()
         git(subject, "init", "-q")
-        for split, accepted in (("development", True), ("calibration", True), ("holdout", True), ("tuning", False), (7, False)):
+        absent = object()
+        for regression_only, split, accepted in (
+            (absent, "development", True), (absent, "calibration", True), (absent, "holdout", True),
+            (absent, "tuning", False), (absent, 7, False),
+            (True, "development", True), (True, "holdout", False), (True, "calibration", False), (True, absent, False),
+            (False, "holdout", True), ("yes", "development", False),
+        ):
+            case = {"id": "c", "kind": "control", "repository": "subject", "commit": "0" * 40, "control_rationale": "r"}
+            if split is not absent:
+                case["split"] = split
+            if regression_only is not absent:
+                case["regression_only"] = regression_only
             path = root / "manifest.json"
-            path.write_text(json.dumps({"schema_version": 1, "corpus_id": "split-check", "source": "s", "cases": [
-                {"id": "c", "kind": "control", "repository": "subject", "commit": "0" * 40, "control_rationale": "r", "split": split},
-            ]}), encoding="utf-8")
+            path.write_text(json.dumps({"schema_version": 1, "corpus_id": "split-check", "source": "s", "cases": [case]}), encoding="utf-8")
             try:
                 corpus = runner_api["load_corpus"](path, root)
-                assert accepted, f"split {split!r} was accepted"
+                assert accepted, f"{case} was accepted"
                 assert corpus["cases"][0][0]["split"] == split
             except ValueError as error:
-                assert not accepted and "split" in str(error), error
+                assert not accepted, f"{case} was refused: {error}"
+                assert "split" in str(error) or "regression_only" in str(error), error
+                if regression_only is True:
+                    assert "regression_only" in str(error), error
+            schema_valid = True
+            try:
+                jsonschema.validate({"schema_version": 1, "corpus_id": "split-check", "source": "s", "cases": [case]}, corpus_schema)
+            except jsonschema.ValidationError:
+                schema_valid = False
+            assert schema_valid == accepted, f"schema and runner disagree on {case}"
 
 
 if __name__ == "__main__":

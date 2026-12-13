@@ -228,10 +228,16 @@ def load_corpus(manifest_path: Path, corpus_root: Path) -> dict[str, Any]:
     for case in cases:
         if not isinstance(case, dict):
             raise ValueError("each case must be an object")
-        if set(case) - {"id", "kind", "split", "repository", "commit", "labels", "labels_digest", "category_aliases", "defect_reference", "fix_commit", "fix_reference", "project_license", "control_rationale"}:
+        if set(case) - {"id", "kind", "split", "regression_only", "repository", "commit", "labels", "labels_digest", "category_aliases", "defect_reference", "fix_commit", "fix_reference", "project_license", "control_rationale"}:
             raise ValueError("case contains unknown fields")
         if "split" in case and case["split"] not in SPLITS:
             raise ValueError(f"{case.get('id')}: split must be one of {', '.join(SPLITS)}")
+        if "regression_only" in case and not isinstance(case["regression_only"], bool):
+            raise ValueError(f"{case.get('id')}: regression_only must be true or false")
+        if case.get("regression_only") is True and case.get("split") != "development":
+            # A regression case was seen while tuning reviewers; scoring it as
+            # held-out or calibration data would overstate quality.
+            raise ValueError(f"{case.get('id')}: regression_only cases must declare split development, not {case.get('split', 'no split')!r}")
         case_id = case.get("id")
         if not isinstance(case_id, str) or not TOKEN.fullmatch(case_id) or case_id in seen:
             raise ValueError("case IDs must be unique bounded ASCII tokens")
@@ -625,7 +631,7 @@ def load_resumable_review(case_artifacts: Path, input_key: str) -> dict[str, Any
 def assess_case(args: argparse.Namespace, case: dict[str, Any], repo: Path, label_bytes: bytes, labels: list[dict[str, Any]], aliases: dict[str, list[str]], config_bytes: bytes, trusted_files: list[tuple[PurePosixPath, Path]], artifacts: Path) -> dict[str, Any]:
     case_id, oid = case["id"], case["commit"]
     is_control = case.get("kind") == "control"
-    item: dict[str, Any] = {"case_id": case_id, "kind": "control" if is_control else "defect", "repository": case["repository"], "commit": oid, "state": "incomplete", "project_license": case.get("project_license"), "split": case.get("split")}
+    item: dict[str, Any] = {"case_id": case_id, "kind": "control" if is_control else "defect", "repository": case["repository"], "commit": oid, "state": "incomplete", "project_license": case.get("project_license"), "split": case.get("split"), "regression_only": case.get("regression_only", False)}
     if is_control:
         item["control_rationale"] = case["control_rationale"]
     else:

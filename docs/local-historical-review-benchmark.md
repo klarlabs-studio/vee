@@ -652,8 +652,9 @@ another line or under an unaliased category still counts as a false positive
 or a localization candidate.
 
 A case can pin its quality-benchmark split with `"split"`, set to
-`development`, `calibration` or `holdout`. Cases used to tune reviewers stay
-in `development`. The pinned Ghostline cases from #96 are in
+`development`, `calibration` or `holdout`. Mark a case used to tune reviewers
+`"regression_only": true`. The runner then refuses it unless its split is
+`development`, so it can never be held out. The pinned Ghostline cases from #96 are in
 [`benchmarks/ghostline-96`](../benchmarks/ghostline-96/README.md).
 
 Human adjudication is required for ambiguous matches and false positives.
