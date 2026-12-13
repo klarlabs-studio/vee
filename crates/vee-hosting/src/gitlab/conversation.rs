@@ -7,8 +7,8 @@
 use super::{GitLabAdapter, MAX_API_RESPONSE_BYTES};
 use crate::conversation::{
     Approval, ConversationComment, ConversationKind, PullRequestConversationProvider,
-    PullRequestOrigin, PullRequestReview, PullRequestSummary, Reaction, ReplyTarget,
-    RepositoryPermission,
+    PullRequestOrigin, PullRequestReview, PullRequestSummary, PullRequestText,
+    PullRequestTextUpdate, Reaction, ReplyTarget, RepositoryPermission,
 };
 use crate::{HostingError, PullRequestRef, RepositoryRef};
 use reqwest::{Method, Url};
@@ -19,6 +19,8 @@ const PAGE_SIZE: usize = 100;
 const MAX_PAGES: usize = 30;
 /// The ID `approve` returns: GitLab keeps one approval per person.
 const APPROVAL_ID: &str = "approval";
+/// GitLab's limit for a merge request description.
+const MAX_DESCRIPTION_CHARS: usize = 1_000_000;
 
 /// A GitLab username: letters, digits, `_`, `-` and `.`.
 fn valid_username(login: &str) -> bool {
@@ -725,6 +727,49 @@ impl PullRequestConversationProvider for GitLabAdapter {
         self.put_note(pull_request, discussion, note, body)
     }
 
+    fn pull_request_text(
+        &self,
+        pull_request: &PullRequestRef,
+    ) -> Result<PullRequestText, HostingError> {
+        let request = self.merge_request(pull_request)?;
+        Ok(PullRequestText {
+            title: text(&request, "/title").unwrap_or_default().to_owned(),
+            body: text(&request, "/description")
+                .unwrap_or_default()
+                .to_owned(),
+            head_oid: text(&request, "/sha").map(str::to_owned),
+        })
+    }
+
+    fn update_pull_request_text(
+        &self,
+        pull_request: &PullRequestRef,
+        update: &PullRequestTextUpdate,
+    ) -> Result<(), HostingError> {
+        let mut fields = serde_json::Map::new();
+        if let Some(title) = &update.title {
+            fields.insert("title".into(), title.clone().into());
+        }
+        if let Some(body) = &update.body {
+            if body.chars().count() > MAX_DESCRIPTION_CHARS {
+                return Err(HostingError::InvalidResponse(
+                    "description exceeds GitLab's limit".into(),
+                ));
+            }
+            fields.insert("description".into(), body.clone().into());
+        }
+        if fields.is_empty() {
+            return Ok(());
+        }
+        self.send_json(
+            Method::PUT,
+            self.project_path(pull_request, "")?,
+            Some(Value::Object(fields)),
+            "editing the merge request",
+        )?;
+        Ok(())
+    }
+
     fn set_thread_resolved(
         &self,
         pull_request: &PullRequestRef,
@@ -875,6 +920,35 @@ mod tests {
             adapter.permission(&merge_request(), "bad/name").unwrap(),
             RepositoryPermission::None
         );
+    }
+
+    #[test]
+    fn the_description_is_read_and_written_as_gitlab_names_it() {
+        let (adapter, requests) = fake(vec![
+            (
+                "GET",
+                "/merge_requests/7",
+                r#"{"title": "Draft: x", "description": null, "sha": "h"}"#.into(),
+            ),
+            ("PUT", "/merge_requests/7", "{}".into()),
+        ]);
+        let text = adapter.pull_request_text(&merge_request()).unwrap();
+        assert_eq!(text.title, "Draft: x");
+        assert_eq!(text.body, "");
+        assert_eq!(text.head_oid.as_deref(), Some("h"));
+        adapter
+            .update_pull_request_text(
+                &merge_request(),
+                &PullRequestTextUpdate {
+                    title: Some("Add caching".into()),
+                    body: Some("Body".into()),
+                },
+            )
+            .unwrap();
+        let requests = requests.lock().unwrap();
+        let put = requests.iter().find(|r| r.starts_with("PUT")).unwrap();
+        assert!(put.contains(r#""description":"Body""#), "{put}");
+        assert!(put.contains(r#""title":"Add caching""#), "{put}");
     }
 
     #[test]

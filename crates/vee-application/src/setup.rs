@@ -1715,6 +1715,11 @@ mod tests {
             "${{ secrets.ANTHROPIC_API_KEY }}"
         );
         assert_eq!(parsed["permissions"]["checks"], "write");
+        // The walkthrough and the description on the pull request stay
+        // opt-in (ADR 0065); writing it would need `pull-requests: write`,
+        // which the workflow already has.
+        assert!(steps[1]["with"]["describe"].is_null());
+        assert_eq!(parsed["permissions"]["pull-requests"], "write");
 
         let gitlab = ci_workflow(
             CiTarget::Gitlab,
@@ -1735,6 +1740,7 @@ mod tests {
                 "/v{version}/integrations/gitlab/vee.gitlab-ci.yml"
             )));
         assert!(gitlab.secrets.contains(&"GL_TOKEN".to_string()));
+        assert!(parsed["variables"]["VEE_DESCRIBE"].is_null());
 
         let cli = ci_workflow(
             CiTarget::Github,

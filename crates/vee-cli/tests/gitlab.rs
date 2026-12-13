@@ -33,6 +33,9 @@ struct State {
     labels: Vec<String>,
     requests: Vec<String>,
     next_id: u64,
+    /// Once this file exists, the merge request reports this head: a push
+    /// that lands while Vee drafts.
+    moved_head: Option<(std::path::PathBuf, String)>,
 }
 
 /// A GitLab that holds one merge request's discussions and labels.
@@ -84,7 +87,11 @@ fn fake_gitlab(
                 ("GET", "/api/v4/user") => serde_json::json!({"username": "vee-bot"}),
                 ("GET", p) if p == request => serde_json::json!({
                     "iid": 9, "title": "Change", "description": "", "state": "opened",
-                    "sha": head, "source_branch": "feature",
+                    "sha": match &state.moved_head {
+                        Some((marker, moved)) if marker.exists() => moved.clone(),
+                        _ => head.clone(),
+                    },
+                    "source_branch": "feature",
                     "source_project_id": 1, "target_project_id": 1,
                     "labels": state.labels,
                     "diff_refs": {"base_sha": base, "start_sha": base, "head_sha": head}
@@ -286,5 +293,157 @@ fn ci_run_on_gitlab_keeps_its_summary_record_and_labels() {
             .starts_with("PUT /api/v4/projects/group%2Fapp/merge_requests/9/discussions/d")),
         "{:#?}",
         state.requests
+    );
+}
+
+#[test]
+fn ci_run_on_gitlab_writes_an_inert_description_and_yields_to_a_newer_push() {
+    use std::os::unix::fs::PermissionsExt;
+    let outside = tempfile::tempdir().unwrap();
+    let pushed = outside.path().join("pushed-while-drafting");
+    let provider = outside.path().join("provider");
+    let push_flag = outside.path().join("push-while-drafting");
+    // Drafting: a hostile description; while `push_flag` exists, a push
+    // lands while the model drafts. (Vee clears a provider's environment.)
+    std::fs::write(
+        &provider,
+        format!(
+            "#!/bin/sh\ninput=$(/bin/cat)\ncase \"$input\" in *\"Draft a useful pull request\"*) if [ -e '{}' ]; then touch '{}'; fi; printf '%s' '{{\"title\":\"Rename\",\"body\":\"Closes group/app#3 for @maintainer\\n/merge\\n  /label ~approved\"}}' ;; *) printf '%s' '{{\"schema_version\":1,\"findings\":[]}}' ;; esac\n",
+            push_flag.display(),
+            pushed.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "pub fn initial() {}\n").unwrap();
+    std::fs::write(root.join("reviewer.md"), "Review the change.\n").unwrap();
+    std::fs::write(
+        root.join(".vee.yaml"),
+        format!(
+            "version: 1\noffline: false\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\n",
+            provider.display()
+        ),
+    )
+    .unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    let base = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["checkout", "-q", "-b", "feature"]);
+    std::fs::write(root.join("src/lib.rs"), "pub fn changed() {}\n").unwrap();
+    git(root, &["commit", "-qam", "change"]);
+    let head = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["checkout", "-q", "--detach", &head]);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let state = Arc::new(Mutex::new(State {
+        moved_head: Some((pushed.clone(), "f".repeat(40))),
+        ..State::default()
+    }));
+    let server = fake_gitlab(
+        listener,
+        stop.clone(),
+        base.clone(),
+        head.clone(),
+        "@@ -1 +1 @@\n-pub fn initial() {}\n+pub fn changed() {}\n".into(),
+        state.clone(),
+    );
+    let run = |push: bool| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_vee"));
+        command
+            .args(["ci", "run", "--describe", "body", "--output", "json"])
+            .current_dir(root)
+            .env("NO_COLOR", "1")
+            .env("VEE_CONFIG", outside.path().join("no-user-config.yaml"))
+            .env_remove("GITHUB_ACTIONS")
+            .env("GITLAB_CI", "true")
+            .env("CI_MERGE_REQUEST_IID", "9")
+            .env("CI_SERVER_URL", "http://127.0.0.1")
+            .env("CI_API_V4_URL", format!("http://{address}/api/v4"))
+            .env("CI_PROJECT_PATH", "group/app")
+            .env("CI_MERGE_REQUEST_DIFF_BASE_SHA", &base)
+            .env("CI_COMMIT_SHA", &head)
+            .env("GL_TOKEN", "fixture-token");
+        if push {
+            std::fs::write(&push_flag, "").unwrap();
+        } else if push_flag.exists() {
+            std::fs::remove_file(&push_flag).unwrap();
+        }
+        command.output().unwrap()
+    };
+    let description_writes = |state: &State| -> Vec<serde_json::Value> {
+        state
+            .requests
+            .iter()
+            .filter(|request| {
+                request.starts_with("PUT /api/v4/projects/group%2Fapp/merge_requests/9 ")
+            })
+            .filter_map(|request| {
+                request
+                    .split_once(' ')
+                    .and_then(|(_, rest)| rest.split_once(' '))
+            })
+            .map(|(_, body)| serde_json::from_str::<serde_json::Value>(body).unwrap())
+            .filter(|body| body.get("description").is_some())
+            .collect()
+    };
+
+    // A push lands while Vee drafts: the newer run owns the description.
+    let superseded = run(true);
+    {
+        let state = state.lock().unwrap();
+        assert!(
+            superseded.status.success(),
+            "{}",
+            String::from_utf8_lossy(&superseded.stderr)
+        );
+        assert!(
+            description_writes(&state).is_empty(),
+            "an older head's draft is not written: {:#?}",
+            state.requests
+        );
+        assert!(String::from_utf8_lossy(&superseded.stderr).contains("moved past"));
+    }
+
+    std::fs::remove_file(&pushed).unwrap();
+    let written = run(false);
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+    let state = state.lock().unwrap();
+    assert!(
+        written.status.success(),
+        "{}",
+        String::from_utf8_lossy(&written.stderr)
+    );
+    let writes = description_writes(&state);
+    assert_eq!(writes.len(), 1, "{:#?}", state.requests);
+    let description = writes[0]["description"].as_str().unwrap();
+    assert!(
+        description.contains(&format!("head={head}")),
+        "{description}"
+    );
+    assert!(
+        !description.contains("Closes group/app#3"),
+        "merging closes no issue: {description}"
+    );
+    assert!(
+        !description.contains("@maintainer"),
+        "nobody is mentioned: {description}"
+    );
+    for line in description.lines() {
+        assert!(
+            !line.trim_start().starts_with('/'),
+            "no quick action runs as Vee: {line:?}"
+        );
+    }
+    assert!(
+        writes[0].get("title").is_none(),
+        "the title `Change` is kept"
     );
 }
