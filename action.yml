@@ -9,7 +9,11 @@ branding:
 
 inputs:
   provider:
-    description: "Model provider: anthropic-api, openai-api or gemini-api."
+    description: >-
+      Model provider: anthropic-api, openai-api, gemini-api or vertex-api. For
+      vertex-api, pass an access token from google-github-actions/auth as
+      api-key; GOOGLE_CLOUD_PROJECT (which that action exports) and,
+      optionally, GOOGLE_CLOUD_LOCATION (default global) pick the endpoint.
     required: true
   model:
     description: The model to review with.
@@ -133,7 +137,8 @@ runs:
           anthropic-api) export ANTHROPIC_API_KEY="$VEE_API_KEY" ;;
           openai-api) export OPENAI_API_KEY="$VEE_API_KEY" ;;
           gemini-api) export GEMINI_API_KEY="$VEE_API_KEY" ;;
-          *) echo "::error::provider must be anthropic-api, openai-api or gemini-api." >&2; exit 2 ;;
+          vertex-api) export GOOGLE_VERTEX_ACCESS_TOKEN="$VEE_API_KEY" ;;
+          *) echo "::error::provider must be anthropic-api, openai-api, gemini-api or vertex-api." >&2; exit 2 ;;
         esac
         unset VEE_API_KEY
         vee init --provider "$VEE_PROVIDER" --model "$VEE_MODEL" --effort "$VEE_EFFORT" --no-input || exit 2

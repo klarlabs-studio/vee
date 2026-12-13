@@ -279,6 +279,43 @@ const AGENT_CLIS: &[AgentCli] = &[
     },
 ];
 
+/// Vertex AI's OpenAI-compatible endpoint, with a short-lived access token
+/// (ADR 0068). It needs `--model`, so it is never picked unasked.
+const VERTEX_CANDIDATE: &str = "vertex-api";
+
+/// The Vertex AI chat endpoint for this machine's Google Cloud project and
+/// location (`global` unless `GOOGLE_CLOUD_LOCATION` says otherwise), when
+/// an access token is set.
+fn vertex_chat_endpoint(probe: &dyn SystemProbe) -> Result<String, String> {
+    let set = |name: &str| {
+        probe
+            .env_var(name)
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    if set(vee_core::VERTEX_ACCESS_TOKEN).is_none() {
+        return Err(format!("{} is not set", vee_core::VERTEX_ACCESS_TOKEN));
+    }
+    let project =
+        set("GOOGLE_CLOUD_PROJECT").ok_or_else(|| "GOOGLE_CLOUD_PROJECT is not set".to_string())?;
+    let location = set("GOOGLE_CLOUD_LOCATION").unwrap_or_else(|| "global".into());
+    let host = if location == "global" {
+        "aiplatform.googleapis.com".to_owned()
+    } else {
+        format!("{location}-aiplatform.googleapis.com")
+    };
+    let endpoint = format!(
+        "https://{host}/v1/projects/{project}/locations/{location}/endpoints/openapi/chat/completions"
+    );
+    url::Url::parse(&endpoint)
+        .ok()
+        .and_then(|url| vee_core::vertex_endpoint(&url))
+        .map(|_| endpoint)
+        .ok_or_else(|| {
+            format!("GOOGLE_CLOUD_PROJECT `{project}` or GOOGLE_CLOUD_LOCATION `{location}` is not valid")
+        })
+}
+
 struct ApiVendor {
     candidate_id: &'static str,
     key: &'static str,
@@ -603,6 +640,26 @@ pub fn detect(probe: &dyn SystemProbe) -> DetectionReport {
             )
         });
     }
+    candidates.push(match vertex_chat_endpoint(probe) {
+        Ok(endpoint) => Candidate {
+            candidate_id: VERTEX_CANDIDATE.to_string(),
+            family: BackendFamily::ApiKey,
+            kind: "openai_compatible".to_string(),
+            egress: "network".to_string(),
+            available: true,
+            detail: Some(endpoint),
+            models: Vec::new(),
+            requires_model: true,
+            reason: None,
+        },
+        Err(reason) => Candidate::unavailable(
+            VERTEX_CANDIDATE,
+            BackendFamily::ApiKey,
+            "openai_compatible",
+            "network",
+            reason,
+        ),
+    });
     let recommended = candidates
         .iter()
         .find(|candidate| candidate.available && !candidate.requires_model)
@@ -738,6 +795,22 @@ pub fn provider_for(
                 .map(|name| (*name).to_owned())
                 .collect();
             provider.model = model.map(str::to_owned);
+            Ok(provider)
+        }
+        BackendFamily::ApiKey if candidate.candidate_id == VERTEX_CANDIDATE => {
+            let model = model
+                .filter(|model| !model.trim().is_empty() && !model.chars().any(char::is_control))
+                .ok_or_else(|| {
+                    "vertex-api needs --model, such as google/gemini-2.5-pro".to_string()
+                })?;
+            let mut provider = base_provider(
+                ProviderKind::OpenAiCompatible,
+                ProviderEgress::Network,
+                API_TIMEOUT_SECONDS,
+            );
+            provider.endpoint = Some(vertex_chat_endpoint(probe)?);
+            provider.model = Some(model.to_owned());
+            provider.env_allowlist = vec![vee_core::VERTEX_ACCESS_TOKEN.to_owned()];
             Ok(provider)
         }
         BackendFamily::ApiKey => {
@@ -1455,6 +1528,42 @@ mod tests {
     }
 
     #[test]
+    fn vertex_is_offered_with_a_token_and_a_project_but_never_picked_unasked() {
+        let mut system = FakeSystem {
+            env: [("GOOGLE_VERTEX_ACCESS_TOKEN", "ya29.token")].into(),
+            ..Default::default()
+        };
+        let vertex = |report: &DetectionReport| {
+            report
+                .candidates
+                .iter()
+                .find(|candidate| candidate.candidate_id == "vertex-api")
+                .cloned()
+                .unwrap()
+        };
+        let report = detect(&system);
+        assert_eq!(
+            vertex(&report).reason.as_deref(),
+            Some("GOOGLE_CLOUD_PROJECT is not set")
+        );
+        system.env.insert("GOOGLE_CLOUD_PROJECT", "acme-1");
+        system.env.insert("GOOGLE_CLOUD_LOCATION", "europe-west4");
+        let report = detect(&system);
+        let candidate = vertex(&report);
+        assert!(candidate.available && candidate.requires_model);
+        assert_eq!(report.recommended, None);
+        let provider = provider_for(&system, &candidate, Some("google/gemini-2.5-pro")).unwrap();
+        assert_eq!(provider.kind, ProviderKind::OpenAiCompatible);
+        assert_eq!(
+            provider.endpoint.as_deref(),
+            Some("https://europe-west4-aiplatform.googleapis.com/v1/projects/acme-1/locations/europe-west4/endpoints/openapi/chat/completions")
+        );
+        assert_eq!(provider.env_allowlist, ["GOOGLE_VERTEX_ACCESS_TOKEN"]);
+        system.env.insert("GOOGLE_CLOUD_PROJECT", "evil.com/x");
+        assert!(!vertex(&detect(&system)).available);
+    }
+
+    #[test]
     fn local_model_is_preferred_over_agent_clis_and_api_keys() {
         let system = FakeSystem {
             executables: [
@@ -1478,7 +1587,8 @@ mod tests {
                 ("claude", true),
                 ("openai-api", true),
                 ("anthropic-api", false),
-                ("gemini-api", false)
+                ("gemini-api", false),
+                ("vertex-api", false)
             ]
         );
     }
@@ -1657,6 +1767,8 @@ mod tests {
                 ("OPENAI_API_KEY", "k"),
                 ("ANTHROPIC_API_KEY", "k"),
                 ("GEMINI_API_KEY", "k"),
+                ("GOOGLE_VERTEX_ACCESS_TOKEN", "k"),
+                ("GOOGLE_CLOUD_PROJECT", "acme"),
             ]
             .into(),
             ollama: Some(vec!["qwen3:8b"]),
@@ -1699,6 +1811,8 @@ mod tests {
                 ("OPENAI_API_KEY", "k"),
                 ("ANTHROPIC_API_KEY", "k"),
                 ("GEMINI_API_KEY", "k"),
+                ("GOOGLE_VERTEX_ACCESS_TOKEN", "k"),
+                ("GOOGLE_CLOUD_PROJECT", "acme"),
             ]
             .into(),
             ollama: Some(vec!["qwen3:8b"]),

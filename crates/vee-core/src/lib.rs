@@ -3655,6 +3655,43 @@ policy_profiles:
     }
 
     #[test]
+    fn a_vertex_token_reaches_only_a_vertex_openai_endpoint() {
+        let parse = |text: &str| vertex_endpoint(&url::Url::parse(text).unwrap());
+        assert_eq!(
+            parse("https://europe-west4-aiplatform.googleapis.com/v1/projects/acme-1/locations/europe-west4/endpoints/openapi/chat/completions"),
+            Some(("acme-1".into(), "europe-west4".into()))
+        );
+        assert_eq!(
+            parse("https://aiplatform.googleapis.com/v1beta1/projects/acme/locations/global/endpoints/openapi/chat/completions"),
+            Some(("acme".into(), "global".into()))
+        );
+        for bad in [
+            "http://europe-west4-aiplatform.googleapis.com/v1/projects/a/locations/europe-west4/endpoints/openapi/chat/completions",
+            "https://europe-west4-aiplatform.googleapis.com.evil.com/v1/projects/a/locations/europe-west4/endpoints/openapi/chat/completions",
+            "https://evilaiplatform.googleapis.com/v1/projects/a/locations/global/endpoints/openapi/chat/completions",
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/a/locations/europe-west4/endpoints/openapi/chat/completions",
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/a/locations/us-central1/publishers/google/models/x:predict",
+            "https://us-central1-aiplatform.googleapis.com/v1/projects/a/locations/us-central1/endpoints/openapi/chat/completions?x=1",
+        ] {
+            assert_eq!(parse(bad), None, "{bad}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let load = |endpoint: &str| {
+            std::fs::write(
+                &file,
+                format!("version: 1\nproviders:\n  vertex:\n    kind: openai_compatible\n    endpoint: {endpoint}\n    model: google/gemini-2.5-pro\n    env_allowlist: [GOOGLE_VERTEX_ACCESS_TOKEN]\n"),
+            )
+            .unwrap();
+            RepositoryConfig::load(&file)
+        };
+        load("https://us-central1-aiplatform.googleapis.com/v1/projects/acme/locations/us-central1/endpoints/openapi/chat/completions").unwrap();
+        assert!(load("https://api.openai.com/v1/chat/completions")
+            .unwrap_err()
+            .contains("only to a Vertex AI endpoint"));
+    }
+
+    #[test]
     fn openai_compatible_provider_requires_a_valid_endpoint_and_local_loopback_in_offline_mode() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(".vee.yaml");
@@ -5015,7 +5052,51 @@ pub const PROVIDER_API_KEYS: &[(&str, Option<&str>)] = &[
     ("OPENAI_API_KEY", None),
     ("ANTHROPIC_API_KEY", Some("api.anthropic.com")),
     ("GEMINI_API_KEY", Some("generativelanguage.googleapis.com")),
+    // Bound by `vertex_endpoint`, not by this host alone (ADR 0068).
+    (VERTEX_ACCESS_TOKEN, Some("aiplatform.googleapis.com")),
 ];
+
+/// A short-lived Google Cloud OAuth access token for Vertex AI, as
+/// `gcloud auth print-access-token` or `google-github-actions/auth` give it.
+pub const VERTEX_ACCESS_TOKEN: &str = "GOOGLE_VERTEX_ACCESS_TOKEN";
+
+/// The project and location of a Vertex AI OpenAI-compatible endpoint:
+/// `https://[<location>-]aiplatform.googleapis.com/v1[beta1]/projects/<project>/locations/<location>/endpoints/openapi/chat/completions`,
+/// with the host's location matching the path's (`global` has no prefix).
+/// `None` for anything else, so a token never goes to another host or API.
+pub fn vertex_endpoint(endpoint: &url::Url) -> Option<(String, String)> {
+    if endpoint.scheme() != "https"
+        || endpoint.port().is_some()
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+    {
+        return None;
+    }
+    let Some(url::Host::Domain(host)) = endpoint.host() else {
+        return None;
+    };
+    let host_location = match host.strip_suffix("aiplatform.googleapis.com")? {
+        "" => "global",
+        prefix => prefix.strip_suffix('-')?,
+    };
+    let segments: Vec<&str> = endpoint.path().trim_start_matches('/').split('/').collect();
+    let ["v1" | "v1beta1", "projects", project, "locations", location, "endpoints", "openapi", "chat", "completions"] =
+        segments.as_slice()
+    else {
+        return None;
+    };
+    let plain = |text: &str, extra: &[u8]| {
+        !text.is_empty()
+            && text.len() <= 64
+            && text.bytes().all(|byte| {
+                byte.is_ascii_lowercase() || byte.is_ascii_digit() || extra.contains(&byte)
+            })
+    };
+    (plain(project, b"-") && plain(location, b"-") && *location == host_location)
+        .then(|| ((*project).to_owned(), (*location).to_owned()))
+}
 
 /// A repository configuration must not be able to route a vendor credential to an
 /// arbitrary endpoint, so vendor keys are accepted only for their vendor's HTTPS host.
@@ -5035,6 +5116,14 @@ fn validate_api_key_binding(id: &str, names: &[String], endpoint: &url::Url) -> 
             accepted.join(", ")
         ));
     };
+    if *name == VERTEX_ACCESS_TOKEN {
+        if vertex_endpoint(endpoint).is_none() {
+            return Err(format!(
+                "provider {id}: {name} is forwarded only to a Vertex AI endpoint https://<location>-aiplatform.googleapis.com/v1/projects/<project>/locations/<location>/endpoints/openapi/chat/completions"
+            ));
+        }
+        return Ok(());
+    }
     if let Some(host) = host {
         let bound = endpoint.scheme() == "https" && endpoint.host_str() == Some(*host);
         if !bound {

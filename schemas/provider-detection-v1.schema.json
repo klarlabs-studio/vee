@@ -85,7 +85,8 @@
             "claude",
             "openai-api",
             "anthropic-api",
-            "gemini-api"
+            "gemini-api",
+            "vertex-api"
           ]
         },
         "family": {
