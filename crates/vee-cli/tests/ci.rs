@@ -794,3 +794,157 @@ fn ci_run_reuses_a_signed_local_review_of_the_same_head() {
     let errors: Vec<String> = validator.iter_errors(&run).map(|e| e.to_string()).collect();
     assert!(errors.is_empty(), "{errors:?}\n{run:#}");
 }
+
+/// A Bitbucket Cloud API for pull request 9 of `team/repo`, until `stop`.
+/// Returns every request; unknown ones get 404.
+#[cfg(unix)]
+fn fake_bitbucket(
+    listener: TcpListener,
+    stop: Arc<AtomicBool>,
+    base: String,
+    head: String,
+) -> std::thread::JoinHandle<Vec<String>> {
+    listener.set_nonblocking(true).unwrap();
+    std::thread::spawn(move || {
+        let mut requests = Vec::new();
+        while !stop.load(Ordering::SeqCst) {
+            let mut stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(_) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                }
+            };
+            stream.set_nonblocking(false).unwrap();
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            let header_end = loop {
+                let count = stream.read(&mut chunk).unwrap();
+                request.extend_from_slice(&chunk[..count]);
+                if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break end + 4;
+                }
+            };
+            let headers = String::from_utf8_lossy(&request[..header_end]).to_ascii_lowercase();
+            let length = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            while request.len() < header_end + length {
+                let count = stream.read(&mut chunk).unwrap();
+                request.extend_from_slice(&chunk[..count]);
+            }
+            let request = String::from_utf8_lossy(&request).to_string();
+            let line = request.lines().next().unwrap_or("").to_owned();
+            let pull = "/2.0/repositories/team/repo/pullrequests/9";
+            let body = if line.starts_with("GET /2.0/user ") {
+                Some(
+                    r#"{"uuid":"{vee-bot}","account_id":"vee-bot","display_name":"Vee"}"#
+                        .to_owned(),
+                )
+            } else if line.starts_with(&format!("GET {pull} ")) {
+                Some(
+                    serde_json::json!({
+                        "id": 9, "title": "Change", "description": null, "state": "OPEN",
+                        "source": {"branch": {"name": "feature"}, "commit": {"hash": head}},
+                        "destination": {"branch": {"name": "main"}, "commit": {"hash": base}},
+                        "updated_on": "2026-12-13T12:00:00Z"
+                    })
+                    .to_string(),
+                )
+            } else if line.starts_with(&format!("GET {pull}/diffstat")) {
+                Some(
+                    serde_json::json!({"values": [{"status": "modified",
+                        "old": {"path": "src/lib.rs"}, "new": {"path": "src/lib.rs"},
+                        "lines_added": 1, "lines_removed": 1}], "next": null})
+                    .to_string(),
+                )
+            } else if line.starts_with(&format!("GET {pull}/diff ")) {
+                Some("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub fn initial() {}\n+pub fn changed() {}\n".to_owned())
+            } else if line.starts_with(&format!("GET {pull}/comments")) {
+                Some(r#"{"values":[],"next":null}"#.to_owned())
+            } else if line.starts_with("POST ") && line.contains("/statuses/build") {
+                Some(r#"{"uuid":"{vee-status}"}"#.to_owned())
+            } else {
+                None
+            };
+            let (status, body) = match body {
+                Some(body) => ("200 OK", body),
+                None => ("404 Not Found", "{}".to_owned()),
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            requests.push(if line.starts_with("POST ") {
+                request
+            } else {
+                line
+            });
+        }
+        requests
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn ci_run_reviews_a_bitbucket_pipelines_pull_request_and_publishes_its_status() {
+    let repository = pull_request_repository("[]");
+    let root = repository.directory.path();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = fake_bitbucket(
+        listener,
+        stop.clone(),
+        repository.base_tip.clone(),
+        repository.head.clone(),
+    );
+    let output = vee()
+        .args(["ci", "run", "--output", "json"])
+        .env_remove("GITHUB_ACTIONS")
+        .env_remove("GITLAB_CI")
+        .env("BITBUCKET_BUILD_NUMBER", "41")
+        .env("BITBUCKET_PR_ID", "9")
+        .env("BITBUCKET_REPO_FULL_NAME", "team/repo")
+        .env("BITBUCKET_COMMIT", &repository.head)
+        // Bitbucket gives the destination as a short hash.
+        .env(
+            "BITBUCKET_PR_DESTINATION_COMMIT",
+            &repository.base_tip[..12],
+        )
+        .env("VEE_BITBUCKET_API_URL", format!("http://{address}/2.0"))
+        .env("VEE_HOSTING_HOSTS", address.to_string())
+        .env("BB_TOKEN", "fixture-token")
+        .current_dir(root)
+        .output()
+        .unwrap();
+    stop.store(true, Ordering::SeqCst);
+    let requests = server.join().unwrap();
+    assert!(
+        output.status.success(),
+        "exit={:?}\nstdout={}\nstderr={}\nrequests={requests:#?}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let run: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../schemas/ci-run-v1.schema.json")).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&run), "{run:#}");
+    assert_eq!(run["gate"], "pass");
+    assert_eq!(run["pull_request"]["system"], "bitbucket_pipelines");
+    assert_eq!(
+        run["pull_request"]["base_oid"], repository.base_tip,
+        "the short destination hash is resolved"
+    );
+    let status = requests
+        .iter()
+        .find(|request| request.starts_with("POST ") && request.contains("/statuses/build"))
+        .unwrap_or_else(|| panic!("a build status is published: {requests:#?}"));
+    assert!(status.contains(&repository.head), "{status}");
+    assert!(status.contains("SUCCESSFUL"), "{status}");
+}

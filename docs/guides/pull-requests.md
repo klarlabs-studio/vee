@@ -262,9 +262,41 @@ Reuse needs the same effective configuration as CI: the same reviewers,
 providers, models and provider versions. Any difference gets a full
 review, with a warning.
 
+### Bitbucket Pipelines
+
+`vee init --ci bitbucket --provider anthropic-api --model <model>` writes
+`bitbucket-pipelines.yml` with a `pull-requests` pipeline that reviews
+every pull request on Bitbucket Cloud
+([ADR 0070](../adr/0070-bitbucket-pipelines.md)). Define two secured
+repository variables:
+- the model key, for example `ANTHROPIC_API_KEY`;
+- `BB_TOKEN`, a repository access token with **Repositories: Write** and
+  **Pull requests: Write**.
+
+If the repository already has a `bitbucket-pipelines.yml`, `vee init`
+refuses to overwrite it; copy the step into your `pull-requests` section
+instead.
+
+The step does the following:
+1. Clones the full history.
+2. Checks out the pull request's own head (`$BITBUCKET_COMMIT`), because
+   Bitbucket builds the pull request merged into its destination.
+3. Installs this version of Vee, checking its checksum.
+4. Runs `vee ci run`.
+
+`vee ci run` reads `BITBUCKET_PR_ID`, `BITBUCKET_REPO_FULL_NAME`,
+`BITBUCKET_COMMIT` and `BITBUCKET_PR_DESTINATION_COMMIT`. It resolves the
+destination's short hash in the clone, reviews the change from its base,
+and publishes a build status and inline comments. The step's exit code is
+the gate: 0 pass, 1 block, 2 incomplete.
+
+For now, each push reviews the whole change. Comment commands, the
+summary comment and its incremental record are GitHub and GitLab only.
+
 ### Bitbucket, Azure DevOps and Gerrit
 
-These hosts have no `vee ci run` integration yet. There,
+Azure DevOps and Gerrit have no `vee ci run` integration yet. On these
+hosts and on Bitbucket,
 `vee hosting publish --approval` gives Vee's own approval
 ([ADR 0041](../adr/0041-approval-on-bitbucket-azure-devops-and-gerrit.md)):
 

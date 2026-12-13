@@ -16,6 +16,7 @@ use std::path::Path;
 pub enum CiSystem {
     GithubActions,
     GitlabCi,
+    BitbucketPipelines,
 }
 
 /// A pull request as the CI environment describes it. Every value comes from
@@ -51,8 +52,11 @@ pub fn detect(env: &dyn Fn(&str) -> Option<String>) -> Result<CiPullRequest> {
     if set("GITLAB_CI").as_deref() == Some("true") {
         return detect_gitlab(&set);
     }
+    if set("BITBUCKET_BUILD_NUMBER").is_some() {
+        return detect_bitbucket(&set);
+    }
     Err(usage_failure(
-        "no supported CI environment found; `vee ci run` runs in GitHub Actions or GitLab CI",
+        "no supported CI environment found; `vee ci run` runs in GitHub Actions, GitLab CI or Bitbucket Pipelines",
     ))
 }
 
@@ -164,6 +168,73 @@ fn detect_gitlab(set: &dyn Fn(&str) -> Option<String>) -> Result<CiPullRequest> 
         actor_login: None,
         author: None,
     })
+}
+
+/// A Bitbucket Cloud pull request, from a `pull-requests` pipeline's
+/// variables. `VEE_BITBUCKET_API_URL` points Vee at another API (fixtures);
+/// the repository's host then follows the API's.
+fn detect_bitbucket(set: &dyn Fn(&str) -> Option<String>) -> Result<CiPullRequest> {
+    let number = set("BITBUCKET_PR_ID").ok_or_else(|| {
+        usage_failure(
+            "`vee ci run` reviews pull requests; run it in a `pull-requests` pipeline of bitbucket-pipelines.yml",
+        )
+    })?;
+    let number = number
+        .parse()
+        .map_err(|_| configuration_failure("BITBUCKET_PR_ID is not a number"))?;
+    let api_base = with_trailing_slash(
+        set("VEE_BITBUCKET_API_URL").unwrap_or_else(|| "https://api.bitbucket.org/2.0/".into()),
+    );
+    // The Bitbucket adapter matches the repository's host to the API's
+    // host name, without a port.
+    host_of(&api_base, "VEE_BITBUCKET_API_URL")?;
+    let api_host = url::Url::parse(&api_base)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    let host = match api_host.as_str() {
+        "api.bitbucket.org" => "bitbucket.org".to_owned(),
+        other => other.to_owned(),
+    };
+    Ok(CiPullRequest {
+        system: CiSystem::BitbucketPipelines,
+        provider: "bitbucket".into(),
+        host,
+        api_base,
+        repository: required(set, "BITBUCKET_REPO_FULL_NAME")?,
+        number,
+        base_oid: required(set, "BITBUCKET_PR_DESTINATION_COMMIT")?,
+        head_oid: required(set, "BITBUCKET_COMMIT")?,
+        token_env: "BB_TOKEN".into(),
+        actor_login: None,
+        author: None,
+    })
+}
+
+/// Bitbucket names the destination commit by a short hash. Resolve it in
+/// the checkout, which a full clone has.
+fn resolve_base(root: &Path, pull_request: &mut CiPullRequest) -> Result<()> {
+    if pull_request.base_oid.len() >= 40 {
+        return Ok(());
+    }
+    let output = std::process::Command::new("git")
+        .args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{}^{{commit}}", pull_request.base_oid),
+        ])
+        .current_dir(root)
+        .output()?;
+    let full = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    if !output.status.success() || full.len() < 40 {
+        return Err(configuration_failure(format!(
+            "the pull request's base {} is not in this checkout; clone with `clone: depth: full`",
+            pull_request.base_oid
+        )));
+    }
+    pull_request.base_oid = full;
+    Ok(())
 }
 
 /// Options for one CI run.
@@ -331,9 +402,10 @@ pub struct CiRun {
 /// Review the pull request CI runs for and publish the result to it.
 pub fn run(
     workspace: &Workspace,
-    pull_request: CiPullRequest,
+    mut pull_request: CiPullRequest,
     options: CiRunOptions,
 ) -> Result<CiRun> {
+    resolve_base(workspace.root(), &mut pull_request)?;
     let reviewed = review(workspace, &pull_request, &options)?;
     publish(workspace, pull_request, &options, reviewed)
 }
@@ -1343,6 +1415,9 @@ fn ensure_checkout_is_head(root: &Path, pull_request: &CiPullRequest) -> Result<
             "check out the head with `actions/checkout` and `ref: ${{ github.event.pull_request.head.sha }}`"
         }
         CiSystem::GitlabCi => "run in a merge request pipeline, not a merged-results pipeline",
+        CiSystem::BitbucketPipelines => {
+            "Bitbucket builds the pull request merged into its destination; run `git checkout --detach \"$BITBUCKET_COMMIT\"` first"
+        }
     };
     Err(configuration_failure(format!(
         "the checkout is at {head}, not the pull request head {}; {hint}",
@@ -1481,6 +1556,46 @@ mod tests {
             .to_string();
         assert!(branch.contains("merge request pipeline"), "{branch}");
         assert!(detect(&environment(&[])).is_err());
+    }
+
+    #[test]
+    fn bitbucket_pipelines_pull_requests_are_read_from_the_pipeline_variables() {
+        let pull_request = detect(&environment(&[
+            ("BITBUCKET_BUILD_NUMBER", "41"),
+            ("BITBUCKET_PR_ID", "9"),
+            ("BITBUCKET_REPO_FULL_NAME", "team/repo"),
+            ("BITBUCKET_COMMIT", &"b".repeat(40)),
+            ("BITBUCKET_PR_DESTINATION_COMMIT", "aaaaaaaaaaaa"),
+        ]))
+        .unwrap();
+        assert_eq!(pull_request.system, CiSystem::BitbucketPipelines);
+        assert_eq!(pull_request.provider, "bitbucket");
+        assert_eq!(pull_request.host, "bitbucket.org");
+        assert_eq!(pull_request.api_base, "https://api.bitbucket.org/2.0/");
+        assert_eq!(pull_request.repository, "team/repo");
+        assert_eq!(pull_request.number, 9);
+        assert_eq!(pull_request.head_oid, "b".repeat(40));
+        // Bitbucket names the destination by a short hash; `run` resolves it.
+        assert_eq!(pull_request.base_oid, "aaaaaaaaaaaa");
+        assert_eq!(pull_request.token_env, "BB_TOKEN");
+
+        // A fixture API: the repository's host follows the API's.
+        let fixture = detect(&environment(&[
+            ("BITBUCKET_BUILD_NUMBER", "41"),
+            ("BITBUCKET_PR_ID", "9"),
+            ("BITBUCKET_REPO_FULL_NAME", "team/repo"),
+            ("BITBUCKET_COMMIT", &"b".repeat(40)),
+            ("BITBUCKET_PR_DESTINATION_COMMIT", &"a".repeat(40)),
+            ("VEE_BITBUCKET_API_URL", "http://127.0.0.1:8080/2.0"),
+        ]))
+        .unwrap();
+        assert_eq!(fixture.api_base, "http://127.0.0.1:8080/2.0/");
+        assert_eq!(fixture.host, "127.0.0.1");
+
+        let branch = detect(&environment(&[("BITBUCKET_BUILD_NUMBER", "41")]))
+            .unwrap_err()
+            .to_string();
+        assert!(branch.contains("pull-requests"), "{branch}");
     }
 
     #[test]

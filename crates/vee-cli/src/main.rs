@@ -1220,6 +1220,8 @@ enum ReviewsCommand {
 enum CiTargetArg {
     Github,
     Gitlab,
+    /// Bitbucket Cloud: a `pull-requests` pipeline in bitbucket-pipelines.yml.
+    Bitbucket,
 }
 
 #[derive(Subcommand)]
@@ -2523,6 +2525,7 @@ fn run() -> Result<u8> {
                 match target {
                     CiTargetArg::Github => vee_application::setup::CiTarget::Github,
                     CiTargetArg::Gitlab => vee_application::setup::CiTarget::Gitlab,
+                    CiTargetArg::Bitbucket => vee_application::setup::CiTarget::Bitbucket,
                 },
                 &provider,
                 &model,

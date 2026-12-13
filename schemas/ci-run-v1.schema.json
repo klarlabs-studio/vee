@@ -13,8 +13,8 @@
       "additionalProperties": false,
       "required": ["system", "provider", "host", "api_base", "repository", "number", "base_oid", "head_oid", "token_env", "actor_login"],
       "properties": {
-        "system": { "enum": ["github_actions", "gitlab_ci"] },
-        "provider": { "enum": ["github", "gitlab"] },
+        "system": { "enum": ["github_actions", "gitlab_ci", "bitbucket_pipelines"] },
+        "provider": { "enum": ["github", "gitlab", "bitbucket"] },
         "host": { "type": "string", "minLength": 1 },
         "api_base": { "type": "string", "format": "uri" },
         "repository": { "type": "string", "minLength": 1 },
