@@ -1675,3 +1675,54 @@ fn a_claude_error_envelope_keeps_its_reason() {
         crate::review::MAX_OUTCOME_DETAIL_CHARS + 1
     );
 }
+
+#[test]
+fn a_vertex_access_token_is_sent_as_the_bearer_token() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = String::from_utf8_lossy(&read_http_request(&mut stream)).into_owned();
+        let body =
+            br#"{"choices":[{"message":{"content":"{\"schema_version\":1,\"findings\":[]}"}}]}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        stream.write_all(body).unwrap();
+        request
+    });
+    execute_openai_compatible(
+        &ProviderRequest {
+            kind: vee_core::ProviderKind::OpenAiCompatible,
+            executable: format!("http://127.0.0.1:{}/v1/chat/completions", address.port()),
+            args: vec![],
+            model: Some("google/gemini-2.5-pro".into()),
+            working_directory: PathBuf::from("."),
+            stdin: br#"{"instructions":"Review","output_schema":{"type":"object"}}"#.to_vec(),
+            timeout_seconds: 2,
+            output_limit_bytes: 4096,
+            context_window_tokens: None,
+            max_output_tokens: None,
+            environment: vec![(
+                vee_core::VERTEX_ACCESS_TOKEN.into(),
+                "ya29.short-lived".into(),
+            )],
+            reasoning_effort: None,
+            sample: None,
+            exploration: None,
+            web_search: false,
+            mcp_servers: Vec::new(),
+        },
+        None,
+    )
+    .unwrap();
+    let request = server.join().unwrap().to_ascii_lowercase();
+    assert!(
+        request.contains("authorization: bearer ya29.short-lived"),
+        "{request}"
+    );
+}

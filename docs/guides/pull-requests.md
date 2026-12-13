@@ -52,6 +52,48 @@ resolved, leaves the thread open, and lists it under `resolution_refused`
 in its output. The action's outputs are `gate` (`pass`, `block` or `incomplete`) and
 `review-id`; it runs on Linux and macOS runners.
 
+### Google Vertex AI
+
+To review with a model on Vertex AI, sign in to Google Cloud with the
+workflow's OIDC token and pass the short-lived access token as `api-key`
+([ADR 0068](../adr/0068-vertex-ai-through-its-openai-compatible-endpoint.md)):
+
+```yaml
+permissions:
+  id-token: write        # for workload identity federation
+  contents: read
+  checks: write
+  pull-requests: write
+steps:
+  - uses: actions/checkout@v4
+    with:
+      ref: ${{ github.event.pull_request.head.sha }}
+      fetch-depth: 0
+  - id: gcp
+    uses: google-github-actions/auth@v2
+    with:
+      workload_identity_provider: ${{ vars.VEE_GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      service_account: ${{ vars.VEE_GCP_SERVICE_ACCOUNT }}
+      token_format: access_token
+  - uses: klarlabs-studio/vee@v0.2.0
+    env:
+      GOOGLE_CLOUD_LOCATION: europe-west4   # optional; default global
+    with:
+      provider: vertex-api
+      model: google/gemini-2.5-pro
+      api-key: ${{ steps.gcp.outputs.access_token }}
+```
+
+The service account needs `roles/aiplatform.user`. Vee calls Vertex AI's
+OpenAI-compatible endpoint,
+`https://<location>-aiplatform.googleapis.com/v1/projects/<project>/locations/<location>/endpoints/openapi/chat/completions`.
+`google-github-actions/auth` exports `GOOGLE_CLOUD_PROJECT`. Vee forwards
+`GOOGLE_VERTEX_ACCESS_TOKEN` only to such an endpoint. On a machine, run
+`export GOOGLE_VERTEX_ACCESS_TOKEN=$(gcloud auth print-access-token)` and
+set `GOOGLE_CLOUD_PROJECT`, then run
+`vee init --provider vertex-api --model google/gemini-2.5-pro`. The token
+lasts an hour.
+
 The workflow `vee init --ci github` writes also answers commands in pull
 request comments; see [Commands in comments](#commands-in-comments).
 
