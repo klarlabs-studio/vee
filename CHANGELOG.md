@@ -35,8 +35,12 @@ change configuration and output contracts.
   policy and standards from the checked-out base branch. Nothing from the
   pull request runs. Only HTTP providers may review. Agent CLIs, `cli`
   providers and reviewers with MCP servers are refused (exit 3).
-  Verification profiles and language servers do not run. Vee refuses a
-  checkout of the head (ADR 0066).
+  Verification profiles and language servers do not run. Vee runs only
+  on a checkout of exactly the base commit, unchanged and with a committed
+  `.vee.yaml`. It never approves, runs each reviewer once within a token
+  budget (`--fork-input-tokens`, default 60,000), and the generated job
+  reviews outsiders' pull requests only after a maintainer adds the
+  `vee:review` label (ADR 0066).
 
 ### Grouping restated findings
 

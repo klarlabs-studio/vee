@@ -1414,6 +1414,11 @@ enum CiCommand {
         /// to (up to five, on the same host), as untrusted context (GitHub, GitLab).
         #[arg(long)]
         linked_context: bool,
+        /// Under `pull_request_target`: input tokens one review may send in
+        /// all (default 60,000), split over the enabled reviewers, each run
+        /// once. A change that does not fit leaves the gate incomplete.
+        #[arg(long, value_name = "TOKENS", value_parser = clap::value_parser!(u32).range(1024..=1_000_000))]
+        fork_input_tokens: Option<u32>,
         /// Output format.
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
@@ -4052,6 +4057,7 @@ fn run() -> Result<u8> {
                     describe,
                     history_pull_requests,
                     linked_context,
+                    fork_input_tokens,
                     output,
                 },
         } => {
@@ -4072,6 +4078,7 @@ fn run() -> Result<u8> {
                     approve,
                     history_pull_requests: usize::from(history_pull_requests),
                     linked_context,
+                    fork_input_tokens: fork_input_tokens.map(|tokens| tokens as usize),
                 },
             )?;
             match output {
@@ -4176,6 +4183,7 @@ fn run() -> Result<u8> {
                         approve,
                         history_pull_requests: 0,
                         linked_context: false,
+                        fork_input_tokens: None,
                     },
                     actor_login,
                 },

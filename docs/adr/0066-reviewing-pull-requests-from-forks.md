@@ -31,11 +31,15 @@ from the base (ADR 0028), and a protected policy can only tighten (ADR
 request, from forks too, on `pull_request_target`. `vee ci run` reviews a
 `pull_request_target` event in a fork-safe mode:
 
-- **The checkout is the base.** The workflow checks out the base branch, as
-  `pull_request_target` does by default, and fetches only the pull
-  request's commits (`refs/pull/N/head`), without checking them out. Vee
-  refuses to run when the checkout is the pull request's head, and says how
-  to fetch the head when its commit is missing.
+- **The checkout is exactly the base commit.** The workflow checks out
+  `github.event.pull_request.base.sha` and fetches only the pull request's
+  commits (`refs/pull/N/head`), without checking them out. Vee refuses to
+  run on any other commit. A merge commit (`refs/pull/N/merge`) is a common
+  `pull_request_target` checkout, and it would bring the pull request's own
+  `.vee.yaml`, for example an `openai_compatible` endpoint that collects the
+  model key. Vee also refuses when a tracked file differs from the base,
+  or when the base has no committed `.vee.yaml`. It says how to fetch the
+  head when the head's commit is missing.
 - **Configuration comes from the base.** `.vee.yaml`, reviewer
   instructions, policy, policy packs, standards and review signers are read
   from the checkout, which is the base branch. A pull request cannot change
@@ -54,6 +58,23 @@ request, from forks too, on `pull_request_target`. `vee ci run` reviews a
   - Language servers are not started, so impact analysis falls back to
     syntax and names, and says so.
   - `@vee fix` and `@vee steward` already refuse forks.
+- **No approval.** `--approve` and `--approval` are ignored. The author
+  may be anyone, and the diff can prompt the model into a clean review.
+  The workflow's token can approve pull requests, so an approval here
+  would let an outsider approve their own change. The gate's check is
+  still published.
+- **A token budget per review.** Each reviewer runs once (effort `low`,
+  which replaces configured sampling). The review may send
+  `--fork-input-tokens` input tokens in all (default 60,000), split evenly
+  over the enabled reviewers as their `max_input_tokens`, with at least
+  1,024 each. A change that does not fit makes the review incomplete,
+  which fails the job and publishes no pass.
+- **Outsiders wait for a maintainer.** GitHub does not ask anyone to
+  approve `pull_request_target` runs. The generated job therefore runs at
+  once only for an author who is an owner, member or collaborator. For
+  anyone else, it runs once a maintainer adds the `vee:review` label, which
+  needs triage access. A GitHub environment with required reviewers is the
+  stricter alternative.
 - **A refusal fails closed.** A configuration that needs any of the above
   stops the run as a configuration error (exit 3), before any model call.
 
@@ -72,7 +93,9 @@ point: one workflow, one rule.
 - Teams that need verifications or agent CLIs on every pull request keep
   the `pull_request` workflow for same-repository pull requests. Their
   forks remain unreviewed.
-- Each review of a fork costs the maintainer's model tokens, one review per
-  push. GitHub does not ask a maintainer to approve `pull_request_target`
-  runs the way it can for `pull_request` runs from first-time contributors.
-  A maintainer who wants that gate can add a label condition to the job.
+- Each labelled fork's review costs at most its token budget per push.
+  Output tokens are bounded by the model, not by Vee.
+- A large pull request from a fork is not reviewed until it is split or
+  the budget is raised.
+- `--labels` still applies. A `vee:gate:pass` label on a fork is as
+  trustworthy as the gate's check, and so is any automation that reads it.

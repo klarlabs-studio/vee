@@ -35,6 +35,9 @@ const RULE_MINING_FINDING_LIMIT: usize = 10_000;
 pub struct Workspace {
     root: PathBuf,
     stores: std::sync::Arc<dyn RepositoryStores + Send + Sync>,
+    /// Input tokens one review may send in all, split evenly over the
+    /// enabled reviewers as each provider's `max_input_tokens` (ADR 0066).
+    input_token_budget: Option<usize>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -49,7 +52,24 @@ impl std::fmt::Debug for Workspace {
 impl Workspace {
     /// A workspace at `root` whose local state is opened through `stores`.
     pub fn new(root: PathBuf, stores: std::sync::Arc<dyn RepositoryStores + Send + Sync>) -> Self {
-        Self { root, stores }
+        Self {
+            root,
+            stores,
+            input_token_budget: None,
+        }
+    }
+
+    /// This workspace, with reviews limited to `tokens` input tokens. Each
+    /// enabled reviewer's provider gets an even share (at least 1,024) as its
+    /// `max_input_tokens`, lowered from any configured value, so one request
+    /// per reviewer stays within the budget; a change that does not fit makes
+    /// the reviewer incomplete instead of costing more.
+    pub fn with_input_token_budget(&self, tokens: usize) -> Self {
+        Self {
+            root: self.root.clone(),
+            stores: self.stores.clone(),
+            input_token_budget: Some(tokens),
+        }
     }
 
     /// The Git checkout containing the current directory.
@@ -101,6 +121,22 @@ impl Workspace {
             .select_policy_profile(policy_profile)
             .map_err(configuration_failure)?;
         crate::apply_protected_policy(&self.root, &mut config).map_err(configuration_failure)?;
+        if let Some(budget) = self.input_token_budget {
+            let reviewers = config
+                .reviewers
+                .values()
+                .filter(|reviewer| reviewer.enabled)
+                .count()
+                .max(1);
+            let share = (budget / reviewers).max(1024);
+            for provider in config.providers.values_mut() {
+                provider.max_input_tokens = Some(
+                    provider
+                        .max_input_tokens
+                        .map_or(share, |own| own.min(share)),
+                );
+            }
+        }
         Ok(config)
     }
 

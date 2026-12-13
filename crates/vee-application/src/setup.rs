@@ -358,17 +358,25 @@ pub fn ci_workflow(
   # code. Vee reviews it from Git objects under the base's configuration
   # and runs nothing from it (ADR 0066).
   pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]"
+    types: [opened, synchronize, reopened, ready_for_review, labeled]"
     } else {
         "  pull_request:"
     };
     let review_steps = if forks {
-        r#"    if: github.event_name == 'pull_request_target'
+        r#"    # Anyone can open a pull request from a fork, and each review spends
+    # this repository's model key. Members' pull requests are reviewed at
+    # once; anyone else's only after a maintainer adds the `vee:review`
+    # label, which needs triage access.
+    if: >-
+      github.event_name == 'pull_request_target'
+      && (contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association)
+          || contains(github.event.pull_request.labels.*.name, 'vee:review'))
     steps:
       - uses: actions/checkout@v4
         with:
-          # The base branch: its .vee.yaml, reviewers and policy apply.
-          # Do not add `ref:` here; that would check out the fork's code.
+          # Exactly the base commit: its .vee.yaml, reviewers and policy
+          # apply. Never the head or the merge commit; Vee refuses both.
+          ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0
       - name: Fetch the pull request's commits without checking them out
         env:
@@ -1655,10 +1663,19 @@ mod tests {
         assert!(parsed_forks["on"]["pull_request_target"].is_mapping());
         assert!(parsed_forks["on"]["pull_request"].is_null());
         let job = &parsed_forks["jobs"]["vee"];
-        assert_eq!(job["if"], "github.event_name == 'pull_request_target'");
+        let condition = job["if"].as_str().unwrap();
+        assert!(condition.contains("github.event_name == 'pull_request_target'"));
         assert!(
-            job["steps"][0]["with"]["ref"].is_null(),
-            "the fork's head is never checked out"
+            condition.contains("author_association") && condition.contains("'vee:review'"),
+            "outsiders wait for a maintainer's label: {condition}"
+        );
+        assert!(parsed_forks["on"]["pull_request_target"]["types"]
+            .as_sequence()
+            .unwrap()
+            .contains(&"labeled".into()));
+        assert_eq!(
+            job["steps"][0]["with"]["ref"], "${{ github.event.pull_request.base.sha }}",
+            "exactly the base is checked out"
         );
         assert!(job["steps"][1]["run"]
             .as_str()

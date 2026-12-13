@@ -200,6 +200,9 @@ pub struct CiRunOptions {
     /// Give reviewers the pull requests and issues the description links
     /// to, as untrusted context (ADR 0050).
     pub linked_context: bool,
+    /// Input tokens a fork-safe review may send in all (ADR 0066); `None`
+    /// is [`DEFAULT_FORK_INPUT_TOKENS`]. Ignored outside fork-safe mode.
+    pub fork_input_tokens: Option<usize>,
 }
 
 /// Where `vee ci run` puts the walkthrough and the drafted description.
@@ -341,8 +344,43 @@ pub fn run(
     pull_request: CiPullRequest,
     options: CiRunOptions,
 ) -> Result<CiRun> {
+    if pull_request.fork_safe {
+        let (workspace, options) = fork_safe_limits(workspace, options);
+        let reviewed = review(&workspace, &pull_request, &options)?;
+        return publish(&workspace, pull_request, &options, reviewed);
+    }
     let reviewed = review(workspace, &pull_request, &options)?;
     publish(workspace, pull_request, &options, reviewed)
+}
+
+/// Input tokens a fork-safe review may send in all, unless
+/// `--fork-input-tokens` says otherwise.
+pub const DEFAULT_FORK_INPUT_TOKENS: usize = 60_000;
+
+/// What a pull request whose author may be anyone can make Vee do
+/// (ADR 0066): never approve, and spend at most one capped request per
+/// reviewer.
+fn fork_safe_limits(workspace: &Workspace, mut options: CiRunOptions) -> (Workspace, CiRunOptions) {
+    if options.approve || options.approval {
+        eprintln!(
+            "note: under `pull_request_target` Vee neither approves nor publishes an approval verdict: the author may be anyone, and the diff steers the model"
+        );
+    }
+    options.approve = false;
+    options.approval = false;
+    if options
+        .effort
+        .is_some_and(|effort| effort != vee_core::EffortSetting::Low)
+    {
+        eprintln!(
+            "note: under `pull_request_target` each reviewer runs once (effort low), so the review stays within its token budget"
+        );
+    }
+    options.effort = Some(vee_core::EffortSetting::Low);
+    let budget = options
+        .fork_input_tokens
+        .unwrap_or(DEFAULT_FORK_INPUT_TOKENS);
+    (workspace.with_input_token_budget(budget), options)
 }
 
 /// A review of a pull request's head, not yet published.
@@ -539,12 +577,15 @@ fn fork_safe_scope(
     let checkout = crate::repository_map::repository_head_oid(root).map_err(|error| {
         configuration_failure(format!("cannot read the checked-out commit: {error}"))
     })?;
-    if checkout == pull_request.head_oid {
+    // Exactly the base: a merge commit or any other ref the pull request
+    // reaches would bring the pull request's own `.vee.yaml`.
+    if checkout != pull_request.base_oid {
         return Err(configuration_failure(format!(
-            "under `pull_request_target` the checkout must be the base branch, not the pull request's head {}; remove `ref:` from `actions/checkout`",
-            pull_request.head_oid
+            "under `pull_request_target` the checkout must be exactly the pull request's base {}, not {checkout}; check out `ref: ${{{{ github.event.pull_request.base.sha }}}}`",
+            pull_request.base_oid
         )));
     }
+    ensure_configuration_is_committed(root)?;
     let from = vee_git::merge_base_of(root, &pull_request.base_oid, &pull_request.head_oid)
         .ok_or_else(|| {
             configuration_failure(format!(
@@ -566,6 +607,34 @@ fn fork_safe_scope(
         "{from}..{}",
         pull_request.head_oid
     )))
+}
+
+/// The configuration a fork-safe review reads must be the base commit's:
+/// `.vee.yaml` is tracked there and no tracked file differs from it.
+fn ensure_configuration_is_committed(root: &Path) -> Result<()> {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .map_err(|error| configuration_failure(format!("running git: {error}")))
+    };
+    if !git(&["ls-files", "--error-unmatch", "--", ".vee.yaml"])?
+        .status
+        .success()
+    {
+        return Err(configuration_failure(
+            "under `pull_request_target` the base must have a committed .vee.yaml",
+        ));
+    }
+    let changed = git(&["status", "--porcelain", "--untracked-files=no"])?;
+    if !changed.status.success() || !changed.stdout.is_empty() {
+        return Err(configuration_failure(format!(
+            "under `pull_request_target` the checkout must be the base commit unchanged; tracked files differ:\n{}",
+            String::from_utf8_lossy(&changed.stdout).trim_end()
+        )));
+    }
+    Ok(())
 }
 
 /// Run the verification profiles the policy requires on the change, so

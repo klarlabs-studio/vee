@@ -37,9 +37,14 @@ request, from forks too, on `pull_request_target`
 runs the base branch's workflow with the repository's secrets, so the
 workflow and Vee make sure nothing from the pull request runs:
 
-- **The checkout is the base branch.** The workflow fetches the pull
-  request's commits (`refs/pull/N/head`) without checking them out. Vee
-  refuses to run when the head is checked out.
+- **The checkout is exactly the base commit.** The workflow checks out
+  `github.event.pull_request.base.sha` and fetches the pull request's
+  commits (`refs/pull/N/head`) without checking them out. Vee refuses to
+  run on any other commit (the head, the merge commit `refs/pull/N/merge`,
+  a newer base), when a tracked file differs from the base, or when the
+  base has no committed `.vee.yaml`. Otherwise a pull request could bring
+  its own configuration, for example an endpoint that collects the model
+  key.
 - **Configuration comes from the base.** `.vee.yaml`, reviewer
   instructions, policy and standards come from the checkout, so a pull
   request cannot change how it is reviewed.
@@ -57,16 +62,29 @@ workflow and Vee make sure nothing from the pull request runs:
   - Language servers are not started, so impact analysis falls back to
     syntax and names.
 
-Comment commands that need the head (`review`, `explain`, `ask`, `fix`,
-`steward`, `waive`) are still refused on forks. A new push reviews again.
-GitHub does not ask you to approve `pull_request_target` runs from
-first-time contributors, so each push to a fork's pull request costs one
-review. Add a label condition to the job if you want to choose which ones
-are reviewed.
+- **Vee never approves.** Under `pull_request_target`, `--approve` and
+  `--approval` are ignored, with a note. The author may be anyone, and the
+  diff can steer the model towards a clean review.
+- **Each review has a token budget.** Every reviewer runs once (effort
+  `low`). The review sends at most `--fork-input-tokens` input tokens in
+  all (Action input `fork-input-tokens`, default 60,000), split evenly
+  over the enabled reviewers as their `max_input_tokens`. A change that
+  does not fit is not sent whole: the review is incomplete, the job fails,
+  and nothing is published as a pass.
+- **Outsiders wait for a maintainer.** GitHub does not ask you to approve
+  `pull_request_target` runs from first-time contributors. The generated
+  job therefore runs at once only for owners, members and collaborators.
+  For anyone else, it runs once a maintainer adds the `vee:review` label,
+  which needs triage access. To gate every run on a person instead, put
+  the job in a GitHub environment with required reviewers.
 
-Do not add `ref: ${{ github.event.pull_request.head.sha }}` to this
-workflow's checkout, and do not add build or test steps to it. Either would
-run the contributor's code with your secrets.
+Comment commands that need the head (`review`, `explain`, `ask`, `fix`,
+`steward`, `waive`) are still refused on forks. A new push reviews again,
+and so does adding a label.
+
+Do not change this workflow's checkout `ref:`, and do not add build or
+test steps to it. Either would run the contributor's code, or read their
+configuration, with your secrets.
 
 To add Vee to an existing workflow instead, check out the head with full
 history and add the action:
