@@ -86,7 +86,8 @@
             "openai-api",
             "anthropic-api",
             "gemini-api",
-            "vertex-api"
+            "vertex-api",
+            "azure-openai"
           ]
         },
         "family": {

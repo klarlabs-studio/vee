@@ -678,6 +678,52 @@ pub(crate) fn execute_openai_compatible(
     request: &ProviderRequest,
     cancellation: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<ProviderResult, String> {
+    execute_openai_compatible_for(
+        request,
+        cancellation,
+        std::env::var(AZURE_OPENAI_ENDPOINT).ok().as_deref(),
+    )
+}
+
+/// The operator's Azure OpenAI resource. An Azure credential goes only to
+/// this resource, never to one a repository's `.vee.yaml` names (ADR 0069).
+pub(crate) const AZURE_OPENAI_ENDPOINT: &str = "AZURE_OPENAI_ENDPOINT";
+
+/// Refuses to send an Azure credential to `endpoint` unless it is on the
+/// resource the operator set in `AZURE_OPENAI_ENDPOINT`: anyone can create
+/// an `*.openai.azure.com` resource, so the suffix alone does not make it
+/// the team's.
+pub(crate) fn azure_resource_pinned(
+    endpoint: &reqwest::Url,
+    operator: Option<&str>,
+) -> Result<(), String> {
+    let operator = operator
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            "an Azure credential is sent only to the resource in AZURE_OPENAI_ENDPOINT; set it to your resource's endpoint".to_string()
+        })?;
+    let operator = reqwest::Url::parse(operator)
+        .map_err(|_| "AZURE_OPENAI_ENDPOINT is not a URL".to_string())?;
+    let same = operator.scheme() == endpoint.scheme()
+        && operator.host_str().is_some()
+        && operator.host_str() == endpoint.host_str()
+        && operator.port_or_known_default() == endpoint.port_or_known_default();
+    if same {
+        Ok(())
+    } else {
+        Err(format!(
+            "the provider endpoint's Azure resource {} is not the one in AZURE_OPENAI_ENDPOINT; the Azure credential is not sent",
+            endpoint.host_str().unwrap_or_default()
+        ))
+    }
+}
+
+fn execute_openai_compatible_for(
+    request: &ProviderRequest,
+    cancellation: Option<&tokio_util::sync::CancellationToken>,
+    azure_endpoint: Option<&str>,
+) -> Result<ProviderResult, String> {
     use std::time::Duration;
     let input: serde_json::Value = serde_json::from_slice(&request.stdin)
         .map_err(|_| "invalid OpenAI-compatible provider request".to_string())?;
@@ -733,7 +779,16 @@ pub(crate) fn execute_openai_compatible(
                 .iter()
                 .any(|(key, _)| key == name)
         })
-        .map(|(_, value)| value.clone());
+        .map(|(name, value)| (name.clone(), value.clone()));
+    if token.as_ref().is_some_and(|(name, _)| {
+        [
+            vee_core::AZURE_OPENAI_API_KEY,
+            vee_core::AZURE_OPENAI_ACCESS_TOKEN,
+        ]
+        .contains(&name.as_str())
+    }) {
+        azure_resource_pinned(&endpoint, azure_endpoint)?;
+    }
     let limit = request.output_limit_bytes;
     let timeout = Duration::from_secs(request.timeout_seconds.max(1));
     let cancellation = cancellation.cloned();
@@ -759,8 +814,13 @@ pub(crate) fn execute_openai_compatible(
             .build()
             .map_err(|_| "could not initialize API provider client".to_string())?;
         let mut builder = client.post(endpoint).json(&payload);
-        if let Some(token) = token {
-            builder = builder.bearer_auth(token);
+        match token {
+            // An Azure resource key goes in its own header (ADR 0069).
+            Some((name, key)) if name == vee_core::AZURE_OPENAI_API_KEY => {
+                builder = builder.header("api-key", key);
+            }
+            Some((_, token)) => builder = builder.bearer_auth(token),
+            None => {}
         }
         let send = builder.send();
         let response = if let Some(cancel) = cancellation.as_ref() {

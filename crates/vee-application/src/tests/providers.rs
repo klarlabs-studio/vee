@@ -1726,3 +1726,115 @@ fn a_vertex_access_token_is_sent_as_the_bearer_token() {
         "{request}"
     );
 }
+
+#[test]
+fn an_azure_resource_key_goes_in_the_api_key_header_and_a_token_as_bearer() {
+    use std::io::Write;
+    let call = |name: &str, value: &str| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let request = String::from_utf8_lossy(&read_http_request(&mut stream)).into_owned();
+            let body =
+                br#"{"choices":[{"message":{"content":"{\"schema_version\":1,\"findings\":[]}"}}]}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(body).unwrap();
+            request
+        });
+        execute_openai_compatible_for(
+            &ProviderRequest {
+                kind: vee_core::ProviderKind::OpenAiCompatible,
+                executable: format!(
+                    "http://127.0.0.1:{}/openai/v1/chat/completions",
+                    address.port()
+                ),
+                args: vec![],
+                model: Some("gpt-5-review".into()),
+                working_directory: PathBuf::from("."),
+                stdin: br#"{"instructions":"Review","output_schema":{"type":"object"}}"#.to_vec(),
+                timeout_seconds: 2,
+                output_limit_bytes: 4096,
+                context_window_tokens: None,
+                max_output_tokens: None,
+                environment: vec![(name.into(), value.into())],
+                reasoning_effort: None,
+                sample: None,
+                exploration: None,
+                web_search: false,
+                mcp_servers: Vec::new(),
+            },
+            None,
+            Some(&format!("http://127.0.0.1:{}/", address.port())),
+        )
+        .unwrap();
+        server.join().unwrap().to_ascii_lowercase()
+    };
+    let keyed = call(vee_core::AZURE_OPENAI_API_KEY, "resource-key");
+    assert!(keyed.contains("api-key: resource-key"), "{keyed}");
+    assert!(!keyed.contains("authorization:"), "{keyed}");
+    let entra = call(vee_core::AZURE_OPENAI_ACCESS_TOKEN, "eyj.entra");
+    assert!(entra.contains("authorization: bearer eyj.entra"), "{entra}");
+    assert!(!entra.contains("api-key:"), "{entra}");
+}
+
+#[test]
+fn an_azure_credential_goes_only_to_the_operators_own_resource() {
+    let endpoint =
+        reqwest::Url::parse("https://team.openai.azure.com/openai/v1/chat/completions").unwrap();
+    assert!(azure_resource_pinned(&endpoint, Some("https://team.openai.azure.com/")).is_ok());
+    assert!(azure_resource_pinned(&endpoint, Some("https://TEAM.openai.azure.com")).is_ok());
+    // A repository's .vee.yaml naming someone else's resource on Azure's
+    // own suffix gets no credential.
+    let attacker =
+        reqwest::Url::parse("https://attacker.openai.azure.com/openai/v1/chat/completions")
+            .unwrap();
+    let error =
+        azure_resource_pinned(&attacker, Some("https://team.openai.azure.com/")).unwrap_err();
+    assert!(error.contains("attacker.openai.azure.com"), "{error}");
+    let error = azure_resource_pinned(&endpoint, None).unwrap_err();
+    assert!(error.contains("AZURE_OPENAI_ENDPOINT"), "{error}");
+    assert!(azure_resource_pinned(&endpoint, Some("http://team.openai.azure.com/")).is_err());
+    assert!(azure_resource_pinned(&endpoint, Some("not a url")).is_err());
+}
+
+#[test]
+fn an_unpinned_azure_resource_is_refused_before_any_request() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let request = ProviderRequest {
+        kind: vee_core::ProviderKind::OpenAiCompatible,
+        executable: format!("http://127.0.0.1:{port}/openai/v1/chat/completions"),
+        args: vec![],
+        model: Some("gpt-5-review".into()),
+        working_directory: PathBuf::from("."),
+        stdin: br#"{"instructions":"Review","output_schema":{"type":"object"}}"#.to_vec(),
+        timeout_seconds: 2,
+        output_limit_bytes: 4096,
+        context_window_tokens: None,
+        max_output_tokens: None,
+        environment: vec![(vee_core::AZURE_OPENAI_API_KEY.into(), "resource-key".into())],
+        reasoning_effort: None,
+        sample: None,
+        exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
+    };
+    let error =
+        execute_openai_compatible_for(&request, None, Some("https://team.openai.azure.com/"))
+            .unwrap_err();
+    assert!(
+        error.contains("not the one in AZURE_OPENAI_ENDPOINT"),
+        "{error}"
+    );
+    assert!(
+        listener.accept().is_err(),
+        "nothing was sent to the unpinned resource"
+    );
+}

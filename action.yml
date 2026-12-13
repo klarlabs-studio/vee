@@ -10,10 +10,13 @@ branding:
 inputs:
   provider:
     description: >-
-      Model provider: anthropic-api, openai-api, gemini-api or vertex-api. For
-      vertex-api, pass an access token from google-github-actions/auth as
-      api-key; GOOGLE_CLOUD_PROJECT (which that action exports) and,
-      optionally, GOOGLE_CLOUD_LOCATION (default global) pick the endpoint.
+      Model provider: anthropic-api, openai-api, gemini-api, vertex-api or
+      azure-openai. For vertex-api, pass an access token from
+      google-github-actions/auth as api-key; GOOGLE_CLOUD_PROJECT (which that
+      action exports) and, optionally, GOOGLE_CLOUD_LOCATION (default global)
+      pick the endpoint. For azure-openai, pass the resource key as api-key,
+      the deployment name as model, and set AZURE_OPENAI_ENDPOINT (such as
+      https://<resource>.openai.azure.com) in the step's env.
     required: true
   model:
     description: The model to review with.
@@ -142,7 +145,8 @@ runs:
           openai-api) export OPENAI_API_KEY="$VEE_API_KEY" ;;
           gemini-api) export GEMINI_API_KEY="$VEE_API_KEY" ;;
           vertex-api) export GOOGLE_VERTEX_ACCESS_TOKEN="$VEE_API_KEY" ;;
-          *) echo "::error::provider must be anthropic-api, openai-api, gemini-api or vertex-api." >&2; exit 2 ;;
+          azure-openai) export AZURE_OPENAI_API_KEY="$VEE_API_KEY" ;;
+          *) echo "::error::provider must be anthropic-api, openai-api, gemini-api, vertex-api or azure-openai." >&2; exit 2 ;;
         esac
         unset VEE_API_KEY
         vee init --provider "$VEE_PROVIDER" --model "$VEE_MODEL" --effort "$VEE_EFFORT" --no-input || exit 2

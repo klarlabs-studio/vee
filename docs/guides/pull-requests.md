@@ -94,6 +94,38 @@ set `GOOGLE_CLOUD_PROJECT`, then run
 `vee init --provider vertex-api --model google/gemini-2.5-pro`. The token
 lasts an hour.
 
+### Azure OpenAI and Foundry
+
+To review with a model deployment on Azure OpenAI or Microsoft Foundry,
+pass the resource key, the deployment name and the resource endpoint
+([ADR 0069](../adr/0069-azure-openai-through-the-v1-api.md)):
+
+```yaml
+- uses: klarlabs-studio/vee@v0.2.0
+  env:
+    AZURE_OPENAI_ENDPOINT: https://<resource>.openai.azure.com
+  with:
+    provider: azure-openai
+    model: <deployment-name>
+    api-key: ${{ secrets.AZURE_OPENAI_API_KEY }}
+```
+
+Vee calls the v1 API, `https://<resource>.openai.azure.com/openai/v1/chat/completions`.
+`.services.ai.azure.com` and `.cognitiveservices.azure.com` resources work
+too. The key goes in the `api-key` header, and only to the resource in
+`AZURE_OPENAI_ENDPOINT`. That variable comes from the job's or machine's
+environment, never from `.vee.yaml`. A provider whose endpoint names any
+other resource gets no credential, even another `*.openai.azure.com` one,
+because anyone can create such a resource. So set
+`AZURE_OPENAI_ENDPOINT` wherever Vee runs with an Azure credential.
+To use Microsoft Entra ID instead of a key, set `AZURE_OPENAI_ACCESS_TOKEN`
+to a token for `https://cognitiveservices.azure.com`, for example from
+`az account get-access-token --resource https://cognitiveservices.azure.com --query accessToken -o tsv`.
+Vee sends it as a bearer token. On a machine, set `AZURE_OPENAI_ENDPOINT`
+and one of the two, then run
+`vee init --provider azure-openai --model <deployment-name>`. The model
+deployment must support structured outputs.
+
 The workflow `vee init --ci github` writes also answers commands in pull
 request comments; see [Commands in comments](#commands-in-comments).
 
