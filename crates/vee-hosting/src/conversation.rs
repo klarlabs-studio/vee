@@ -168,6 +168,28 @@ pub enum ReplyTarget {
     Thread { comment_id: String },
 }
 
+/// A pull request's title and description, as the host holds them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequestText {
+    pub title: String,
+    /// The description; empty when there is none.
+    pub body: String,
+    /// The pull request's head commit now, when the host says.
+    pub head_oid: Option<String>,
+}
+
+/// A change to a pull request's title, description or both. `None` leaves
+/// that part as it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PullRequestTextUpdate {
+    pub title: Option<String>,
+    pub body: Option<String>,
+}
+
+/// The longest description Vee writes to GitHub, below its 65,536-character
+/// limit.
+pub const MAX_PULL_REQUEST_BODY_CHARS: usize = 65_000;
+
 pub trait PullRequestConversationProvider: Send + Sync {
     /// Every comment on the pull request, in the main conversation and in
     /// review threads. Fails rather than return a partial list.
@@ -272,6 +294,27 @@ pub trait PullRequestConversationProvider: Send + Sync {
         comment_id: &str,
         resolved: bool,
     ) -> Result<(), HostingError>;
+
+    /// The pull request's title and description, unbounded, so a rewrite
+    /// can keep the author's text byte for byte. Hosts without it say so.
+    fn pull_request_text(
+        &self,
+        _pull_request: &PullRequestRef,
+    ) -> Result<PullRequestText, HostingError> {
+        Err(HostingError::InvalidResponse(
+            "this host does not let Vee read the pull request's description".into(),
+        ))
+    }
+    /// Replace the pull request's title, description or both.
+    fn update_pull_request_text(
+        &self,
+        _pull_request: &PullRequestRef,
+        _update: &PullRequestTextUpdate,
+    ) -> Result<(), HostingError> {
+        Err(HostingError::InvalidResponse(
+            "this host does not let Vee write the pull request's description".into(),
+        ))
+    }
 
     /// The thumbs-up and thumbs-down reactions on a review thread comment.
     /// Hosts without reactions report none.
