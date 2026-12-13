@@ -3404,6 +3404,27 @@ policy_profiles:
     }
 
     #[test]
+    fn a_budgeted_review_sends_one_request_per_reviewer_whatever_the_configuration() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        std::fs::write(
+            &file,
+            "version: 1\nproviders:\n  local: { kind: ollama_native, endpoint: 'http://127.0.0.1:11434', model: m, egress: local, context_window_tokens: 8192, max_input_tokens: 4096 }\nreviewers:\n  plain: { provider: local, instructions_file: r.md, samples: 5 }\n  kept: { provider: local, instructions_file: r.md, samples: 5, sample_quorum: 4, min_effort: low }\n  focused: { provider: local, instructions_file: r.md, strategy: focused, effort: high }\n",
+        )
+        .unwrap();
+        let mut config = RepositoryConfig::load_with_provider_defaults(&file, None).unwrap();
+        config.limit_to_one_request_per_reviewer();
+        // The effort a fork review applies afterwards must not undo it.
+        config.override_review_effort(ReviewEffort::Low);
+        for (name, reviewer) in &config.reviewers {
+            assert!(reviewer.enabled, "{name}");
+            assert_eq!(reviewer.sample_count(), 1, "{name}");
+            assert_eq!(reviewer.effective_sample_quorum(), 1, "{name}");
+            assert!(reviewer.strategy.is_whole_change(), "{name}");
+        }
+    }
+
+    #[test]
     fn an_automatic_machine_effort_waits_for_the_change_and_then_applies_like_a_fixed_one() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(".vee.yaml");
@@ -3655,6 +3676,74 @@ policy_profiles:
     }
 
     #[test]
+    fn bedrock_providers_reach_only_a_regional_bedrock_endpoint_with_aws_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let load = |provider: &str| {
+            std::fs::write(
+                &file,
+                format!("version: 1\nproviders:\n  aws:\n    kind: bedrock\n{provider}"),
+            )
+            .unwrap();
+            RepositoryConfig::load(&file)
+        };
+        let valid = "    endpoint: https://bedrock-runtime.eu-central-1.amazonaws.com\n    model: eu.anthropic.claude-sonnet-4-5-v1:0\n    env_allowlist: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN]\n";
+        let config = load(valid).unwrap();
+        assert_eq!(config.providers["aws"].kind, ProviderKind::Bedrock);
+        // The output cap reaches Bedrock as maxTokens.
+        let capped = load(&format!("{valid}    max_output_tokens: 4096\n")).unwrap();
+        assert_eq!(capped.providers["aws"].max_output_tokens, Some(4096));
+        assert_eq!(
+            bedrock_region("https://bedrock-runtime.cn-north-1.amazonaws.com.cn").as_deref(),
+            Some("cn-north-1")
+        );
+        assert_eq!(
+            bedrock_region("https://bedrock-runtime.eu-central-1.amazonaws.com").as_deref(),
+            Some("eu-central-1")
+        );
+        assert_eq!(
+            bedrock_region("https://bedrock-runtime-fips.us-gov-west-1.amazonaws.com/").as_deref(),
+            Some("us-gov-west-1")
+        );
+        for (endpoint, why) in [
+            (
+                "https://evil.example.com",
+                "regional Bedrock runtime endpoint",
+            ),
+            (
+                "https://bedrock-runtime.eu-central-1.amazonaws.com.evil.com",
+                "regional Bedrock runtime endpoint",
+            ),
+            (
+                "http://bedrock-runtime.eu-central-1.amazonaws.com",
+                "regional Bedrock runtime endpoint",
+            ),
+            (
+                "https://bedrock-runtime.eu-central-1.amazonaws.com/model",
+                "regional Bedrock runtime endpoint",
+            ),
+        ] {
+            let error = load(&valid.replace(
+                "https://bedrock-runtime.eu-central-1.amazonaws.com",
+                endpoint,
+            ))
+            .unwrap_err();
+            assert!(error.contains(why), "{endpoint}: {error}");
+        }
+        let error = load(&valid.replace("AWS_SESSION_TOKEN", "GITHUB_TOKEN")).unwrap_err();
+        assert!(error.contains("AWS_ACCESS_KEY_ID"), "{error}");
+        let error = load(&valid.replace(", AWS_SECRET_ACCESS_KEY", "")).unwrap_err();
+        assert!(error.contains("AWS_SECRET_ACCESS_KEY"), "{error}");
+        let error = load(&valid.replace("    model: eu.anthropic.claude-sonnet-4-5-v1:0\n", ""))
+            .unwrap_err();
+        assert!(error.contains("requires a model"), "{error}");
+        let error = load(&format!("{valid}    egress: local\n")).unwrap_err();
+        assert!(error.contains("network egress"), "{error}");
+        let error = load(&format!("{valid}    reasoning_effort: high\n")).unwrap_err();
+        assert!(error.contains("reasoning_effort"), "{error}");
+    }
+
+    #[test]
     fn a_vertex_token_reaches_only_a_vertex_openai_endpoint() {
         let parse = |text: &str| vertex_endpoint(&url::Url::parse(text).unwrap());
         assert_eq!(
@@ -3689,6 +3778,61 @@ policy_profiles:
         assert!(load("https://api.openai.com/v1/chat/completions")
             .unwrap_err()
             .contains("only to a Vertex AI endpoint"));
+    }
+
+    #[test]
+    fn azure_credentials_reach_only_an_azure_openai_v1_endpoint() {
+        let parse = |text: &str| azure_openai_endpoint(&url::Url::parse(text).unwrap());
+        for (endpoint, resource) in [
+            (
+                "https://acme-ai.openai.azure.com/openai/v1/chat/completions",
+                "acme-ai",
+            ),
+            (
+                "https://acme.services.ai.azure.com/openai/v1/chat/completions",
+                "acme",
+            ),
+            (
+                "https://acme.cognitiveservices.azure.com/openai/v1/chat/completions",
+                "acme",
+            ),
+        ] {
+            assert_eq!(parse(endpoint).as_deref(), Some(resource), "{endpoint}");
+        }
+        for bad in [
+            "http://acme.openai.azure.com/openai/v1/chat/completions",
+            "https://acme.openai.azure.com.evil.com/openai/v1/chat/completions",
+            "https://openai.azure.com/openai/v1/chat/completions",
+            "https://a.b.openai.azure.com/openai/v1/chat/completions",
+            "https://acme.openai.azure.com/openai/deployments/x/chat/completions",
+            "https://acme.openai.azure.com/openai/v1/chat/completions?api-version=preview",
+            "https://acme.openai.azure.com:8443/openai/v1/chat/completions",
+        ] {
+            assert_eq!(parse(bad), None, "{bad}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let load = |endpoint: &str, key: &str| {
+            std::fs::write(
+                &file,
+                format!("version: 1\nproviders:\n  azure:\n    kind: openai_compatible\n    endpoint: {endpoint}\n    model: gpt-5-deployment\n    env_allowlist: [{key}]\n"),
+            )
+            .unwrap();
+            RepositoryConfig::load(&file)
+        };
+        let azure = "https://acme.openai.azure.com/openai/v1/chat/completions";
+        load(azure, "AZURE_OPENAI_API_KEY").unwrap();
+        load(azure, "AZURE_OPENAI_ACCESS_TOKEN").unwrap();
+        assert!(load(
+            "https://api.openai.com/v1/chat/completions",
+            "AZURE_OPENAI_API_KEY"
+        )
+        .unwrap_err()
+        .contains("only to an Azure OpenAI endpoint"));
+        assert!(
+            load(azure, "ANTHROPIC_API_KEY").is_err(),
+            "other vendors' keys stay bound"
+        );
     }
 
     #[test]
@@ -4554,6 +4698,9 @@ pub enum ProviderKind {
     #[serde(rename = "openai_compatible")]
     OpenAiCompatible,
     OllamaNative,
+    /// Amazon Bedrock's Converse API, signed with AWS credentials from the
+    /// environment (ADR 0067).
+    Bedrock,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -5048,12 +5195,107 @@ fn validate_work_items(tracker: &WorkItemsConfig) -> Result<(), String> {
 /// API key environment variables an HTTP provider may forward, with the vendor
 /// host each key is bound to. `OPENAI_API_KEY` is also the conventional key for
 /// self-hosted OpenAI-compatible servers, so it is not host-bound.
+/// The variables a Bedrock provider may forward: the standard AWS
+/// credential variables, sent only to a Bedrock runtime endpoint.
+pub const BEDROCK_CREDENTIAL_VARIABLES: [&str; 3] = [
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+];
+
+/// The region of a Bedrock runtime endpoint: an HTTPS URL whose host is
+/// `bedrock-runtime[-fips].<region>.amazonaws.com` (or `.amazonaws.com.cn`)
+/// and whose path is empty. `None` for anything else, so credentials never
+/// go to another host.
+pub fn bedrock_region(endpoint: &str) -> Option<String> {
+    let url = url::Url::parse(endpoint).ok()?;
+    if url.scheme() != "https"
+        || !matches!(url.path(), "" | "/")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let Some(url::Host::Domain(host)) = url.host() else {
+        return None;
+    };
+    let rest = host
+        .strip_prefix("bedrock-runtime-fips.")
+        .or_else(|| host.strip_prefix("bedrock-runtime."))?;
+    let region = rest
+        .strip_suffix(".amazonaws.com")
+        .or_else(|| rest.strip_suffix(".amazonaws.com.cn"))?;
+    let valid = !region.is_empty()
+        && region.len() <= 32
+        && region
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && region.contains('-');
+    valid.then(|| region.to_owned())
+}
+
+fn validate_bedrock_provider(id: &str, provider: &ProviderConfig) -> Result<(), String> {
+    let endpoint = provider.endpoint.as_deref().unwrap_or_default();
+    if bedrock_region(endpoint).is_none() {
+        return Err(format!(
+            "provider {id} bedrock needs endpoint: a regional Bedrock runtime endpoint such as https://bedrock-runtime.us-east-1.amazonaws.com"
+        ));
+    }
+    if provider.egress != ProviderEgress::Network {
+        return Err(format!("provider {id} bedrock requires network egress"));
+    }
+    if provider
+        .model
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .is_empty()
+    {
+        return Err(format!(
+            "provider {id} bedrock requires a model (a model ID or inference profile ID)"
+        ));
+    }
+    if !provider.executable.is_empty()
+        || !provider.args.is_empty()
+        || !provider.version_args.is_empty()
+    {
+        return Err(format!(
+            "provider {id} bedrock does not accept executable arguments"
+        ));
+    }
+    if provider.reasoning_effort.is_some() {
+        return Err(format!(
+            "provider {id} reasoning_effort is only valid for claude_cli, codex_cli, openai_compatible and ollama_native"
+        ));
+    }
+    let allowed = provider
+        .env_allowlist
+        .iter()
+        .all(|name| BEDROCK_CREDENTIAL_VARIABLES.contains(&name.as_str()));
+    let has = |name: &str| provider.env_allowlist.iter().any(|entry| entry == name);
+    if !allowed || !has("AWS_ACCESS_KEY_ID") || !has("AWS_SECRET_ACCESS_KEY") {
+        return Err(format!(
+            "provider {id} bedrock needs env_allowlist: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY], optionally with AWS_SESSION_TOKEN, and nothing else"
+        ));
+    }
+    if provider.timeout_seconds == 0 {
+        return Err(format!("provider {id} requires a positive timeout"));
+    }
+    Ok(())
+}
+
 pub const PROVIDER_API_KEYS: &[(&str, Option<&str>)] = &[
     ("OPENAI_API_KEY", None),
     ("ANTHROPIC_API_KEY", Some("api.anthropic.com")),
     ("GEMINI_API_KEY", Some("generativelanguage.googleapis.com")),
     // Bound by `vertex_endpoint`, not by this host alone (ADR 0068).
     (VERTEX_ACCESS_TOKEN, Some("aiplatform.googleapis.com")),
+    // Bound by `azure_openai_endpoint`, not by this host alone (ADR 0069).
+    (AZURE_OPENAI_API_KEY, Some("openai.azure.com")),
+    (AZURE_OPENAI_ACCESS_TOKEN, Some("openai.azure.com")),
 ];
 
 /// A short-lived Google Cloud OAuth access token for Vertex AI, as
@@ -5098,6 +5340,46 @@ pub fn vertex_endpoint(endpoint: &url::Url) -> Option<(String, String)> {
         .then(|| ((*project).to_owned(), (*location).to_owned()))
 }
 
+/// An Azure OpenAI or Foundry resource key, sent in the `api-key` header.
+pub const AZURE_OPENAI_API_KEY: &str = "AZURE_OPENAI_API_KEY";
+/// A Microsoft Entra ID access token for Azure OpenAI or Foundry, sent as a
+/// bearer token.
+pub const AZURE_OPENAI_ACCESS_TOKEN: &str = "AZURE_OPENAI_ACCESS_TOKEN";
+
+/// The resource of an Azure OpenAI v1 chat endpoint,
+/// `https://<resource>.{openai.azure.com,services.ai.azure.com,cognitiveservices.azure.com}/openai/v1/chat/completions`,
+/// or `None` for anything else, so an Azure credential never goes to
+/// another host or API.
+pub fn azure_openai_endpoint(endpoint: &url::Url) -> Option<String> {
+    if endpoint.scheme() != "https"
+        || endpoint.port().is_some()
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+        || endpoint.path() != "/openai/v1/chat/completions"
+    {
+        return None;
+    }
+    let Some(url::Host::Domain(host)) = endpoint.host() else {
+        return None;
+    };
+    let resource = [
+        ".openai.azure.com",
+        ".services.ai.azure.com",
+        ".cognitiveservices.azure.com",
+    ]
+    .iter()
+    .find_map(|suffix| host.strip_suffix(suffix))?;
+    let valid = (2..=64).contains(&resource.len())
+        && resource
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && !resource.starts_with('-')
+        && !resource.ends_with('-');
+    valid.then(|| resource.to_owned())
+}
+
 /// A repository configuration must not be able to route a vendor credential to an
 /// arbitrary endpoint, so vendor keys are accepted only for their vendor's HTTPS host.
 fn validate_api_key_binding(id: &str, names: &[String], endpoint: &url::Url) -> Result<(), String> {
@@ -5120,6 +5402,14 @@ fn validate_api_key_binding(id: &str, names: &[String], endpoint: &url::Url) -> 
         if vertex_endpoint(endpoint).is_none() {
             return Err(format!(
                 "provider {id}: {name} is forwarded only to a Vertex AI endpoint https://<location>-aiplatform.googleapis.com/v1/projects/<project>/locations/<location>/endpoints/openapi/chat/completions"
+            ));
+        }
+        return Ok(());
+    }
+    if *name == AZURE_OPENAI_API_KEY || *name == AZURE_OPENAI_ACCESS_TOKEN {
+        if azure_openai_endpoint(endpoint).is_none() {
+            return Err(format!(
+                "provider {id}: {name} is forwarded only to an Azure OpenAI endpoint https://<resource>.openai.azure.com/openai/v1/chat/completions (or .services.ai.azure.com, .cognitiveservices.azure.com)"
             ));
         }
         return Ok(());
@@ -5181,6 +5471,19 @@ impl RepositoryConfig {
             {
                 reviewer.effort = Some(effort);
             }
+        }
+    }
+
+    /// Hold every reviewer to one model request per review, for a review
+    /// with a hard token budget: one sample, and the whole change in one
+    /// request instead of one per file. Configured `samples`, `sample_quorum`
+    /// and `strategy` are replaced, including those of reviewers with
+    /// `min_effort`, which a later effort override leaves alone.
+    pub fn limit_to_one_request_per_reviewer(&mut self) {
+        for reviewer in self.reviewers.values_mut() {
+            reviewer.samples = Some(1);
+            reviewer.sample_quorum = None;
+            reviewer.strategy = ReviewStrategy::WholeChange;
         }
     }
 
@@ -5347,9 +5650,14 @@ impl RepositoryConfig {
                     "providers.{id}.max_output_tokens must be in 1..=131072"
                 ));
             }
-            if provider.max_output_tokens.is_some() && provider.kind != ProviderKind::OllamaNative {
+            if provider.max_output_tokens.is_some()
+                && !matches!(
+                    provider.kind,
+                    ProviderKind::OllamaNative | ProviderKind::Bedrock
+                )
+            {
                 return Err(format!(
-                    "provider {id} max_output_tokens is only valid for ollama_native"
+                    "provider {id} max_output_tokens is only valid for ollama_native and bedrock"
                 ));
             }
             if provider.reasoning_effort.is_some()
@@ -5586,6 +5894,13 @@ impl RepositoryConfig {
                         "provider {id} pricing for model {model:?} must use a non-empty model name and finite non-negative USD per million token rates"
                     ));
                 }
+            }
+            if provider.kind == ProviderKind::Bedrock {
+                validate_bedrock_provider(id, provider)?;
+                if config.offline {
+                    return Err(format!("offline mode rejects network provider {id}; configure a local provider explicitly"));
+                }
+                continue;
             }
             if provider.kind == ProviderKind::OpenAiCompatible
                 || provider.kind == ProviderKind::OllamaNative

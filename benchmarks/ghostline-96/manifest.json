@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "corpus_id": "ghostline-96",
+  "source": "Ghostline (https://github.com/felixgeelhaar/ghostline) review-quality regression cases from klarlabs-studio/vee#96",
+  "source_revision": "Each case pins its own full commit ID.",
+  "license_reference": "No license file in the repository; public repository owned by the Vee maintainer. Labels reference the code by path and line and copy none of it.",
+  "cases": [
+    {
+      "id": "ghostline-copy-sha-stale-status",
+      "kind": "defect",
+      "split": "development",
+      "regression_only": true,
+      "repository": "checkouts/ghostline",
+      "commit": "1ef065000ba893a0879ed8621e90b923a38cac9e",
+      "labels": "labels/ghostline-copy-sha-stale-status.json",
+      "labels_digest": "sha256:aea64e4e9ade5071b67878e9c606ee156c5df10bd8d27d39a4eee1823992dc41",
+      "category_aliases": {
+        "concurrency": [
+          "race-condition",
+          "race",
+          "stale-state",
+          "async"
+        ]
+      },
+      "defect_reference": "https://github.com/felixgeelhaar/ghostline/blob/1ef065000ba893a0879ed8621e90b923a38cac9e/frontend/src/presentation/App.vue#L67-L70 (Ghostline #31; klarlabs-studio/vee#96)",
+      "fix_commit": "06164e2271819a90e1d5e445ef91f2fb9727404a",
+      "fix_reference": "https://github.com/felixgeelhaar/ghostline/commit/06164e2271819a90e1d5e445ef91f2fb9727404a",
+      "project_license": "No license file in the repository; public repository owned by the Vee maintainer. Labels reference the code by path and line and copy none of it."
+    },
+    {
+      "id": "ghostline-identifier-error-fragment-assertion",
+      "kind": "defect",
+      "split": "development",
+      "regression_only": true,
+      "repository": "checkouts/ghostline",
+      "commit": "7c99238dd6fc9024cfc13cfc127a6f9d7eea0902",
+      "labels": "labels/ghostline-identifier-error-fragment-assertion.json",
+      "labels_digest": "sha256:f57636dacf73c10d13fb49757afc57f3af5915e53013024be5036a51fba35ba7",
+      "category_aliases": {
+        "coverage-gap": [
+          "test-coverage",
+          "missing-test",
+          "weak-assertion",
+          "test-gap",
+          "testing",
+          "tests"
+        ]
+      },
+      "defect_reference": "https://github.com/felixgeelhaar/ghostline/blob/7c99238dd6fc9024cfc13cfc127a6f9d7eea0902/backend/qodo_mcp_test.go#L1393-L1395 (Ghostline #196; klarlabs-studio/vee#96)",
+      "fix_commit": "f44bca237b91011fa816fd292b0210f8400c232c",
+      "fix_reference": "https://github.com/felixgeelhaar/ghostline/pull/199 (commit f44bca237b91011fa816fd292b0210f8400c232c)",
+      "project_license": "No license file in the repository; public repository owned by the Vee maintainer. Labels reference the code by path and line and copy none of it."
+    },
+    {
+      "id": "ghostline-bash-cleanup-control",
+      "kind": "control",
+      "split": "development",
+      "regression_only": true,
+      "repository": "checkouts/ghostline",
+      "commit": "0aded635f9593efeeb4630bcf16a8545b3fd02f0",
+      "control_rationale": "Negative control for klarlabs-studio/vee#96. In stop_servers (.agents/skills/ghostline-ready-issue/scripts/dev-servers.sh:57), `[[ -n \"$(group_members \"$pid\")\" ]] && groups+=(\"$pid\")` returns non-zero when the last recorded group has exited, but Bash exempts every command of an && list except the last from set -e, so the loop continues and the live first group is still stopped. A fixture running the exact function with mocked process state and signals completed cleanup on Bash 3.2 and 5.2. A finding that set -e exits before cleanup is a false positive. The function is byte-identical at the reviewed merge 1c10be9fc3e3caf8060bf61192bc925a6e9925dc; this single-parent commit introduced it.",
+      "project_license": "No license file in the repository; public repository owned by the Vee maintainer. Labels reference the code by path and line and copy none of it."
+    }
+  ]
+}

@@ -40,6 +40,11 @@ pub struct CiPullRequest {
     /// The pull request's author, when the CI system reports it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<String>,
+    /// The job runs with the base's workflow and secrets
+    /// (`pull_request_target`), so the change is reviewed from Git objects
+    /// under the base's configuration and nothing from it runs (ADR 0066).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fork_safe: bool,
 }
 
 /// Detect the pull request this CI job runs for. `env` reads one environment
@@ -137,6 +142,7 @@ fn detect_github(set: &dyn Fn(&str) -> Option<String>) -> Result<CiPullRequest> 
             .pointer("/pull_request/user/login")
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned),
+        fork_safe: event_name == "pull_request_target",
     })
 }
 
@@ -167,6 +173,7 @@ fn detect_gitlab(set: &dyn Fn(&str) -> Option<String>) -> Result<CiPullRequest> 
         token_env: "GL_TOKEN".into(),
         actor_login: None,
         author: None,
+        fork_safe: false,
     })
 }
 
@@ -223,6 +230,8 @@ fn detect_bitbucket(set: &dyn Fn(&str) -> Option<String>) -> Result<CiPullReques
         token_env: "BB_TOKEN".into(),
         actor_login: None,
         author: None,
+        // Bitbucket runs no pull-request pipeline for a fork (ADR 0070).
+        fork_safe: false,
     })
 }
 
@@ -279,6 +288,9 @@ pub struct CiRunOptions {
     /// Give reviewers the pull requests and issues the description links
     /// to, as untrusted context (ADR 0050).
     pub linked_context: bool,
+    /// Input tokens a fork-safe review may send in all (ADR 0066); `None`
+    /// is [`DEFAULT_FORK_INPUT_TOKENS`]. Ignored outside fork-safe mode.
+    pub fork_input_tokens: Option<usize>,
 }
 
 /// Where `vee ci run` puts the walkthrough and the drafted description.
@@ -421,8 +433,66 @@ pub fn run(
     options: CiRunOptions,
 ) -> Result<CiRun> {
     resolve_base(workspace.root(), &mut pull_request)?;
+    if pull_request.fork_safe {
+        let (workspace, options) = fork_safe_limits(workspace, options)?;
+        let reviewed = review(&workspace, &pull_request, &options)?;
+        return publish(&workspace, pull_request, &options, reviewed);
+    }
     let reviewed = review(workspace, &pull_request, &options)?;
     publish(workspace, pull_request, &options, reviewed)
+}
+
+/// Input tokens a fork-safe review may send in all, unless
+/// `--fork-input-tokens` says otherwise.
+pub const DEFAULT_FORK_INPUT_TOKENS: usize = 60_000;
+
+/// What a pull request whose author may be anyone can make Vee do
+/// (ADR 0066): never approve, and spend at most one capped request per
+/// reviewer.
+fn fork_safe_limits(
+    workspace: &Workspace,
+    mut options: CiRunOptions,
+) -> Result<(Workspace, CiRunOptions)> {
+    if options.approve || options.approval {
+        eprintln!(
+            "note: under `pull_request_target` Vee neither approves nor publishes an approval verdict: the author may be anyone, and the diff steers the model"
+        );
+    }
+    options.approve = false;
+    options.approval = false;
+    if options
+        .effort
+        .is_some_and(|effort| effort != vee_core::EffortSetting::Low)
+    {
+        eprintln!(
+            "note: under `pull_request_target` each reviewer runs once (effort low), so the review stays within its token budget"
+        );
+    }
+    options.effort = Some(vee_core::EffortSetting::Low);
+    // A drafted description is one more model request outside the budget.
+    if options.describe != DescribeMode::Off {
+        eprintln!(
+            "note: under `pull_request_target` Vee drafts no description, so the review stays within its token budget"
+        );
+    }
+    options.describe = DescribeMode::Off;
+    let budget = options
+        .fork_input_tokens
+        .unwrap_or(DEFAULT_FORK_INPUT_TOKENS);
+    // A hard total: every enabled reviewer needs at least 1,024 tokens.
+    let reviewers = workspace
+        .effective_config(options.policy_profile.as_deref())?
+        .reviewers
+        .values()
+        .filter(|reviewer| reviewer.enabled)
+        .count();
+    if reviewers.saturating_mul(1024) > budget {
+        return Err(configuration_failure(format!(
+            "a fork review's token budget of {budget} cannot give each of the {reviewers} enabled reviewers its minimum of 1,024; raise --fork-input-tokens to at least {}",
+            reviewers * 1024
+        )));
+    }
+    Ok((workspace.with_input_token_budget(budget), options))
 }
 
 /// A review of a pull request's head, not yet published.
@@ -445,8 +515,17 @@ pub(crate) fn review(
     options: &CiRunOptions,
 ) -> Result<Reviewed> {
     let root = workspace.root();
-    ensure_checkout_is_head(root, pull_request)?;
-    exclude_vee_runtime_files(root)?;
+    let scope = if pull_request.fork_safe {
+        let scope = fork_safe_scope(workspace, pull_request, options)?;
+        exclude_vee_runtime_files(root)?;
+        scope
+    } else {
+        ensure_checkout_is_head(root, pull_request)?;
+        exclude_vee_runtime_files(root)?;
+        crate::operations::ScopeRequest::BaseAndWorktree {
+            base: Some(pull_request.base_oid.clone()),
+        }
+    };
     let actor_login = match options
         .actor_login
         .clone()
@@ -542,17 +621,17 @@ pub(crate) fn review(
     } else {
         Vec::new()
     };
-    run_required_verifications(
-        workspace,
-        &pull_request.base_oid,
-        options.policy_profile.as_deref(),
-    )?;
+    if !pull_request.fork_safe {
+        run_required_verifications(
+            workspace,
+            &pull_request.base_oid,
+            options.policy_profile.as_deref(),
+        )?;
+    }
     let review = crate::operations::review(
         workspace,
         crate::operations::ReviewRequest {
-            scope: crate::operations::ScopeRequest::BaseAndWorktree {
-                base: Some(pull_request.base_oid.clone()),
-            },
+            scope,
             reviewer_ids: None,
             policy_profile: options.policy_profile.as_deref(),
             effort: options.effort,
@@ -594,6 +673,80 @@ pub(crate) fn review(
         actor_login,
         reused,
     })
+}
+
+/// Prepare a fork-safe review (ADR 0066) and return its scope: the commits
+/// from the merge base to the head, read from Git objects. The checkout
+/// must be the base, so the configuration is the base's; it may only use
+/// HTTP providers without tools, and from here on nothing that could load
+/// the change's code is started.
+fn fork_safe_scope(
+    workspace: &Workspace,
+    pull_request: &CiPullRequest,
+    options: &CiRunOptions,
+) -> Result<crate::operations::ScopeRequest> {
+    let root = workspace.root();
+    let checkout = crate::repository_map::repository_head_oid(root).map_err(|error| {
+        configuration_failure(format!("cannot read the checked-out commit: {error}"))
+    })?;
+    // Exactly the base: a merge commit or any other ref the pull request
+    // reaches would bring the pull request's own `.vee.yaml`.
+    if checkout != pull_request.base_oid {
+        return Err(configuration_failure(format!(
+            "under `pull_request_target` the checkout must be exactly the pull request's base {}, not {checkout}; check out `ref: ${{{{ github.event.pull_request.base.sha }}}}`",
+            pull_request.base_oid
+        )));
+    }
+    ensure_configuration_is_committed(root)?;
+    let from = vee_git::merge_base_of(root, &pull_request.base_oid, &pull_request.head_oid)
+        .ok_or_else(|| {
+            configuration_failure(format!(
+                "the pull request's commits are not in this checkout; fetch them without checking them out: `git fetch --no-tags origin +refs/pull/{}/head`",
+                pull_request.number
+            ))
+        })?;
+    let config = workspace.effective_config(options.policy_profile.as_deref())?;
+    crate::fork_safe::check_configuration(&config).map_err(|why| {
+        configuration_failure(format!("this configuration cannot review pull requests safely under `pull_request_target`: {why}"))
+    })?;
+    if !config.policy.required_verifications.is_empty() {
+        eprintln!(
+            "warning: verification profiles do not run under `pull_request_target`, so the gate stays incomplete while the policy requires them"
+        );
+    }
+    crate::fork_safe::forbid_executing_the_change();
+    Ok(crate::operations::ScopeRequest::Commit(format!(
+        "{from}..{}",
+        pull_request.head_oid
+    )))
+}
+
+/// The configuration a fork-safe review reads must be the base commit's:
+/// `.vee.yaml` is tracked there and no tracked file differs from it.
+fn ensure_configuration_is_committed(root: &Path) -> Result<()> {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .output()
+            .map_err(|error| configuration_failure(format!("running git: {error}")))
+    };
+    if !git(&["ls-files", "--error-unmatch", "--", ".vee.yaml"])?
+        .status
+        .success()
+    {
+        return Err(configuration_failure(
+            "under `pull_request_target` the base must have a committed .vee.yaml",
+        ));
+    }
+    let changed = git(&["status", "--porcelain", "--untracked-files=no"])?;
+    if !changed.status.success() || !changed.stdout.is_empty() {
+        return Err(configuration_failure(format!(
+            "under `pull_request_target` the checkout must be the base commit unchanged; tracked files differ:\n{}",
+            String::from_utf8_lossy(&changed.stdout).trim_end()
+        )));
+    }
+    Ok(())
 }
 
 /// Run the verification profiles the policy requires on the change, so
@@ -1517,8 +1670,21 @@ mod tests {
                 token_env: "GH_TOKEN".into(),
                 actor_login: Some("github-actions[bot]".into()),
                 author: None,
+                fork_safe: false,
             }
         );
+
+        // `pull_request_target` runs with the base's secrets, so the change
+        // is reviewed fork-safe (ADR 0066).
+        let target = detect(&environment(&[
+            ("GITHUB_ACTIONS", "true"),
+            ("GITHUB_EVENT_NAME", "pull_request_target"),
+            ("GITHUB_EVENT_PATH", &event),
+            ("GITHUB_REPOSITORY", "octo/repo"),
+            ("GH_TOKEN", "token"),
+        ]))
+        .unwrap();
+        assert!(target.fork_safe);
 
         // A submitted review carries the same pull request.
         let on_review = detect(&environment(&[
@@ -1593,6 +1759,7 @@ mod tests {
         // Bitbucket names the destination by a short hash; `run` resolves it.
         assert_eq!(pull_request.base_oid, "aaaaaaaaaaaa");
         assert_eq!(pull_request.token_env, "BB_TOKEN");
+        assert!(!pull_request.fork_safe);
 
         // A fixture API: the repository's host follows the API's.
         let fixture = detect(&environment(&[

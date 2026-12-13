@@ -22,7 +22,8 @@
         "base_oid": { "type": "string", "minLength": 1 },
         "head_oid": { "type": "string", "minLength": 1 },
         "token_env": { "type": "string", "description": "Environment variable that held the hosting token; never the token itself." },
-        "actor_login": { "type": ["string", "null"] }
+        "actor_login": { "type": ["string", "null"] },
+        "fork_safe": { "type": "boolean", "description": "Present and true when the change was reviewed fork-safe under `pull_request_target` (ADR 0066)." }
       }
     },
     "review_id": { "type": "string", "minLength": 1 },

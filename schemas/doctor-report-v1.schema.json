@@ -77,7 +77,8 @@
               "antigravity_cli",
               "claude_cli",
               "openai_compatible",
-              "ollama_native"
+              "ollama_native",
+              "bedrock"
             ]
           },
           "egress": {
