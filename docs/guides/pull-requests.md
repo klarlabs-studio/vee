@@ -88,7 +88,12 @@ The service account needs `roles/aiplatform.user`. Vee calls Vertex AI's
 OpenAI-compatible endpoint,
 `https://<location>-aiplatform.googleapis.com/v1/projects/<project>/locations/<location>/endpoints/openapi/chat/completions`.
 `google-github-actions/auth` exports `GOOGLE_CLOUD_PROJECT`. Vee forwards
-`GOOGLE_VERTEX_ACCESS_TOKEN` only to such an endpoint. On a machine, run
+`GOOGLE_VERTEX_ACCESS_TOKEN` only to such an endpoint, and only when its
+`<project>` is the one in `GOOGLE_CLOUD_PROJECT`
+([ADR 0072](../adr/0072-pin-vertex-ai-to-the-operators-project.md)). The
+token can usually reach more projects than the one you review with, and a
+pull request can change `.vee.yaml`, so the endpoint alone does not decide.
+Use the project ID in both, not the project number. On a machine, run
 `export GOOGLE_VERTEX_ACCESS_TOKEN=$(gcloud auth print-access-token)` and
 set `GOOGLE_CLOUD_PROJECT`, then run
 `vee init --provider vertex-api --model google/gemini-2.5-pro`. The token

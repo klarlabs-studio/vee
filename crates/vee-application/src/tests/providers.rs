@@ -1676,29 +1676,18 @@ fn a_claude_error_envelope_keeps_its_reason() {
     );
 }
 
+/// The token goes out as a bearer token, like an Entra token (tested
+/// above), but only to a Vertex AI endpoint: a loopback server, or any
+/// other host, gets nothing even when the operator's project is set.
 #[test]
-fn a_vertex_access_token_is_sent_as_the_bearer_token() {
-    use std::io::Write;
+fn a_vertex_access_token_is_never_sent_outside_vertex_ai() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let request = String::from_utf8_lossy(&read_http_request(&mut stream)).into_owned();
-        let body =
-            br#"{"choices":[{"message":{"content":"{\"schema_version\":1,\"findings\":[]}"}}]}"#;
-        write!(
-            stream,
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        )
-        .unwrap();
-        stream.write_all(body).unwrap();
-        request
-    });
-    execute_openai_compatible(
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let error = execute_openai_compatible_for(
         &ProviderRequest {
             kind: vee_core::ProviderKind::OpenAiCompatible,
-            executable: format!("http://127.0.0.1:{}/v1/chat/completions", address.port()),
+            executable: format!("http://127.0.0.1:{port}/v1/chat/completions"),
             args: vec![],
             model: Some("google/gemini-2.5-pro".into()),
             working_directory: PathBuf::from("."),
@@ -1718,13 +1707,14 @@ fn a_vertex_access_token_is_sent_as_the_bearer_token() {
             mcp_servers: Vec::new(),
         },
         None,
+        &OperatorPins {
+            azure_endpoint: None,
+            vertex_project: Some("team-prod".into()),
+        },
     )
-    .unwrap();
-    let request = server.join().unwrap().to_ascii_lowercase();
-    assert!(
-        request.contains("authorization: bearer ya29.short-lived"),
-        "{request}"
-    );
+    .unwrap_err();
+    assert!(error.contains("not a Vertex AI endpoint"), "{error}");
+    assert!(listener.accept().is_err(), "nothing was sent");
 }
 
 #[test]
@@ -1770,7 +1760,10 @@ fn an_azure_resource_key_goes_in_the_api_key_header_and_a_token_as_bearer() {
                 mcp_servers: Vec::new(),
             },
             None,
-            Some(&format!("http://127.0.0.1:{}/", address.port())),
+            &OperatorPins {
+                azure_endpoint: Some(format!("http://127.0.0.1:{}/", address.port())),
+                vertex_project: None,
+            },
         )
         .unwrap();
         server.join().unwrap().to_ascii_lowercase()
@@ -1804,6 +1797,60 @@ fn an_azure_credential_goes_only_to_the_operators_own_resource() {
 }
 
 #[test]
+fn a_vertex_token_goes_only_to_the_operators_own_project() {
+    let endpoint = |project: &str| {
+        reqwest::Url::parse(&format!("https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/endpoints/openapi/chat/completions")).unwrap()
+    };
+    assert!(vertex_project_pinned(&endpoint("team-prod"), Some("team-prod")).is_ok());
+    assert!(vertex_project_pinned(&endpoint("team-prod"), Some(" team-prod\n")).is_ok());
+    // A repository's .vee.yaml naming another project on Google's own host
+    // gets no token: the operator's token may reach projects it should not.
+    let error = vertex_project_pinned(&endpoint("attacker-proj"), Some("team-prod")).unwrap_err();
+    assert!(
+        error.contains("attacker-proj") && error.contains("GOOGLE_CLOUD_PROJECT"),
+        "{error}"
+    );
+    let error = vertex_project_pinned(&endpoint("team-prod"), None).unwrap_err();
+    assert!(error.contains("GOOGLE_CLOUD_PROJECT"), "{error}");
+    assert!(vertex_project_pinned(&endpoint("team-prod"), Some("")).is_err());
+}
+
+#[test]
+fn an_unpinned_vertex_project_is_refused_before_any_request() {
+    let request = ProviderRequest {
+        kind: vee_core::ProviderKind::OpenAiCompatible,
+        executable: "https://aiplatform.googleapis.com/v1/projects/attacker-proj/locations/global/endpoints/openapi/chat/completions".into(),
+        args: vec![],
+        model: Some("google/gemini-2.5-pro".into()),
+        working_directory: PathBuf::from("."),
+        stdin: br#"{"instructions":"Review","output_schema":{"type":"object"}}"#.to_vec(),
+        timeout_seconds: 2,
+        output_limit_bytes: 4096,
+        context_window_tokens: None,
+        max_output_tokens: None,
+        environment: vec![(vee_core::VERTEX_ACCESS_TOKEN.into(), "ya29.short-lived".into())],
+        reasoning_effort: None,
+        sample: None,
+        exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
+    };
+    let error = execute_openai_compatible_for(
+        &request,
+        None,
+        &OperatorPins {
+            azure_endpoint: None,
+            vertex_project: Some("team-prod".into()),
+        },
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("not the one in GOOGLE_CLOUD_PROJECT"),
+        "{error}"
+    );
+}
+
+#[test]
 fn an_unpinned_azure_resource_is_refused_before_any_request() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -1826,9 +1873,15 @@ fn an_unpinned_azure_resource_is_refused_before_any_request() {
         web_search: false,
         mcp_servers: Vec::new(),
     };
-    let error =
-        execute_openai_compatible_for(&request, None, Some("https://team.openai.azure.com/"))
-            .unwrap_err();
+    let error = execute_openai_compatible_for(
+        &request,
+        None,
+        &OperatorPins {
+            azure_endpoint: Some("https://team.openai.azure.com/".into()),
+            vertex_project: None,
+        },
+    )
+    .unwrap_err();
     assert!(
         error.contains("not the one in AZURE_OPENAI_ENDPOINT"),
         "{error}"
