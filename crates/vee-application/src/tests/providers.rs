@@ -1676,6 +1676,242 @@ fn a_claude_error_envelope_keeps_its_reason() {
     );
 }
 
+fn bedrock_request(environment: Vec<(String, String)>) -> ProviderRequest {
+    ProviderRequest {
+        kind: vee_core::ProviderKind::Bedrock,
+        executable: "https://bedrock-runtime.eu-central-1.amazonaws.com".into(),
+        args: vec![],
+        model: Some("eu.anthropic.claude-sonnet-4-5-v1:0".into()),
+        working_directory: PathBuf::from("."),
+        stdin: br#"{"instructions":"Review safely","task_instructions":"Review the change.","output_schema":{"type":"object"}}"#
+            .to_vec(),
+        timeout_seconds: 2,
+        output_limit_bytes: 4096,
+        context_window_tokens: None,
+        max_output_tokens: None,
+        environment,
+        reasoning_effort: None,
+        sample: None,
+        exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
+    }
+}
+
+/// Answers one request with `status` and `body`, and returns what it got.
+fn serve_once(
+    status: &'static str,
+    body: &'static [u8],
+) -> (reqwest::Url, std::thread::JoinHandle<String>) {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = read_http_request(&mut stream);
+        write!(
+            stream,
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        stream.write_all(body).unwrap();
+        String::from_utf8_lossy(&request).into_owned()
+    });
+    (
+        reqwest::Url::parse(&format!("http://{address}")).unwrap(),
+        server,
+    )
+}
+
+#[test]
+fn bedrock_adapter_signs_a_converse_call_and_reads_the_tool_answer() {
+    let (via, server) = serve_once(
+        "200 OK",
+        br#"{"output":{"message":{"role":"assistant","content":[{"text":"Here you go."},{"toolUse":{"toolUseId":"t1","name":"vee_result","input":{"schema_version":1,"findings":[]}}}]}},"stopReason":"tool_use","usage":{"inputTokens":321,"outputTokens":45,"totalTokens":366}}"#,
+    );
+    let mut capped = bedrock_request(vec![
+        ("AWS_ACCESS_KEY_ID".into(), "AKIDEXAMPLE".into()),
+        ("AWS_SECRET_ACCESS_KEY".into(), "secret-value".into()),
+        ("AWS_SESSION_TOKEN".into(), "session-value".into()),
+    ]);
+    capped.max_output_tokens = Some(2048);
+    let result = execute_bedrock_via(&capped, None, Some(via)).unwrap();
+    let request = server.join().unwrap();
+    assert!(
+        request.starts_with("POST /model/eu.anthropic.claude-sonnet-4-5-v1%3A0/converse HTTP/1.1"),
+        "{request}"
+    );
+    let lower = request.to_ascii_lowercase();
+    assert!(lower.contains("x-amz-security-token: session-value"));
+    let date = lower
+        .lines()
+        .find_map(|line| line.strip_prefix("x-amz-date: "))
+        .unwrap()
+        .to_owned();
+    assert!(lower.contains(&format!(
+        "authorization: aws4-hmac-sha256 credential=akidexample/{}/eu-central-1/bedrock/aws4_request, signedheaders=content-type;host;x-amz-date;x-amz-security-token, signature=",
+        &date[..8]
+    )), "{request}");
+    assert!(
+        !request.contains("secret-value"),
+        "the secret is never sent"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(
+        body["inferenceConfig"]["maxTokens"], 2048,
+        "the provider's max_output_tokens caps the answer"
+    );
+    assert_eq!(
+        body["toolConfig"]["toolChoice"]["tool"]["name"],
+        "vee_result"
+    );
+    assert_eq!(
+        body["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"],
+        serde_json::json!({"type": "object"})
+    );
+    assert!(body["messages"][0]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Review the change."));
+    let answer: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(
+        answer,
+        serde_json::json!({"schema_version":1,"findings":[]})
+    );
+    let usage = result.usage.unwrap();
+    assert_eq!(
+        (usage.input_tokens, usage.output_tokens, usage.total_tokens),
+        (Some(321), Some(45), Some(366))
+    );
+}
+
+#[test]
+fn bedrock_adapter_fails_without_credentials_a_tool_answer_or_access() {
+    let credentials = vec![
+        ("AWS_ACCESS_KEY_ID".into(), "AKIDEXAMPLE".into()),
+        ("AWS_SECRET_ACCESS_KEY".into(), "secret-value".into()),
+    ];
+    let error = execute_bedrock_via(&bedrock_request(Vec::new()), None, None).unwrap_err();
+    assert!(error.contains("AWS_ACCESS_KEY_ID"), "{error}");
+
+    let (via, server) = serve_once(
+        "200 OK",
+        br#"{"output":{"message":{"content":[{"text":"No tool."}]}},"stopReason":"end_turn"}"#,
+    );
+    let error =
+        execute_bedrock_via(&bedrock_request(credentials.clone()), None, Some(via)).unwrap_err();
+    server.join().unwrap();
+    assert!(error.contains("tool choice"), "{error}");
+
+    let (via, server) = serve_once("403 Forbidden", br#"{"message":"secret-value echoed"}"#);
+    let error =
+        execute_bedrock_via(&bedrock_request(credentials.clone()), None, Some(via)).unwrap_err();
+    server.join().unwrap();
+    assert!(
+        error.contains("403") && !error.contains("echoed"),
+        "{error}"
+    );
+
+    // A 400 may be an output cap above the model's limit: say so.
+    let (via, server) = serve_once("400 Bad Request", br#"{"message":"maxTokens too large"}"#);
+    let error = execute_bedrock_via(&bedrock_request(credentials), None, Some(via)).unwrap_err();
+    server.join().unwrap();
+    assert!(
+        error.contains("400")
+            && error.contains("max_output_tokens")
+            && !error.contains("too large"),
+        "{error}"
+    );
+
+    let mut elsewhere = bedrock_request(Vec::new());
+    elsewhere.executable = "https://evil.example.com".into();
+    assert!(execute_bedrock_via(&elsewhere, None, None)
+        .unwrap_err()
+        .contains("invalid Bedrock endpoint"));
+}
+
+#[test]
+fn bedrock_sends_no_output_cap_unless_one_is_configured() {
+    let (via, server) = serve_once(
+        "200 OK",
+        br#"{"output":{"message":{"role":"assistant","content":[{"toolUse":{"toolUseId":"t1","name":"vee_result","input":{}}}]}},"stopReason":"tool_use"}"#,
+    );
+    execute_bedrock_via(
+        &bedrock_request(vec![
+            ("AWS_ACCESS_KEY_ID".into(), "AKIDEXAMPLE".into()),
+            ("AWS_SECRET_ACCESS_KEY".into(), "secret-value".into()),
+        ]),
+        None,
+        Some(via),
+    )
+    .unwrap();
+    let request = server.join().unwrap();
+    let body: serde_json::Value =
+        serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert!(body.get("inferenceConfig").is_none(), "{body}");
+}
+
+#[test]
+fn bedrock_reaches_aws_through_the_operators_https_proxy_only() {
+    let environment = |pairs: &'static [(&'static str, &'static str)]| {
+        move |name: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.to_string())
+        }
+    };
+    assert_eq!(bedrock_proxy(environment(&[])).unwrap(), None);
+    let (url, no_proxy) = bedrock_proxy(environment(&[
+        ("HTTPS_PROXY", "http://proxy.corp.example:3128"),
+        ("https_proxy", "http://ignored.example:1"),
+        ("NO_PROXY", ".internal.example"),
+    ]))
+    .unwrap()
+    .unwrap();
+    assert_eq!(url.as_str(), "http://proxy.corp.example:3128/");
+    assert_eq!(no_proxy.as_deref(), Some(".internal.example"));
+    let (url, _) = bedrock_proxy(environment(&[("https_proxy", "https://proxy.example")]))
+        .unwrap()
+        .unwrap();
+    assert_eq!(url.host_str(), Some("proxy.example"));
+    // HTTP_PROXY is for plain HTTP; Bedrock is HTTPS only.
+    assert_eq!(
+        bedrock_proxy(environment(&[("HTTP_PROXY", "http://proxy.example")])).unwrap(),
+        None
+    );
+    for refused in ["socks5://proxy.example", "not a url", "ftp://proxy.example"] {
+        let pairs: &'static [(&'static str, &'static str)] =
+            Box::leak(Box::new([("HTTPS_PROXY", refused)]));
+        let error = bedrock_proxy(environment(pairs)).unwrap_err();
+        assert!(error.contains("HTTPS_PROXY"), "{error}");
+        assert!(
+            !error.contains(refused),
+            "the value may hold a password: {error}"
+        );
+    }
+}
+
+#[test]
+fn bedrock_transport_failures_name_bedrock() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let via = reqwest::Url::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    drop(listener);
+    let error = execute_bedrock_via(
+        &bedrock_request(vec![
+            ("AWS_ACCESS_KEY_ID".into(), "AKIDEXAMPLE".into()),
+            ("AWS_SECRET_ACCESS_KEY".into(), "secret-value".into()),
+        ]),
+        None,
+        Some(via),
+    )
+    .unwrap_err();
+    assert!(error.contains("Bedrock"), "{error}");
+    assert!(!error.contains("OpenAI"), "{error}");
+}
+
 /// The token goes out as a bearer token, like an Entra token (tested
 /// above), but only to a Vertex AI endpoint: a loopback server, or any
 /// other host, gets nothing even when the operator's project is set.

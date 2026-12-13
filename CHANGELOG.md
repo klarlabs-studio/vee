@@ -6,6 +6,20 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Amazon Bedrock
+
+- `kind: bedrock` reviews with a model on Amazon Bedrock through the
+  Converse API. Requests are signed with AWS Signature Version 4 from
+  `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, sent
+  only to the configured `https://bedrock-runtime.<region>.amazonaws.com`
+  endpoint, and their token usage is recorded. `vee init --provider
+  bedrock`, `vee doctor` and the Action's `provider: bedrock` (with
+  `aws-actions/configure-aws-credentials`) support it (ADR 0067).
+  `max_output_tokens` caps each answer (Converse `maxTokens`; `vee init`
+  writes 4,096), China
+  regions (`.amazonaws.com.cn`) are supported, and `HTTPS_PROXY` is
+  honored for Bedrock.
+
 ### Google Vertex AI
 
 - `openai_compatible` providers may forward `GOOGLE_VERTEX_ACCESS_TOKEN`, a
@@ -50,6 +64,24 @@ change configuration and output contracts.
   `on_unreviewed: block` marked the whole review incomplete. Reviewers now
   see the pointer as `git diff` shows it (`Subproject commit <oid>`), on
   both sides of the change.
+
+### Pull requests from forks
+
+- `vee init --ci github --forks` writes a workflow that reviews pull
+  requests from forks on `pull_request_target`. Under that event, `vee ci
+  run` reviews the change from Git objects, with configuration, reviewers,
+  policy and standards from the checked-out base branch. Nothing from the
+  pull request runs. Only HTTP providers may review. Agent CLIs, `cli`
+  providers and reviewers with MCP servers are refused (exit 3).
+  Verification profiles and language servers do not run. Vee runs only
+  on a checkout of exactly the base commit, unchanged and with a committed
+  `.vee.yaml`. It never approves, sends one request per reviewer (one
+  sample, whole change, whatever the configured sampling) within a token
+  budget (`--fork-input-tokens`, default 60,000, a hard total), and drafts
+  no description. The generated job reviews only pull requests into the
+  default branch, cancels a review still running when a newer one starts,
+  and reviews an outsider's pull request once per `vee:review` label, which
+  it removes (ADR 0066).
 
 ### Grouping restated findings
 

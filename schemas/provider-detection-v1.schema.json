@@ -87,7 +87,8 @@
             "anthropic-api",
             "gemini-api",
             "vertex-api",
-            "azure-openai"
+            "azure-openai",
+            "bedrock"
           ]
         },
         "family": {
@@ -104,7 +105,8 @@
             "gemini_cli",
             "antigravity_cli",
             "claude_cli",
-            "openai_compatible"
+            "openai_compatible",
+            "bedrock"
           ]
         },
         "egress": {
