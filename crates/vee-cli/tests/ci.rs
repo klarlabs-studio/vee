@@ -905,6 +905,43 @@ fn a_fork_review_budget_is_a_hard_total() {
     );
 }
 
+/// The base configuration cannot spend more than the budget either: a
+/// reviewer that keeps its own sampling still sends one request.
+#[cfg(unix)]
+#[test]
+fn a_fork_review_sends_one_request_per_reviewer_whatever_its_sampling() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let config = http_reviewer_config(address).replace(
+        "instructions_file: reviewer.md }",
+        "instructions_file: reviewer.md, min_effort: low, samples: 5, sample_quorum: 3 }",
+    );
+    let fork = fork_pull_request(&config);
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = fake_github(
+        listener,
+        stop.clone(),
+        fork.base_tip.clone(),
+        fork.head.clone(),
+    );
+    let output = run_fork_review_with(&fork, address, &[], &[]);
+    stop.store(true, Ordering::SeqCst);
+    let requests = server.join().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.contains("/chat/completions"))
+            .count(),
+        1,
+        "one request for the one reviewer, not five"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn ci_run_runs_the_verifications_the_policy_requires() {

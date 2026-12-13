@@ -37,7 +37,8 @@ change configuration and output contracts.
   providers and reviewers with MCP servers are refused (exit 3).
   Verification profiles and language servers do not run. Vee runs only
   on a checkout of exactly the base commit, unchanged and with a committed
-  `.vee.yaml`. It never approves, runs each reviewer once within a token
+  `.vee.yaml`. It never approves, sends one request per reviewer (one
+  sample, whole change, whatever the configured sampling) within a token
   budget (`--fork-input-tokens`, default 60,000, a hard total), and drafts
   no description. The generated job reviews only pull requests into the
   default branch, cancels a review still running when a newer one starts,

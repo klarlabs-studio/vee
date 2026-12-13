@@ -63,8 +63,10 @@ request, from forks too, on `pull_request_target`. `vee ci run` reviews a
   The workflow's token can approve pull requests, so an approval here
   would let an outsider approve their own change. The gate's check is
   still published.
-- **A token budget per review.** Each reviewer runs once (effort `low`,
-  which replaces configured sampling). The review may send
+- **A token budget per review.** Each reviewer sends one request: effort
+  `low`, and one sample and the whole change in one request, replacing any
+  configured `samples`, `sample_quorum` or `strategy: focused`, also for
+  reviewers with `min_effort`, which effort alone leaves alone. The review may send
   `--fork-input-tokens` input tokens in all (default 60,000), split evenly
   over the enabled reviewers as their `max_input_tokens`. The total is
   hard: a budget that cannot give each enabled reviewer the minimum of

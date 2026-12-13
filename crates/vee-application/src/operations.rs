@@ -60,12 +60,14 @@ impl Workspace {
     }
 
     /// This workspace, with reviews limited to `tokens` input tokens. Each
-    /// enabled reviewer's provider gets an even share as its
-    /// `max_input_tokens`, lowered from any configured value, so one request
-    /// per reviewer stays within the budget; a change that does not fit makes
-    /// the reviewer incomplete instead of costing more. Callers make sure the
-    /// budget gives each reviewer at least 1,024 tokens, the smallest
-    /// `max_input_tokens` a provider accepts.
+    /// reviewer sends one request (one sample, the whole change at once,
+    /// whatever its configured sampling or strategy), and each enabled
+    /// reviewer's provider gets an even share as its `max_input_tokens`,
+    /// lowered from any configured value, so the requests stay within the
+    /// budget; a change that does not fit makes the reviewer incomplete
+    /// instead of costing more. Callers make sure the budget gives each
+    /// reviewer at least 1,024 tokens, the smallest `max_input_tokens` a
+    /// provider accepts.
     pub fn with_input_token_budget(&self, tokens: usize) -> Self {
         Self {
             root: self.root.clone(),
@@ -124,6 +126,8 @@ impl Workspace {
             .map_err(configuration_failure)?;
         crate::apply_protected_policy(&self.root, &mut config).map_err(configuration_failure)?;
         if let Some(budget) = self.input_token_budget {
+            // Each share pays for one request, so no reviewer may send more.
+            config.limit_to_one_request_per_reviewer();
             let reviewers = config
                 .reviewers
                 .values()

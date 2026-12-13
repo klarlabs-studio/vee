@@ -65,8 +65,9 @@ workflow and Vee make sure nothing from the pull request runs:
 - **Vee never approves.** Under `pull_request_target`, `--approve` and
   `--approval` are ignored, with a note. The author may be anyone, and the
   diff can steer the model towards a clean review.
-- **Each review has a token budget.** Every reviewer runs once (effort
-  `low`). The review sends at most `--fork-input-tokens` input tokens in
+- **Each review has a token budget.** Every reviewer sends one request
+  (effort `low`, one sample, the whole change at once), whatever its
+  `samples`, `min_effort` or `strategy` says. The review sends at most `--fork-input-tokens` input tokens in
   all (Action input `fork-input-tokens`, default 60,000), split evenly
   over the enabled reviewers as their `max_input_tokens`. The total is
   hard: a budget below 1,024 tokens per enabled reviewer stops the run
