@@ -6,6 +6,16 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Google Vertex AI
+
+- `openai_compatible` providers may forward `GOOGLE_VERTEX_ACCESS_TOKEN`, a
+  short-lived Google Cloud access token, but only to a Vertex AI
+  OpenAI-compatible endpoint whose host and path name the same location.
+  `vee init --provider vertex-api` builds that endpoint from
+  `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION`, and the Action's
+  `provider: vertex-api` takes the token from `google-github-actions/auth`
+  (ADR 0068).
+
 ### The drafted description on the pull request
 
 - `vee ci run --describe body` (Action input `describe: body`, GitLab
