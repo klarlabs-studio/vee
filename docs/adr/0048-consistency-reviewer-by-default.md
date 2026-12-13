@@ -1,6 +1,6 @@
 # ADR 0048: A consistency reviewer by default
 
-- **Status:** Accepted
+- **Status:** Accepted; superseded in part by [ADR 0073](0073-correctness-instructions-and-opt-in-consistency.md) (scaffolded disabled)
 - **Date:** 2026-12-01
 
 ## Context

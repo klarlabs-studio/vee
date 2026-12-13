@@ -66,17 +66,19 @@ advisory.
   records the tier and the effort under `effort_routing`, and a gate check
   reapplies the same effort.
 - **A team-wide setting:** set `effort` on the reviewer in `.vee.yaml`.
-- **The consistency reviewer** keeps three runs that must all agree at
-  `medium` and `high`, and is skipped at `low` (`min_effort: medium`).
+- **The consistency reviewer**, when enabled, keeps three runs that must all
+  agree at `medium` and `high`, and is skipped at `low` (`min_effort: medium`).
 
 ## The consistency reviewer
 
-`vee init` adds a `consistency` reviewer next to `correctness`. It reads the
-change line by line for copy-paste slips, callers not updated after a
-change, comments and messages that contradict the code, and misspellings.
-It runs three times, and a finding blocks only when all three report it.
+`vee init` adds a `consistency` reviewer next to `correctness`, disabled by
+default (set `enabled: true`). It reads the change line by line for
+copy-paste slips, callers not updated after a change, comments and messages
+that contradict the code, and misspellings. It runs three times, and a
+finding blocks only when all three report it.
 
-On all 50 pull requests, with the same harness as the next section:
+ADR 0048 measured it on all 50 pull requests, counting only findings that
+met each reviewer's quorum, with the same harness as the next section:
 
 | Reviewers | Precision | Recall | F1 |
 |---|---|---|---|
@@ -87,6 +89,22 @@ The gain is +5.2 F1 (95% interval +1.9 to +8.7). It doubles the provider
 calls at `medium` and shows about twice the findings. A security reviewer
 tested the same way found nothing the other two missed, so it is not a
 default. See [ADR 0048](../adr/0048-consistency-reviewer-by-default.md).
+
+A later harness scores every finding Vee displays and reruns each setup
+live. On the benchmark's development half (24 paired PRs), it found that
+`consistency` lowered F1 in every run, even counting its quorum findings
+only. One `correctness` run with the instructions `vee init` now writes
+did best:
+
+| Reviewers | Precision | Recall | F1 |
+|---|---|---|---|
+| correctness + consistency (earlier default) | 41.3% | 72.5% | 52.6 |
+| correctness, current instructions | 64.8% | 66.7% | 65.7 |
+
+The gain is +13.1 F1 (95% interval +3.0 to +22.2). The recall difference,
+−5.8 points (−15.4 to +2.8), is not significant, but comes from one run.
+So `vee init` now scaffolds `consistency` disabled. See
+[ADR 0073](../adr/0073-correctness-instructions-and-opt-in-consistency.md).
 
 ## Settings that made no measurable difference
 

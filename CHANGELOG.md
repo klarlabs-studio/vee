@@ -6,6 +6,15 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Review defaults
+
+- `vee init` writes new correctness reviewer instructions and scaffolds the
+  `consistency` reviewer with `enabled: false`. Scoring every displayed
+  finding on the benchmark's development half, one correctness run with
+  the new instructions measured +13.1 F1 (+3.0 to +22.2) over correctness
+  plus consistency, with recall not significantly lower (one run).
+  Existing repositories are unchanged (ADR 0073).
+
 ### Google Vertex AI
 
 - `openai_compatible` providers may forward `GOOGLE_VERTEX_ACCESS_TOKEN`, a
