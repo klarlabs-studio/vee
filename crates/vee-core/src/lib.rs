@@ -3655,6 +3655,74 @@ policy_profiles:
     }
 
     #[test]
+    fn bedrock_providers_reach_only_a_regional_bedrock_endpoint_with_aws_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        let load = |provider: &str| {
+            std::fs::write(
+                &file,
+                format!("version: 1\nproviders:\n  aws:\n    kind: bedrock\n{provider}"),
+            )
+            .unwrap();
+            RepositoryConfig::load(&file)
+        };
+        let valid = "    endpoint: https://bedrock-runtime.eu-central-1.amazonaws.com\n    model: eu.anthropic.claude-sonnet-4-5-v1:0\n    env_allowlist: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN]\n";
+        let config = load(valid).unwrap();
+        assert_eq!(config.providers["aws"].kind, ProviderKind::Bedrock);
+        // The output cap reaches Bedrock as maxTokens.
+        let capped = load(&format!("{valid}    max_output_tokens: 4096\n")).unwrap();
+        assert_eq!(capped.providers["aws"].max_output_tokens, Some(4096));
+        assert_eq!(
+            bedrock_region("https://bedrock-runtime.cn-north-1.amazonaws.com.cn").as_deref(),
+            Some("cn-north-1")
+        );
+        assert_eq!(
+            bedrock_region("https://bedrock-runtime.eu-central-1.amazonaws.com").as_deref(),
+            Some("eu-central-1")
+        );
+        assert_eq!(
+            bedrock_region("https://bedrock-runtime-fips.us-gov-west-1.amazonaws.com/").as_deref(),
+            Some("us-gov-west-1")
+        );
+        for (endpoint, why) in [
+            (
+                "https://evil.example.com",
+                "regional Bedrock runtime endpoint",
+            ),
+            (
+                "https://bedrock-runtime.eu-central-1.amazonaws.com.evil.com",
+                "regional Bedrock runtime endpoint",
+            ),
+            (
+                "http://bedrock-runtime.eu-central-1.amazonaws.com",
+                "regional Bedrock runtime endpoint",
+            ),
+            (
+                "https://bedrock-runtime.eu-central-1.amazonaws.com/model",
+                "regional Bedrock runtime endpoint",
+            ),
+        ] {
+            let error = load(&valid.replace(
+                "https://bedrock-runtime.eu-central-1.amazonaws.com",
+                endpoint,
+            ))
+            .unwrap_err();
+            assert!(error.contains(why), "{endpoint}: {error}");
+        }
+        let error = load(&valid.replace("AWS_SESSION_TOKEN", "GITHUB_TOKEN")).unwrap_err();
+        assert!(error.contains("AWS_ACCESS_KEY_ID"), "{error}");
+        let error = load(&valid.replace(", AWS_SECRET_ACCESS_KEY", "")).unwrap_err();
+        assert!(error.contains("AWS_SECRET_ACCESS_KEY"), "{error}");
+        let error = load(&valid.replace("    model: eu.anthropic.claude-sonnet-4-5-v1:0\n", ""))
+            .unwrap_err();
+        assert!(error.contains("requires a model"), "{error}");
+        let error = load(&format!("{valid}    egress: local\n")).unwrap_err();
+        assert!(error.contains("network egress"), "{error}");
+        let error = load(&format!("{valid}    reasoning_effort: high\n")).unwrap_err();
+        assert!(error.contains("reasoning_effort"), "{error}");
+    }
+
+    #[test]
     fn a_vertex_token_reaches_only_a_vertex_openai_endpoint() {
         let parse = |text: &str| vertex_endpoint(&url::Url::parse(text).unwrap());
         assert_eq!(
@@ -4609,6 +4677,9 @@ pub enum ProviderKind {
     #[serde(rename = "openai_compatible")]
     OpenAiCompatible,
     OllamaNative,
+    /// Amazon Bedrock's Converse API, signed with AWS credentials from the
+    /// environment (ADR 0067).
+    Bedrock,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -5103,6 +5174,98 @@ fn validate_work_items(tracker: &WorkItemsConfig) -> Result<(), String> {
 /// API key environment variables an HTTP provider may forward, with the vendor
 /// host each key is bound to. `OPENAI_API_KEY` is also the conventional key for
 /// self-hosted OpenAI-compatible servers, so it is not host-bound.
+/// The variables a Bedrock provider may forward: the standard AWS
+/// credential variables, sent only to a Bedrock runtime endpoint.
+pub const BEDROCK_CREDENTIAL_VARIABLES: [&str; 3] = [
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+];
+
+/// The region of a Bedrock runtime endpoint: an HTTPS URL whose host is
+/// `bedrock-runtime[-fips].<region>.amazonaws.com` (or `.amazonaws.com.cn`)
+/// and whose path is empty. `None` for anything else, so credentials never
+/// go to another host.
+pub fn bedrock_region(endpoint: &str) -> Option<String> {
+    let url = url::Url::parse(endpoint).ok()?;
+    if url.scheme() != "https"
+        || !matches!(url.path(), "" | "/")
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let Some(url::Host::Domain(host)) = url.host() else {
+        return None;
+    };
+    let rest = host
+        .strip_prefix("bedrock-runtime-fips.")
+        .or_else(|| host.strip_prefix("bedrock-runtime."))?;
+    let region = rest
+        .strip_suffix(".amazonaws.com")
+        .or_else(|| rest.strip_suffix(".amazonaws.com.cn"))?;
+    let valid = !region.is_empty()
+        && region.len() <= 32
+        && region
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+        && region.contains('-');
+    valid.then(|| region.to_owned())
+}
+
+fn validate_bedrock_provider(id: &str, provider: &ProviderConfig) -> Result<(), String> {
+    let endpoint = provider.endpoint.as_deref().unwrap_or_default();
+    if bedrock_region(endpoint).is_none() {
+        return Err(format!(
+            "provider {id} bedrock needs endpoint: a regional Bedrock runtime endpoint such as https://bedrock-runtime.us-east-1.amazonaws.com"
+        ));
+    }
+    if provider.egress != ProviderEgress::Network {
+        return Err(format!("provider {id} bedrock requires network egress"));
+    }
+    if provider
+        .model
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .is_empty()
+    {
+        return Err(format!(
+            "provider {id} bedrock requires a model (a model ID or inference profile ID)"
+        ));
+    }
+    if !provider.executable.is_empty()
+        || !provider.args.is_empty()
+        || !provider.version_args.is_empty()
+    {
+        return Err(format!(
+            "provider {id} bedrock does not accept executable arguments"
+        ));
+    }
+    if provider.reasoning_effort.is_some() {
+        return Err(format!(
+            "provider {id} reasoning_effort is only valid for claude_cli, codex_cli, openai_compatible and ollama_native"
+        ));
+    }
+    let allowed = provider
+        .env_allowlist
+        .iter()
+        .all(|name| BEDROCK_CREDENTIAL_VARIABLES.contains(&name.as_str()));
+    let has = |name: &str| provider.env_allowlist.iter().any(|entry| entry == name);
+    if !allowed || !has("AWS_ACCESS_KEY_ID") || !has("AWS_SECRET_ACCESS_KEY") {
+        return Err(format!(
+            "provider {id} bedrock needs env_allowlist: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY], optionally with AWS_SESSION_TOKEN, and nothing else"
+        ));
+    }
+    if provider.timeout_seconds == 0 {
+        return Err(format!("provider {id} requires a positive timeout"));
+    }
+    Ok(())
+}
+
 pub const PROVIDER_API_KEYS: &[(&str, Option<&str>)] = &[
     ("OPENAI_API_KEY", None),
     ("ANTHROPIC_API_KEY", Some("api.anthropic.com")),
@@ -5453,9 +5616,14 @@ impl RepositoryConfig {
                     "providers.{id}.max_output_tokens must be in 1..=131072"
                 ));
             }
-            if provider.max_output_tokens.is_some() && provider.kind != ProviderKind::OllamaNative {
+            if provider.max_output_tokens.is_some()
+                && !matches!(
+                    provider.kind,
+                    ProviderKind::OllamaNative | ProviderKind::Bedrock
+                )
+            {
                 return Err(format!(
-                    "provider {id} max_output_tokens is only valid for ollama_native"
+                    "provider {id} max_output_tokens is only valid for ollama_native and bedrock"
                 ));
             }
             if provider.reasoning_effort.is_some()
@@ -5692,6 +5860,13 @@ impl RepositoryConfig {
                         "provider {id} pricing for model {model:?} must use a non-empty model name and finite non-negative USD per million token rates"
                     ));
                 }
+            }
+            if provider.kind == ProviderKind::Bedrock {
+                validate_bedrock_provider(id, provider)?;
+                if config.offline {
+                    return Err(format!("offline mode rejects network provider {id}; configure a local provider explicitly"));
+                }
+                continue;
             }
             if provider.kind == ProviderKind::OpenAiCompatible
                 || provider.kind == ProviderKind::OllamaNative

@@ -4,6 +4,7 @@ pub mod analytics;
 mod approval;
 pub mod approval_report;
 pub mod attestation;
+mod aws_sigv4;
 pub mod ci;
 pub mod conditions;
 mod config;

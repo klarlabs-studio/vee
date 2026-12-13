@@ -6,6 +6,20 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Amazon Bedrock
+
+- `kind: bedrock` reviews with a model on Amazon Bedrock through the
+  Converse API. Requests are signed with AWS Signature Version 4 from
+  `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, sent
+  only to the configured `https://bedrock-runtime.<region>.amazonaws.com`
+  endpoint, and their token usage is recorded. `vee init --provider
+  bedrock`, `vee doctor` and the Action's `provider: bedrock` (with
+  `aws-actions/configure-aws-credentials`) support it (ADR 0067).
+  `max_output_tokens` caps each answer (Converse `maxTokens`; `vee init`
+  writes 4,096), China
+  regions (`.amazonaws.com.cn`) are supported, and `HTTPS_PROXY` is
+  honored for Bedrock.
+
 ### Google Vertex AI
 
 - `openai_compatible` providers may forward `GOOGLE_VERTEX_ACCESS_TOKEN`, a
