@@ -218,7 +218,11 @@ OpenAI-compatible endpoint,
 ([ADR 0072](../adr/0072-pin-vertex-ai-to-the-operators-project.md)). The
 token can usually reach more projects than the one you review with, and a
 pull request can change `.vee.yaml`, so the endpoint alone does not decide.
-Use the project ID in both, not the project number. On a machine, run
+If the endpoint names the project by number, also set
+`GOOGLE_CLOUD_PROJECT_NUMBER` to it; Vee cannot look up an ID's number
+itself. The pin covers the HTTP endpoint; a `cli` provider or MCP server
+that lists the token in its `env_allowlist` receives it from the
+repository's configuration, which is why fork mode refuses those. On a machine, run
 `export GOOGLE_VERTEX_ACCESS_TOKEN=$(gcloud auth print-access-token)` and
 set `GOOGLE_CLOUD_PROJECT`, then run
 `vee init --provider vertex-api --model google/gemini-2.5-pro`. The token

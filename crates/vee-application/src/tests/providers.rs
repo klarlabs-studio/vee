@@ -1946,6 +1946,7 @@ fn a_vertex_access_token_is_never_sent_outside_vertex_ai() {
         &OperatorPins {
             azure_endpoint: None,
             vertex_project: Some("team-prod".into()),
+            vertex_project_number: None,
         },
     )
     .unwrap_err();
@@ -1999,6 +2000,7 @@ fn an_azure_resource_key_goes_in_the_api_key_header_and_a_token_as_bearer() {
             &OperatorPins {
                 azure_endpoint: Some(format!("http://127.0.0.1:{}/", address.port())),
                 vertex_project: None,
+                vertex_project_number: None,
             },
         )
         .unwrap();
@@ -2034,21 +2036,41 @@ fn an_azure_credential_goes_only_to_the_operators_own_resource() {
 
 #[test]
 fn a_vertex_token_goes_only_to_the_operators_own_project() {
+    let pins = |project: Option<&str>, number: Option<&str>| OperatorPins {
+        azure_endpoint: None,
+        vertex_project: project.map(str::to_owned),
+        vertex_project_number: number.map(str::to_owned),
+    };
     let endpoint = |project: &str| {
         reqwest::Url::parse(&format!("https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/endpoints/openapi/chat/completions")).unwrap()
     };
-    assert!(vertex_project_pinned(&endpoint("team-prod"), Some("team-prod")).is_ok());
-    assert!(vertex_project_pinned(&endpoint("team-prod"), Some(" team-prod\n")).is_ok());
+    assert!(vertex_project_pinned(&endpoint("team-prod"), &pins(Some("team-prod"), None)).is_ok());
+    assert!(
+        vertex_project_pinned(&endpoint("team-prod"), &pins(Some(" team-prod\n"), None)).is_ok()
+    );
     // A repository's .vee.yaml naming another project on Google's own host
     // gets no token: the operator's token may reach projects it should not.
-    let error = vertex_project_pinned(&endpoint("attacker-proj"), Some("team-prod")).unwrap_err();
+    let error = vertex_project_pinned(&endpoint("attacker-proj"), &pins(Some("team-prod"), None))
+        .unwrap_err();
     assert!(
         error.contains("attacker-proj") && error.contains("GOOGLE_CLOUD_PROJECT"),
         "{error}"
     );
-    let error = vertex_project_pinned(&endpoint("team-prod"), None).unwrap_err();
+    let error = vertex_project_pinned(&endpoint("team-prod"), &pins(None, None)).unwrap_err();
     assert!(error.contains("GOOGLE_CLOUD_PROJECT"), "{error}");
-    assert!(vertex_project_pinned(&endpoint("team-prod"), Some("")).is_err());
+    assert!(vertex_project_pinned(&endpoint("team-prod"), &pins(Some(""), None)).is_err());
+    // An endpoint may name the project by number. The operator says which
+    // number is theirs; Vee cannot tell an ID's number without asking Google.
+    let numbered = endpoint("123456789012");
+    assert!(
+        vertex_project_pinned(&numbered, &pins(Some("team-prod"), Some("123456789012"))).is_ok()
+    );
+    assert!(vertex_project_pinned(&numbered, &pins(None, Some(" 123456789012 "))).is_ok());
+    let error = vertex_project_pinned(&numbered, &pins(Some("team-prod"), None)).unwrap_err();
+    assert!(error.contains("GOOGLE_CLOUD_PROJECT_NUMBER"), "{error}");
+    assert!(
+        vertex_project_pinned(&numbered, &pins(Some("team-prod"), Some("999999999999"))).is_err()
+    );
 }
 
 #[test]
@@ -2077,6 +2099,7 @@ fn an_unpinned_vertex_project_is_refused_before_any_request() {
         &OperatorPins {
             azure_endpoint: None,
             vertex_project: Some("team-prod".into()),
+            vertex_project_number: None,
         },
     )
     .unwrap_err();
@@ -2115,6 +2138,7 @@ fn an_unpinned_azure_resource_is_refused_before_any_request() {
         &OperatorPins {
             azure_endpoint: Some("https://team.openai.azure.com/".into()),
             vertex_project: None,
+            vertex_project_number: None,
         },
     )
     .unwrap_err();
