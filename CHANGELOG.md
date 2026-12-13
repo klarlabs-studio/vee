@@ -27,6 +27,17 @@ change configuration and output contracts.
   see the pointer as `git diff` shows it (`Subproject commit <oid>`), on
   both sides of the change.
 
+### Pull requests from forks
+
+- `vee init --ci github --forks` writes a workflow that reviews pull
+  requests from forks on `pull_request_target`. Under that event, `vee ci
+  run` reviews the change from Git objects, with configuration, reviewers,
+  policy and standards from the checked-out base branch. Nothing from the
+  pull request runs. Only HTTP providers may review. Agent CLIs, `cli`
+  providers and reviewers with MCP servers are refused (exit 3).
+  Verification profiles and language servers do not run. Vee refuses a
+  checkout of the head (ADR 0066).
+
 ### Grouping restated findings
 
 - `review.finding_grouping: meaning` merges findings of one review that

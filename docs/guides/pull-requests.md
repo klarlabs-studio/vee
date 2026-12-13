@@ -26,7 +26,47 @@ The workflow checks out the pull request's head with full history and uses
 the Vee action at the release that wrote it. The action installs that
 release, checking its checksum, sets up the provider and runs `vee ci run`
 with the workflow's own `GITHUB_TOKEN`. Pull requests from forks are skipped,
-because GitHub gives them no secrets.
+because GitHub gives them no secrets. To review them too, see the next
+section.
+
+### Pull requests from forks
+
+`vee init --ci github --forks` writes a workflow that reviews every pull
+request, from forks too, on `pull_request_target`
+([ADR 0066](../adr/0066-reviewing-pull-requests-from-forks.md)). That event
+runs the base branch's workflow with the repository's secrets, so the
+workflow and Vee make sure nothing from the pull request runs:
+
+- **The checkout is the base branch.** The workflow fetches the pull
+  request's commits (`refs/pull/N/head`) without checking them out. Vee
+  refuses to run when the head is checked out.
+- **Configuration comes from the base.** `.vee.yaml`, reviewer
+  instructions, policy and standards come from the checkout, so a pull
+  request cannot change how it is reviewed.
+- **The change is read from Git objects.** The review covers the commits
+  from the merge base to the head. The pull request's files are never
+  written to disk.
+- **Nothing from the pull request runs:**
+  - Only `openai_compatible` and `ollama_native` reviewers may review. The
+    Action's `anthropic-api`, `openai-api` and `gemini-api` are all
+    `openai_compatible`.
+  - Agent CLIs, `cli` providers and reviewers with MCP servers stop the run
+    as a configuration error (exit 3).
+  - Verification profiles do not run. A policy that requires them leaves the
+    gate incomplete.
+  - Language servers are not started, so impact analysis falls back to
+    syntax and names.
+
+Comment commands that need the head (`review`, `explain`, `ask`, `fix`,
+`steward`, `waive`) are still refused on forks. A new push reviews again.
+GitHub does not ask you to approve `pull_request_target` runs from
+first-time contributors, so each push to a fork's pull request costs one
+review. Add a label condition to the job if you want to choose which ones
+are reviewed.
+
+Do not add `ref: ${{ github.event.pull_request.head.sha }}` to this
+workflow's checkout, and do not add build or test steps to it. Either would
+run the contributor's code with your secrets.
 
 To add Vee to an existing workflow instead, check out the head with full
 history and add the action:

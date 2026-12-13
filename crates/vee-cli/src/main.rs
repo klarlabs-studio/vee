@@ -140,6 +140,11 @@ enum Command {
         /// `--model` required).
         #[arg(long, value_enum)]
         ci: Option<CiTargetArg>,
+        /// With `--ci github`: review pull requests from forks too, on
+        /// `pull_request_target`, under the base branch's configuration and
+        /// without running anything from the pull request (ADR 0066).
+        #[arg(long, requires = "ci")]
+        forks: bool,
         /// Output format.
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
@@ -2510,6 +2515,7 @@ fn run() -> Result<u8> {
             goal,
             no_input,
             ci: Some(target),
+            forks,
             output,
         } => {
             let effort = goal_effort(goal, effort);
@@ -2520,9 +2526,15 @@ fn run() -> Result<u8> {
                 ));
             };
             let workflow = vee_application::setup::ci_workflow(
-                match target {
-                    CiTargetArg::Github => vee_application::setup::CiTarget::Github,
-                    CiTargetArg::Gitlab => vee_application::setup::CiTarget::Gitlab,
+                match (target, forks) {
+                    (CiTargetArg::Github, false) => vee_application::setup::CiTarget::Github,
+                    (CiTargetArg::Github, true) => vee_application::setup::CiTarget::GithubForks,
+                    (CiTargetArg::Gitlab, false) => vee_application::setup::CiTarget::Gitlab,
+                    (CiTargetArg::Gitlab, true) => {
+                        return Err(usage_failure(
+                            "--forks applies to --ci github; by default GitLab runs a fork's merge request pipelines in the fork's project",
+                        ))
+                    }
                 },
                 &provider,
                 &model,
@@ -2556,6 +2568,7 @@ fn run() -> Result<u8> {
             goal,
             no_input,
             ci: None,
+            forks: _,
             output,
         } => {
             let workspace = operations::Workspace::discover(crate::local_stores())?;
