@@ -14,6 +14,16 @@ change configuration and output contracts.
   comments. `vee init --ci bitbucket` writes the `bitbucket-pipelines.yml`
   step (ADR 0070).
 
+### Google Vertex AI
+
+- `openai_compatible` providers may forward `GOOGLE_VERTEX_ACCESS_TOKEN`, a
+  short-lived Google Cloud access token, but only to a Vertex AI
+  OpenAI-compatible endpoint whose host and path name the same location.
+  `vee init --provider vertex-api` builds that endpoint from
+  `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION`, and the Action's
+  `provider: vertex-api` takes the token from `google-github-actions/auth`
+  (ADR 0068).
+
 ### The drafted description on the pull request
 
 - `vee ci run --describe body` (Action input `describe: body`, GitLab
@@ -25,6 +35,15 @@ change configuration and output contracts.
   nobody, closes no issue and runs no GitLab quick action, and a run whose
   head was superseded while drafting writes nothing. `--describe` alone
   still means `comment`. It is opt-in everywhere (ADR 0065).
+
+### Fixed
+
+- A commit or commit-range review of a change that adds, moves or removes a
+  submodule pointer is no longer incomplete. The commit capture recorded the
+  pointer as a deleted file, so no reviewer received it and the default
+  `on_unreviewed: block` marked the whole review incomplete. Reviewers now
+  see the pointer as `git diff` shows it (`Subproject commit <oid>`), on
+  both sides of the change.
 
 ### Grouping restated findings
 
