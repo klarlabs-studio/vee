@@ -10,8 +10,9 @@ change configuration and output contracts.
 
 - With `VEE_VERTEX_TOKEN_FROM_GCLOUD=true`, Vee mints
   `GOOGLE_VERTEX_ACCESS_TOKEN` with `gcloud auth print-access-token` and
-  mints it again once it is 45 minutes old, so long reviews keep a live
-  token. `vee init --provider vertex-api` and the Action accept it in
+  mints it again once it is 45 minutes old, checked as each request is
+  sent, so requests queued in a long review carry a live token. gcloud gets
+  30 seconds (`gcloud.cmd` on Windows). `vee init --provider vertex-api` and the Action accept it in
   place of a token (ADR 0071).
 
 ### Amazon Bedrock

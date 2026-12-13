@@ -223,8 +223,9 @@ lasts an hour.
 and sign gcloud in instead of passing a token
 ([ADR 0071](../adr/0071-fresh-vertex-tokens-from-gcloud.md)). Vee then runs
 `gcloud auth print-access-token` for its first Vertex request, and again
-once the token is 45 minutes old. gcloud keeps the credential and
-refreshes it. In a workflow:
+whenever a request is sent with a token 45 minutes old, including requests
+that waited in the queue. gcloud keeps the credential and refreshes it;
+it gets 30 seconds to answer. In a workflow:
 
 ```yaml
   - uses: google-github-actions/auth@v2

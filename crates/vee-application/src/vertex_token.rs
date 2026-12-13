@@ -21,6 +21,18 @@ const REUSE_FOR: Duration = Duration::from_secs(45 * 60);
 /// The longest a token may be; Google's are a few hundred bytes.
 const MAX_TOKEN_BYTES: usize = 8192;
 
+/// How long gcloud may take to print a token. It runs under the lock every
+/// request waits on, so a gcloud that hangs must not stall the review.
+const MINT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// gcloud's launcher: a batch file on Windows, which `Command` runs only
+/// when it is named with its extension.
+const GCLOUD: &str = if cfg!(windows) {
+    "gcloud.cmd"
+} else {
+    "gcloud"
+};
+
 struct Minted {
     token: String,
     at: Instant,
@@ -34,7 +46,7 @@ static MINTED: Mutex<Option<Minted>> = Mutex::new(None);
 /// request fails with Vertex's 401 rather than a stale token.
 pub(crate) fn operator_env(name: &str) -> Option<String> {
     if name == vee_core::VERTEX_ACCESS_TOKEN && minting_enabled(|name| std::env::var(name).ok()) {
-        return match reuse_or_mint(&MINTED, Instant::now(), || mint_with(Path::new("gcloud"))) {
+        return match reuse_or_mint(&MINTED, Instant::now(), || mint_with(Path::new(GCLOUD))) {
             Ok(token) => Some(token),
             Err(error) => {
                 eprintln!("warning: {error}");
@@ -43,6 +55,33 @@ pub(crate) fn operator_env(name: &str) -> Option<String> {
         };
     }
     std::env::var(name).ok()
+}
+
+/// The token to send with a request that was prepared with `prepared`.
+/// Requests are prepared when a review starts and may wait in the queue
+/// past the token's hour, so under the gcloud opt-in each one takes the
+/// token held when it is sent, minted again once it is 45 minutes old.
+pub(crate) fn at_send(prepared: String) -> Result<String, String> {
+    token_at_send(
+        &MINTED,
+        Instant::now(),
+        minting_enabled(|name| std::env::var(name).ok()),
+        prepared,
+        || mint_with(Path::new(GCLOUD)),
+    )
+}
+
+fn token_at_send(
+    minted: &Mutex<Option<Minted>>,
+    now: Instant,
+    enabled: bool,
+    prepared: String,
+    mint: impl FnOnce() -> Result<String, String>,
+) -> Result<String, String> {
+    if !enabled {
+        return Ok(prepared);
+    }
+    reuse_or_mint(minted, now, mint)
 }
 
 fn minting_enabled(get: impl Fn(&str) -> Option<String>) -> bool {
@@ -73,20 +112,59 @@ fn reuse_or_mint(
 /// Runs `<program> auth print-access-token`. Its error output is dropped:
 /// it may name accounts or paths, and the token is never echoed.
 fn mint_with(program: &Path) -> Result<String, String> {
-    let output = Command::new(program)
+    mint_within(program, MINT_TIMEOUT)
+}
+
+fn mint_within(program: &Path, timeout: Duration) -> Result<String, String> {
+    use std::io::Read;
+    let mut child = Command::new(program)
         .args(["auth", "print-access-token"])
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
+        .spawn()
         .map_err(|_| {
             format!("{FROM_GCLOUD} is set, but gcloud could not be run to mint a Vertex AI access token")
         })?;
-    if !output.status.success() {
+    // Read on another thread, so a full pipe cannot stall the wait below.
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut output = Vec::new();
+        let read = (&mut stdout)
+            .take(MAX_TOKEN_BYTES as u64 + 1)
+            .read_to_end(&mut output);
+        let _ = sender.send(read.map(|_| output));
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "gcloud auth print-access-token did not answer within {} seconds",
+                    timeout.as_secs_f32().ceil() as u64
+                ));
+            }
+        }
+    };
+    if !status.success() {
         return Err(
             "gcloud auth print-access-token failed; sign gcloud in (for example with google-github-actions/auth and setup-gcloud)".into(),
         );
     }
-    String::from_utf8(output.stdout)
+    // A process gcloud left behind may hold the pipe open; do not wait on it.
+    let output = receiver
+        .recv_timeout(Duration::from_secs(1))
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    String::from_utf8(output)
         .ok()
         .map(|token| token.trim().to_owned())
         .filter(|token| {
@@ -160,5 +238,78 @@ mod tests {
         let garbage = script("gcloud-garbage", "printf 'two words\\n'");
         assert!(mint_with(&garbage).is_err());
         assert!(mint_with(&directory.path().join("missing")).is_err());
+    }
+
+    /// A hung gcloud (a credential helper waiting for input, a metadata
+    /// server probe off GCP) must not hold the lock every reviewer waits on.
+    #[cfg(unix)]
+    #[test]
+    fn a_gcloud_that_hangs_is_given_up_on() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("gcloud-hangs");
+        std::fs::write(&path, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let started = Instant::now();
+        let error = mint_within(&path, Duration::from_millis(300)).unwrap_err();
+        assert!(error.contains("did not answer"), "{error}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    /// Requests are prepared at the start of a review and may be sent much
+    /// later. Each one takes the token held when it is sent, minted again
+    /// once 45 minutes old, not the token it was prepared with.
+    #[test]
+    fn a_request_prepared_early_is_sent_with_a_live_token() {
+        let minted = Mutex::new(None);
+        let start = Instant::now();
+        // Preparation, as review.rs does through operator_env.
+        let prepared = reuse_or_mint(&minted, start, || Ok("first".into())).unwrap();
+        let soon = token_at_send(
+            &minted,
+            start + Duration::from_secs(10 * 60),
+            true,
+            prepared.clone(),
+            || panic!("a 10-minute-old token is reused"),
+        )
+        .unwrap();
+        assert_eq!(soon, "first");
+        let late = token_at_send(
+            &minted,
+            start + Duration::from_secs(70 * 60),
+            true,
+            prepared.clone(),
+            || Ok("second".into()),
+        )
+        .unwrap();
+        assert_eq!(
+            late, "second",
+            "a request queued past the hour gets a live token"
+        );
+        // Without the opt-in the operator's own token is sent as prepared.
+        let own = token_at_send(
+            &minted,
+            start + Duration::from_secs(70 * 60),
+            false,
+            "own".into(),
+            || panic!("nothing is minted without the opt-in"),
+        )
+        .unwrap();
+        assert_eq!(own, "own");
+        // A failed mint at send time fails the request, not with a stale token.
+        let stale = Mutex::new(None);
+        reuse_or_mint(&stale, start, || Ok("first".into())).unwrap();
+        assert!(token_at_send(
+            &stale,
+            start + Duration::from_secs(70 * 60),
+            true,
+            prepared,
+            || Err("gcloud failed".into())
+        )
+        .is_err());
     }
 }

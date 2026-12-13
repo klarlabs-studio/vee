@@ -27,10 +27,22 @@ machine.
   `gcloud auth print-access-token`, not from the environment. Only the
   operator can set the variable: `.vee.yaml` cannot set environment
   variables.
-- **Reuse for 45 minutes.** Vee holds the minted token and asks gcloud
-  again before a provider request once the token is 45 minutes old. That
+- **Reuse for 45 minutes, checked when each request is sent.** Vee holds
+  the minted token and asks gcloud again once it is 45 minutes old. That
   is well inside the hour, so a request that starts near the limit still
   finishes. gcloud refreshes its own credential.
+  - A review prepares all of its requests (every reviewer and sample)
+    before it sends any, and they then wait for a worker. The token
+    prepared with a request is therefore replaced with the held token at
+    the moment the request is sent, minted again if needed. Otherwise a
+    request queued past the hour would carry the token minted at the
+    start, and get a 401.
+  - A mint that fails at send time fails that request with gcloud's
+    (redacted) reason; it does not send the old token.
+- **Bounded.** gcloud gets 30 seconds. It runs under the lock every
+  request waits on, so a gcloud that hangs (a credential helper waiting
+  for input, a metadata-server probe off Google Cloud) is killed and the
+  request fails, rather than stalling the review.
 - **Same binding.** The token is still forwarded only through a provider's
   `env_allowlist`, and only to a Vertex endpoint (ADR 0068).
 - **Failures are explicit.** If gcloud cannot be run, fails or prints
@@ -44,7 +56,8 @@ machine.
 ## Consequences
 
 - Reviews of any length work wherever gcloud is signed in.
-- Vee runs `gcloud` from `PATH`. In CI, `PATH` is the operator's, like the
+- Vee runs `gcloud` from `PATH` (`gcloud.cmd` on Windows, where the
+  launcher is a batch file). In CI, `PATH` is the operator's, like the
   provider CLIs Vee already runs.
 - Without the opt-in, nothing changes: a pre-minted token still lasts an
   hour.
