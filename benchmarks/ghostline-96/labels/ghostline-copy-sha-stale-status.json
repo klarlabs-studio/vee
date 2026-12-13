@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "labels": [
+    {
+      "id": "stale-copy-status",
+      "path": "frontend/src/presentation/App.vue",
+      "start_line": 67,
+      "end_line": 70,
+      "category": "concurrency",
+      "rationale": "copySha clears copyResult and then assigns the awaited clipboard result unconditionally. When an earlier copy's clipboard write settles after a later click, it overwrites the newer status, so the live region announces a stale outcome. The fix tracks the latest copy request, ignores earlier completions, and adds a DOM test that reproduces the out-of-order completion."
+    }
+  ]
+}

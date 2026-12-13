@@ -30,6 +30,8 @@ MAX_CONFIG_BYTES = 1024 * 1024
 MAX_TRUSTED_FILE_BYTES = 1024 * 1024
 MAX_VERIFICATION_ARTIFACT_BYTES = 10 * 1024 * 1024
 MAX_CASES = 500
+# The quality benchmark's splits. A case pinned to one must never be assigned another.
+SPLITS = ("development", "calibration", "holdout")
 OID = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 TOKEN = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 EXTENSION_LANGUAGE = {
@@ -226,8 +228,16 @@ def load_corpus(manifest_path: Path, corpus_root: Path) -> dict[str, Any]:
     for case in cases:
         if not isinstance(case, dict):
             raise ValueError("each case must be an object")
-        if set(case) - {"id", "kind", "repository", "commit", "labels", "labels_digest", "category_aliases", "defect_reference", "fix_commit", "fix_reference", "project_license", "control_rationale"}:
+        if set(case) - {"id", "kind", "split", "regression_only", "repository", "commit", "labels", "labels_digest", "category_aliases", "defect_reference", "fix_commit", "fix_reference", "project_license", "control_rationale"}:
             raise ValueError("case contains unknown fields")
+        if "split" in case and case["split"] not in SPLITS:
+            raise ValueError(f"{case.get('id')}: split must be one of {', '.join(SPLITS)}")
+        if "regression_only" in case and not isinstance(case["regression_only"], bool):
+            raise ValueError(f"{case.get('id')}: regression_only must be true or false")
+        if case.get("regression_only") is True and case.get("split") != "development":
+            # A regression case was seen while tuning reviewers; scoring it as
+            # held-out or calibration data would overstate quality.
+            raise ValueError(f"{case.get('id')}: regression_only cases must declare split development, not {case.get('split', 'no split')!r}")
         case_id = case.get("id")
         if not isinstance(case_id, str) or not TOKEN.fullmatch(case_id) or case_id in seen:
             raise ValueError("case IDs must be unique bounded ASCII tokens")
@@ -339,6 +349,75 @@ def match_findings(labels: list[dict[str, Any]], findings: list[dict[str, Any]],
             localization_candidates.append({"label_id": label["label_id"], "finding_id": finding.get("id"), "candidate_type": candidate_type, "path": finding.get("path"), "line": finding.get("line"), "target_start_line": label["start_line"], "target_end_line": label["end_line"], "category": finding.get("category")})
     unmatched = [{"finding_id": findings[i].get("id"), "category": findings[i].get("category"), "path": findings[i].get("path"), "line": findings[i].get("line"), "severity": findings[i].get("severity")} for i in sorted(remaining)]
     return matched, missed, unmatched, localization_candidates
+
+
+def gate_standing(finding: dict[str, Any], blocking_ids: set[str]) -> str:
+    """The review's own gate decision for one displayed finding; never recomputed here."""
+    return "blocking" if finding.get("id") in blocking_ids else "advisory"
+
+
+def finding_summary(finding: dict[str, Any], blocking_ids: set[str]) -> dict[str, Any]:
+    return {"finding_id": finding.get("id"), "category": finding.get("category"), "path": finding.get("path"), "line": finding.get("line"), "severity": finding.get("severity"), "gate_standing": gate_standing(finding, blocking_ids)}
+
+
+def score_displayed_findings(labels: list[dict[str, Any]], findings: list[dict[str, Any]], aliases: dict[str, list[str]], blocking_ids: set[str]) -> dict[str, Any]:
+    """Split a defect case's displayed findings into distinct valid findings,
+    duplicates of an already matched label, and false positives.
+
+    Findings are taken as Vee displayed them, after its sample quorum and
+    finding grouping, and each keeps the standing the review's gate gave it.
+    A second report that would also have matched a label is a duplicate: it
+    neither raises recall nor counts as a false positive. A localization
+    candidate stays a diagnostic in its own list and is not a false positive.
+    """
+    matched, missed, unmatched, localization_candidates = match_findings(labels, findings, aliases)
+    by_id = {finding.get("id"): finding for finding in findings}
+    matched_labels = {entry["label_id"] for entry in matched}
+    candidate_ids = {entry["finding_id"] for entry in localization_candidates}
+    duplicates, false_positives = [], []
+    for entry in unmatched:
+        finding = by_id.get(entry["finding_id"], {})
+        restates = next((
+            label["id"] for label in labels
+            if label["id"] in matched_labels
+            and finding.get("path") == label["path"]
+            and isinstance(finding.get("line"), int)
+            and label["start_line"] <= finding["line"] <= label["end_line"]
+            and finding.get("category") in {label["category"], *aliases.get(label["category"], [])}
+        ), None)
+        if restates is not None:
+            duplicates.append({**finding_summary(finding, blocking_ids), "duplicate_of_label_id": restates})
+        elif entry["finding_id"] not in candidate_ids:
+            false_positives.append(finding_summary(finding, blocking_ids))
+    valid = [{**entry, "gate_standing": gate_standing(by_id.get(entry["finding_id"], {}), blocking_ids)} for entry in matched]
+    return {"matched_labels": matched, "missed_labels": missed, "unmatched_findings": unmatched, "localization_candidates": localization_candidates, "distinct_valid_findings": valid, "duplicate_findings": duplicates, "false_positive_findings": false_positives}
+
+
+def score_control_findings(findings: list[dict[str, Any]], blocking_ids: set[str]) -> list[dict[str, Any]]:
+    """Every displayed finding on a curator-presumed clean change is a false positive."""
+    return [finding_summary(finding, blocking_ids) for finding in findings if isinstance(finding, dict)]
+
+
+def blocking_finding_ids(report: dict[str, Any]) -> set[str]:
+    gate = report.get("gate") if isinstance(report.get("gate"), dict) else {}
+    blocking = gate.get("blocking_findings", [])
+    return {item for item in blocking if isinstance(item, str)} if isinstance(blocking, list) else set()
+
+
+def displayed_finding_totals(cases: list[dict[str, Any]]) -> dict[str, int]:
+    complete = [case for case in cases if case.get("state") == "complete"]
+
+    def entries(key: str) -> list[dict[str, Any]]:
+        return [entry for case in complete for entry in case.get(key, [])]
+
+    valid, duplicates, false_positives = entries("distinct_valid_findings"), entries("duplicate_findings"), entries("false_positive_findings")
+    return {
+        "distinct_valid_findings": len(valid),
+        "blocking_valid_findings": sum(entry.get("gate_standing") == "blocking" for entry in valid),
+        "duplicate_findings": len(duplicates),
+        "false_positive_findings": len(false_positives),
+        "blocking_false_positive_findings": sum(entry.get("gate_standing") == "blocking" for entry in false_positives),
+    }
 
 
 def archive_verification_artifact(worktree: Path, artifact: Any, artifacts: Path,
@@ -552,7 +631,7 @@ def load_resumable_review(case_artifacts: Path, input_key: str) -> dict[str, Any
 def assess_case(args: argparse.Namespace, case: dict[str, Any], repo: Path, label_bytes: bytes, labels: list[dict[str, Any]], aliases: dict[str, list[str]], config_bytes: bytes, trusted_files: list[tuple[PurePosixPath, Path]], artifacts: Path) -> dict[str, Any]:
     case_id, oid = case["id"], case["commit"]
     is_control = case.get("kind") == "control"
-    item: dict[str, Any] = {"case_id": case_id, "kind": "control" if is_control else "defect", "repository": case["repository"], "commit": oid, "state": "incomplete", "project_license": case.get("project_license")}
+    item: dict[str, Any] = {"case_id": case_id, "kind": "control" if is_control else "defect", "repository": case["repository"], "commit": oid, "state": "incomplete", "project_license": case.get("project_license"), "split": case.get("split"), "regression_only": case.get("regression_only", False)}
     if is_control:
         item["control_rationale"] = case["control_rationale"]
     else:
@@ -742,11 +821,14 @@ def assess_case(args: argparse.Namespace, case: dict[str, Any], repo: Path, labe
             item["uncovered_labels"] = uncovered_labels
             item["error"] = "one or more labeled paths were not supplied in full to a completed reviewer"
             return item
+        blocking_ids = blocking_finding_ids(report)
         if is_control:
             item.update(control_outcome(report))
+            item["false_positive_findings"] = score_control_findings(report["findings"], blocking_ids)
             return item
-        matched, missed, unmatched, localization_candidates = match_findings(labels, report["findings"], aliases)
-        item.update({"label_count": len(labels), "matched_labels": matched, "missed_labels": missed, "localization_candidates": localization_candidates, "unmatched_findings": unmatched})
+        scored = score_displayed_findings(labels, report["findings"], aliases, blocking_ids)
+        matched, missed = scored["matched_labels"], scored["missed_labels"]
+        item.update({"label_count": len(labels), **scored})
         if args.verify_profiles:
             buggy_runs = item.get("verification_runs", [])
             fix_runs = item.get("fix_verification_runs", [])
@@ -808,7 +890,7 @@ def build_report(corpus: dict[str, Any], config_bytes: bytes, version: str, exec
         "control_findings": sum(case.get("finding_count", 0) for case in controls),
         "control_blocking_findings": sum(case.get("blocking_finding_count", 0) for case in controls),
     }
-    return {**control_metrics, "schema_version": 1, "benchmark": "historical_review", "corpus_id": corpus["document"]["corpus_id"], "source": corpus["document"]["source"], "source_revision": corpus["document"].get("source_revision"), "license_reference": corpus["document"].get("license_reference"), "manifest_digest": corpus["manifest_digest"], "benchmark_config_digest": sha256(config_bytes), "vee_version": version, "verifier_digest": sha256(Path(executable).read_bytes()), "provider_egress_mode": "declared_in_trusted_config; CLI_adapter_egress_not_independently_verified", "case_count": len(cases), "completed_cases": len(complete), "incomplete_cases": len(cases) - len(complete) - len(out_of_scope), "out_of_scope_cases": len(out_of_scope), "scope_languages": sorted(set(scope_languages)), "label_count_completed_cases": total_labels, "matched_labels": matched_labels, "missed_labels": total_labels - matched_labels, "finding_recall": matched_labels / total_labels if total_labels else None, "labels_with_localization_candidates": localization_candidates, "interrupted": interrupted, "cases": cases, "report_path": str(report_path), "limitations": ["Labels and license references are curator-supplied and are not authenticated by Vee.", "Strict matches require exact repository-relative file and overlapping line range plus category or a curator-defined alias. Same-file/category localization candidates are diagnostic only and do not increase recall.", "The configured provider may use a network; local CLI execution does not imply local inference.", "Completed cases require every labeled path to be supplied in full to at least one completed reviewer, based on Vee's local context manifest.", "Recall is specific to this corpus, Vee/provider versions, reviewer configuration, and matching policy.", "Control cases are curator-presumed clean changes; a block on one is counted as a false block, but a control change can still contain an undiscovered defect."]}
+    return {**control_metrics, **displayed_finding_totals(cases), "schema_version": 1, "benchmark": "historical_review", "corpus_id": corpus["document"]["corpus_id"], "source": corpus["document"]["source"], "source_revision": corpus["document"].get("source_revision"), "license_reference": corpus["document"].get("license_reference"), "manifest_digest": corpus["manifest_digest"], "benchmark_config_digest": sha256(config_bytes), "vee_version": version, "verifier_digest": sha256(Path(executable).read_bytes()), "provider_egress_mode": "declared_in_trusted_config; CLI_adapter_egress_not_independently_verified", "case_count": len(cases), "completed_cases": len(complete), "incomplete_cases": len(cases) - len(complete) - len(out_of_scope), "out_of_scope_cases": len(out_of_scope), "scope_languages": sorted(set(scope_languages)), "label_count_completed_cases": total_labels, "matched_labels": matched_labels, "missed_labels": total_labels - matched_labels, "finding_recall": matched_labels / total_labels if total_labels else None, "labels_with_localization_candidates": localization_candidates, "interrupted": interrupted, "cases": cases, "report_path": str(report_path), "limitations": ["Labels and license references are curator-supplied and are not authenticated by Vee.", "Strict matches require exact repository-relative file and overlapping line range plus category or a curator-defined alias. Same-file/category localization candidates are diagnostic only and do not increase recall.", "The configured provider may use a network; local CLI execution does not imply local inference.", "Completed cases require every labeled path to be supplied in full to at least one completed reviewer, based on Vee's local context manifest.", "Recall is specific to this corpus, Vee/provider versions, reviewer configuration, and matching policy.", "Control cases are curator-presumed clean changes; a block on one is counted as a false block, but a control change can still contain an undiscovered defect.", "Displayed findings are scored as Vee showed them, after its sample quorum and finding grouping, with each finding's blocking or advisory standing taken from the review's own gate decision. A further report that would also strictly match an already matched label is a duplicate and counts neither toward recall nor as a false positive; restatements at another line or category are not detected and count as false positives or localization candidates."]}
 
 
 def assess_verification_case(args: argparse.Namespace, case: dict[str, Any], repo: Path, config_bytes: bytes, trusted_files: list[tuple[PurePosixPath, Path]], artifacts: Path) -> dict[str, Any]:
