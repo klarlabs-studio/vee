@@ -373,10 +373,45 @@ pub fn read_tree_file(
         .output()
         .map_err(git_spawn_error)?;
     if output.status.success() {
-        Ok(Some(output.stdout))
-    } else {
-        Ok(None)
+        return Ok(Some(output.stdout));
     }
+    // A submodule's entry is a commit pointer, not a blob `git show` can print.
+    Ok(gitlink_oid(root, treeish, relative)?.map(|oid| submodule_pointer(&oid).into_bytes()))
+}
+
+/// How a submodule entry reads in a snapshot: the line `git diff` shows for
+/// it. The pointer is all a change holds at a submodule path.
+pub fn submodule_pointer(oid: &str) -> String {
+    format!("Subproject commit {oid}\n")
+}
+
+/// The commit a submodule entry at `relative` points to in `treeish`, or
+/// `None` when the path is not a submodule there.
+fn gitlink_oid(root: &Path, treeish: &str, relative: &Path) -> Result<Option<String>, String> {
+    validate_revision(treeish)?;
+    let path = relative.to_string_lossy();
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["ls-tree", "-z", "--full-tree", treeish, "--", path.as_ref()])
+        .output()
+        .map_err(git_spawn_error)?;
+    if !output.status.success() {
+        return Ok(None);
+    }
+    Ok(output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|record| std::str::from_utf8(record).ok())
+        .find_map(|record| {
+            let (meta, entry_path) = record.split_once('\t')?;
+            let mut fields = meta.split_whitespace();
+            (fields.next() == Some("160000")
+                && fields.next() == Some("commit")
+                && entry_path == path)
+                .then(|| fields.next().map(str::to_owned))
+                .flatten()
+        }))
 }
 
 /// The paths of the files directly in `directory` at `treeish`, sorted, or
@@ -776,6 +811,17 @@ pub fn read_snapshot_base_files(
         for ((index, _), bytes) in batched.iter().zip(cat_file_batch(root, &specs)?) {
             results[*index] = bytes;
         }
+        // `cat-file --batch` reports a submodule entry as missing: read the
+        // pointer of the changed paths that are, or were, submodules.
+        for (index, relative) in relatives.iter().enumerate() {
+            let normalized = relative.to_string_lossy().replace('\\', "/");
+            let maybe_gitlink = change_set.files.iter().any(|file| {
+                file.path == normalized && (file.status == "submodule" || file.status == "deleted")
+            });
+            if results[index].is_none() && maybe_gitlink {
+                results[index] = read_tree_file(root, base_oid, relative)?;
+            }
+        }
     }
     Ok(results)
 }
@@ -1148,7 +1194,7 @@ fn snapshot_tree_files(
         let kind = fields.next().ok_or("missing tree object kind")?;
         let oid = fields.next().ok_or("missing tree object ID")?.to_string();
         let path = String::from_utf8_lossy(&raw[tab + 1..]).replace('\\', "/");
-        if kind == "blob" {
+        if kind == "blob" || (kind == "commit" && mode == 0o160000) {
             entries.insert(path, (mode, oid));
         }
     }
@@ -1156,7 +1202,14 @@ fn snapshot_tree_files(
     for relative in paths {
         validate_relative_path(relative)?;
         let path = relative.to_string_lossy().replace('\\', "/");
-        if let Some((mode, oid)) = entries.get(&path) {
+        if let Some((0o160000, oid)) = entries.get(&path) {
+            files.push(vee_core::SnapshotFile {
+                path,
+                mode: 0o160000,
+                content_digest: vee_core::digest(submodule_pointer(oid).as_bytes()),
+                status: "submodule".into(),
+            });
+        } else if let Some((mode, oid)) = entries.get(&path) {
             let bytes = git(root, &["cat-file", "blob", oid])?;
             files.push(vee_core::SnapshotFile {
                 path,
@@ -1197,18 +1250,7 @@ pub fn read_captured_file(
                 .ok_or("invalid stored commit range")?
                 .1
         };
-        let spec = format!("{oid}:{}", relative.to_string_lossy());
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(root)
-            .args(["show", spec.as_str()])
-            .output()
-            .map_err(git_spawn_error)?;
-        if output.status.success() {
-            Ok(Some(output.stdout))
-        } else {
-            Ok(None)
-        }
+        read_tree_file(root, oid, relative)
     } else if scope == "staged" {
         let path = format!(":{}", relative.to_string_lossy());
         let output = Command::new("git")
@@ -1932,6 +1974,78 @@ mod tests {
         assert_eq!(
             entries,
             vec![("renamed.rs", "present"), ("tracked.rs", "deleted")]
+        );
+    }
+
+    #[test]
+    fn commit_scopes_read_submodule_pointers_on_both_sides() {
+        let repo = Repo::new();
+        let (first, second) = ("1".repeat(40), "2".repeat(40));
+        let head = |repo: &Repo| {
+            String::from_utf8(git(repo.path(), &["rev-parse", "HEAD"]).unwrap())
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        repo.git(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{first},vendor/lib"),
+        ]);
+        repo.git(&["commit", "-qm", "add pointer"]);
+        let added = head(&repo);
+        repo.git(&[
+            "update-index",
+            "--cacheinfo",
+            &format!("160000,{second},vendor/lib"),
+        ]);
+        repo.git(&["commit", "-qm", "move pointer"]);
+        let moved = head(&repo);
+        repo.git(&["update-index", "--force-remove", "vendor/lib"]);
+        repo.git(&["commit", "-qm", "remove pointer"]);
+        let removed = head(&repo);
+        let lib = Path::new("vendor/lib");
+        let sides = |scope: ChangeScope| {
+            let change_set = capture(repo.path(), scope).unwrap();
+            let entry = change_set
+                .files
+                .iter()
+                .find(|f| f.path == "vendor/lib")
+                .unwrap()
+                .clone();
+            let text = |bytes: Option<Vec<u8>>| bytes.map(|b| String::from_utf8(b).unwrap());
+            let base = text(read_snapshot_base_file(repo.path(), &change_set, lib).unwrap());
+            let batched = text(
+                read_snapshot_base_files(repo.path(), &change_set, &[lib.to_path_buf()])
+                    .unwrap()
+                    .remove(0),
+            );
+            assert_eq!(base, batched, "batched and single base reads agree");
+            let source = text(read_snapshot_file(repo.path(), &change_set, lib).unwrap());
+            (entry.status, base, source)
+        };
+        let pointer = |oid: &str| Some(submodule_pointer(oid));
+        assert_eq!(
+            sides(ChangeScope::Commit { oid: added.clone() }),
+            ("submodule".into(), None, pointer(&first))
+        );
+        assert_eq!(
+            sides(ChangeScope::Commit { oid: moved.clone() }),
+            ("submodule".into(), pointer(&first), pointer(&second))
+        );
+        assert_eq!(
+            sides(ChangeScope::Commit {
+                oid: removed.clone()
+            }),
+            ("deleted".into(), pointer(&second), None)
+        );
+        assert_eq!(
+            sides(ChangeScope::CommitRange {
+                from: added,
+                to: moved
+            }),
+            ("submodule".into(), pointer(&first), pointer(&second))
         );
     }
 

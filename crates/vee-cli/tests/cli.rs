@@ -13090,3 +13090,103 @@ esac
     // the gate still decides on every reviewer's own report
     assert_eq!(grouped["policy_findings"].as_array().unwrap().len(), 2);
 }
+
+/// A change that adds or moves a submodule pointer is reviewable: the pointer
+/// is all the change holds at that path. Reviewers see it as git shows it,
+/// and the review is complete, not blocked as unreviewed.
+#[cfg(unix)]
+#[test]
+fn commit_review_covers_a_submodule_pointer() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    fs::write(root.join("tracked.rs"), "let v = 1;\n").unwrap();
+    fs::write(root.join("reviewer.md"), "Look for correctness defects.\n").unwrap();
+    git(&["add", "tracked.rs", "reviewer.md"]);
+    git(&["commit", "-qm", "initial"]);
+    fs::write(root.join("tracked.rs"), "let v = 2;\n").unwrap();
+    git(&["add", "tracked.rs"]);
+    let pointer = "1111111111111111111111111111111111111111";
+    git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{pointer},vendor/lib"),
+    ]);
+    git(&["commit", "-qm", "bump v and add vendor/lib"]);
+    let head = git(&["rev-parse", "HEAD"]).trim().to_string();
+
+    let requests = root.join("requests.log");
+    let provider = root.join("fake-provider");
+    fs::write(
+        &provider,
+        format!(
+            "#!/bin/sh\ncat >> '{}'\nprintf '%s' '{{\"schema_version\":1,\"findings\":[]}}'\n",
+            requests.display()
+        ),
+    )
+    .unwrap();
+    let mut permissions = fs::metadata(&provider).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&provider, permissions).unwrap();
+    fs::write(
+        root.join(".vee.yaml"),
+        format!(
+            "version: 1\nproviders:\n  fake:\n    kind: cli\n    executable: {}\nreviewers:\n  correctness:\n    provider: fake\n    instructions_file: reviewer.md\n",
+            provider.display()
+        ),
+    )
+    .unwrap();
+
+    let output = vee()
+        .args(["review", "--commit", &head, "--output", "json"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+    assert_eq!(
+        value["status"],
+        "pass",
+        "{}\n{value:#}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        value["unreviewed_paths"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{value:#}"
+    );
+    assert_eq!(value["analysis_complete"], true);
+    let manifest = &value["reviewer_context"][0]["files"];
+    let pointer_entry = manifest
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["path"] == "vendor/lib" && file["role"] == "changed_file")
+        .unwrap_or_else(|| panic!("{manifest:#}"));
+    assert_eq!(pointer_entry["status"], "full_source", "{pointer_entry:#}");
+    let sent = fs::read_to_string(&requests).unwrap();
+    assert!(
+        sent.contains(&format!("Subproject commit {pointer}")),
+        "the reviewer must see the new pointer"
+    );
+}
