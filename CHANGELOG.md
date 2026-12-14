@@ -6,6 +6,14 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Bitbucket Pipelines
+
+- `vee ci run` reviews Bitbucket Cloud pull requests in a `pull-requests`
+  pipeline. It reads the Bitbucket Pipelines variables, resolves the
+  destination's short hash, and publishes a build status and inline
+  comments. `vee init --ci bitbucket` writes the `bitbucket-pipelines.yml`
+  step (ADR 0070).
+
 ### Amazon Bedrock
 
 - `kind: bedrock` reviews with a model on Amazon Bedrock through the

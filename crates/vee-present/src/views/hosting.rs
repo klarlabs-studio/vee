@@ -355,6 +355,7 @@ impl ToView for CiRun {
                     Cell::plain(match pull_request.system {
                         CiSystem::GithubActions => "GitHub Actions",
                         CiSystem::GitlabCi => "GitLab CI",
+                        CiSystem::BitbucketPipelines => "Bitbucket Pipelines",
                     }),
                 ),
                 ("Host".into(), Cell::code(&pull_request.host)),
