@@ -39,10 +39,17 @@ machine.
     start, and get a 401.
   - A mint that fails at send time fails that request with gcloud's
     (redacted) reason; it does not send the old token.
+  - The send-time mint runs only after the endpoint has passed the
+    operator's pins (ADR 0072). An endpoint in another project is refused
+    before gcloud runs, so a repository's endpoint cannot make Vee mint.
 - **Bounded.** gcloud gets 30 seconds. It runs under the lock every
   request waits on, so a gcloud that hangs (a credential helper waiting
   for input, a metadata-server probe off Google Cloud) is killed and the
-  request fails, rather than stalling the review.
+  request fails, rather than stalling the review. The kill ends the whole
+  process tree: gcloud runs in its own process group on Unix, and on
+  Windows Vee runs the system's `taskkill /T /F`, because `gcloud.cmd`
+  starts Python as a child of `cmd.exe` and killing `cmd.exe` alone would
+  leave Python, and the thread reading its output, running.
 - **Same binding.** The token is still forwarded only through a provider's
   `env_allowlist`, and only to a Vertex endpoint (ADR 0068).
 - **Failures are explicit.** If gcloud cannot be run, fails or prints

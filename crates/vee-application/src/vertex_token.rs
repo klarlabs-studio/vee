@@ -33,7 +33,7 @@ const GCLOUD: &str = if cfg!(windows) {
     "gcloud"
 };
 
-struct Minted {
+pub(crate) struct Minted {
     token: String,
     at: Instant,
 }
@@ -71,7 +71,7 @@ pub(crate) fn at_send(prepared: String) -> Result<String, String> {
     )
 }
 
-fn token_at_send(
+pub(crate) fn token_at_send(
     minted: &Mutex<Option<Minted>>,
     now: Instant,
     enabled: bool,
@@ -117,15 +117,23 @@ fn mint_with(program: &Path) -> Result<String, String> {
 
 fn mint_within(program: &Path, timeout: Duration) -> Result<String, String> {
     use std::io::Read;
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(["auth", "print-access-token"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| {
-            format!("{FROM_GCLOUD} is set, but gcloud could not be run to mint a Vertex AI access token")
-        })?;
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Its own group, so a timeout reaches gcloud's Python as well.
+        command.process_group(0);
+    }
+    let mut child = command.spawn().map_err(|_| {
+        format!(
+            "{FROM_GCLOUD} is set, but gcloud could not be run to mint a Vertex AI access token"
+        )
+    })?;
     // Read on another thread, so a full pipe cannot stall the wait below.
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -144,8 +152,7 @@ fn mint_within(program: &Path, timeout: Duration) -> Result<String, String> {
                 std::thread::sleep(Duration::from_millis(20));
             }
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_tree(&mut child);
                 return Err(format!(
                     "gcloud auth print-access-token did not answer within {} seconds",
                     timeout.as_secs_f32().ceil() as u64
@@ -173,6 +180,30 @@ fn mint_within(program: &Path, timeout: Duration) -> Result<String, String> {
                 && token.bytes().all(|byte| byte.is_ascii_graphic())
         })
         .ok_or_else(|| "gcloud printed no usable access token".into())
+}
+
+/// Ends gcloud and everything it started. On Windows `gcloud.cmd` runs
+/// Python as a child of `cmd.exe`; killing only `cmd.exe` would leave Python
+/// holding stdout, and with it the reader thread, alive.
+fn kill_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    // SAFETY: kill(2) takes no pointers; the child leads its own group.
+    unsafe {
+        libc::kill(-(child.id() as i32), libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    {
+        // The system's own taskkill, not one found on PATH.
+        let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let _ = Command::new(Path::new(&system).join("System32").join("taskkill.exe"))
+            .args(["/T", "/F", "/PID", &child.id().to_string()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[cfg(test)]
@@ -258,6 +289,52 @@ mod tests {
             "{:?}",
             started.elapsed()
         );
+    }
+
+    /// A timeout ends what gcloud started too, not only gcloud itself.
+    #[cfg(unix)]
+    #[test]
+    fn a_gcloud_given_up_on_leaves_nothing_running() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let late = directory.path().join("late");
+        let path = directory.path().join("gcloud-forks");
+        std::fs::write(
+            &path,
+            format!(
+                "#!/bin/sh\n(sleep 1; echo late > '{}') &\nexec sleep 30\n",
+                late.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(mint_within(&path, Duration::from_millis(300)).is_err());
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!late.exists(), "gcloud's child outlived the timeout");
+    }
+
+    /// `gcloud.cmd` runs its work in a child of `cmd.exe`; a timeout must
+    /// end that child as well.
+    #[cfg(windows)]
+    #[test]
+    fn a_gcloud_given_up_on_leaves_nothing_running() {
+        let directory = tempfile::tempdir().unwrap();
+        let late = directory.path().join("late.txt");
+        std::fs::write(
+            directory.path().join("later.cmd"),
+            "@echo off\r\nping -n 4 127.0.0.1 >nul\r\necho late> \"%~dp0late.txt\"\r\n",
+        )
+        .unwrap();
+        let path = directory.path().join("gcloud.cmd");
+        std::fs::write(
+            &path,
+            "@echo off\r\nstart \"\" /b \"%~dp0later.cmd\"\r\nping -n 60 127.0.0.1 >nul\r\n",
+        )
+        .unwrap();
+        let error = mint_within(&path, Duration::from_millis(1500)).unwrap_err();
+        assert!(error.contains("did not answer"), "{error}");
+        std::thread::sleep(Duration::from_secs(6));
+        assert!(!late.exists(), "gcloud's child outlived the timeout");
     }
 
     /// Requests are prepared at the start of a review and may be sent much

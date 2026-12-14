@@ -685,7 +685,12 @@ pub(crate) fn execute_openai_compatible(
     request: &ProviderRequest,
     cancellation: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<ProviderResult, String> {
-    execute_openai_compatible_for(request, cancellation, &OperatorPins::from_env())
+    execute_openai_compatible_for(
+        request,
+        cancellation,
+        &OperatorPins::from_env(),
+        &crate::vertex_token::at_send,
+    )
 }
 
 /// The targets the operator allows a cloud credential to reach, set outside
@@ -798,6 +803,7 @@ fn execute_openai_compatible_for(
     request: &ProviderRequest,
     cancellation: Option<&tokio_util::sync::CancellationToken>,
     pins: &OperatorPins,
+    vertex_token_at_send: &dyn Fn(String) -> Result<String, String>,
 ) -> Result<ProviderResult, String> {
     use std::time::Duration;
     let input: serde_json::Value = serde_json::from_slice(&request.stdin)
@@ -855,13 +861,6 @@ fn execute_openai_compatible_for(
                 .any(|(key, _)| key == name)
         })
         .map(|(name, value)| (name.clone(), value.clone()));
-    // A request may have waited in the queue past its token's hour (ADR 0071).
-    let token = match token {
-        Some((name, prepared)) if name == vee_core::VERTEX_ACCESS_TOKEN => {
-            Some((name, crate::vertex_token::at_send(prepared)?))
-        }
-        other => other,
-    };
     if token.as_ref().is_some_and(|(name, _)| {
         [
             vee_core::AZURE_OPENAI_API_KEY,
@@ -877,6 +876,14 @@ fn execute_openai_compatible_for(
     {
         vertex_project_pinned(&endpoint, pins)?;
     }
+    // A request may have waited in the queue past its token's hour (ADR 0071).
+    // Minted only after the pins pass: a refused endpoint never runs gcloud.
+    let token = match token {
+        Some((name, prepared)) if name == vee_core::VERTEX_ACCESS_TOKEN => {
+            Some((name, vertex_token_at_send(prepared)?))
+        }
+        other => other,
+    };
     let limit = request.output_limit_bytes;
     let timeout = Duration::from_secs(request.timeout_seconds.max(1));
     let cancellation = cancellation.cloned();
