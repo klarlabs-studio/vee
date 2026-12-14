@@ -1353,7 +1353,9 @@ pub(crate) fn analyze_go_references(
             "gopls semantic references were skipped because the reviewed snapshot does not exactly match the live Go workspace; Go references use textual fallback.",
         );
     }
-    let Some(executable) = find_executable("gopls") else {
+    let Some(executable) =
+        find_executable("gopls").filter(|_| crate::fork_safe::language_servers_allowed())
+    else {
         return fallback(
             "unavailable",
             "gopls was not found on PATH; Go references use textual fallback.",
@@ -1584,6 +1586,9 @@ pub(crate) fn typescript_declaration_positions(
 }
 
 pub(crate) fn find_typescript_server() -> Option<PathBuf> {
+    if !crate::fork_safe::language_servers_allowed() {
+        return None;
+    }
     if let Some(configured) = std::env::var_os("VEE_TSSERVER") {
         return PathBuf::from(configured)
             .canonical()

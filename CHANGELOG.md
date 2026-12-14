@@ -6,13 +6,28 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Amazon Bedrock
+
+- `kind: bedrock` reviews with a model on Amazon Bedrock through the
+  Converse API. Requests are signed with AWS Signature Version 4 from
+  `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN`, sent
+  only to the configured `https://bedrock-runtime.<region>.amazonaws.com`
+  endpoint, and their token usage is recorded. `vee init --provider
+  bedrock`, `vee doctor` and the Action's `provider: bedrock` (with
+  `aws-actions/configure-aws-credentials`) support it (ADR 0067).
+  `max_output_tokens` caps each answer (Converse `maxTokens`; `vee init`
+  writes 4,096), China
+  regions (`.amazonaws.com.cn`) are supported, and `HTTPS_PROXY` is
+  honored for Bedrock.
+
 ### Review defaults
 
 - `vee init` writes new correctness reviewer instructions and scaffolds the
   `consistency` reviewer with `enabled: false`. Scoring every displayed
-  finding on the benchmark's development half, one correctness run with
-  the new instructions measured +13.1 F1 (+3.0 to +22.2) over correctness
-  plus consistency, with recall not significantly lower (one run).
+  finding, one correctness run with the new instructions measured +11.4
+  F1 (+3.6 to +18.3) over correctness plus consistency on the benchmark's
+  held-out half, run once as pre-registered, with precision +19.0 and
+  recall not significantly different (−3.3, −12.1 to +4.8).
   Existing repositories are unchanged (ADR 0073).
 
 ### Google Vertex AI
@@ -57,6 +72,24 @@ change configuration and output contracts.
   `on_unreviewed: block` marked the whole review incomplete. Reviewers now
   see the pointer as `git diff` shows it (`Subproject commit <oid>`), on
   both sides of the change.
+
+### Pull requests from forks
+
+- `vee init --ci github --forks` writes a workflow that reviews pull
+  requests from forks on `pull_request_target`. Under that event, `vee ci
+  run` reviews the change from Git objects, with configuration, reviewers,
+  policy and standards from the checked-out base branch. Nothing from the
+  pull request runs. Only HTTP providers may review. Agent CLIs, `cli`
+  providers and reviewers with MCP servers are refused (exit 3).
+  Verification profiles and language servers do not run. Vee runs only
+  on a checkout of exactly the base commit, unchanged and with a committed
+  `.vee.yaml`. It never approves, sends one request per reviewer (one
+  sample, whole change, whatever the configured sampling) within a token
+  budget (`--fork-input-tokens`, default 60,000, a hard total), and drafts
+  no description. The generated job reviews only pull requests into the
+  default branch, cancels a review still running when a newer one starts,
+  and reviews an outsider's pull request once per `vee:review` label, which
+  it removes (ADR 0066).
 
 ### Grouping restated findings
 

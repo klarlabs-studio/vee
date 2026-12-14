@@ -989,6 +989,7 @@ pub fn handle(
         token_env: event.token_env.clone(),
         actor_login: Some(event.actor_login.clone()),
         author: None,
+        fork_safe: false,
     };
     let mut run_options = options.run.clone();
     run_options.actor_login = Some(event.actor_login.clone());

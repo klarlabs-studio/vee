@@ -27,6 +27,10 @@ const DEFAULT_OLLAMA_HOST: &str = "127.0.0.1:11434";
 const MAX_OLLAMA_CONTEXT_WINDOW: usize = 32_768;
 const FALLBACK_OLLAMA_CONTEXT_WINDOW: usize = 8_192;
 const OLLAMA_OUTPUT_TOKENS: usize = 2_048;
+/// The answer cap `vee init` writes for Bedrock: Converse's `maxTokens`
+/// default is the model's own and varies, and 4,096 is within the output
+/// limit of every model with forced tool choice (Claude, Nova, Mistral).
+const BEDROCK_OUTPUT_TOKENS: usize = 4_096;
 const LOCAL_TIMEOUT_SECONDS: u64 = 600;
 const AGENT_CLI_TIMEOUT_SECONDS: u64 = 600;
 const API_TIMEOUT_SECONDS: u64 = 180;
@@ -281,6 +285,35 @@ const AGENT_CLIS: &[AgentCli] = &[
     },
 ];
 
+/// Amazon Bedrock, with AWS credentials from the environment (ADR 0067).
+/// Like the API vendors it needs `--model`, so it is never picked unasked.
+const BEDROCK_CANDIDATE: &str = "bedrock";
+
+/// The Bedrock runtime endpoint for this machine's AWS region, when AWS
+/// credentials and a region are set.
+fn bedrock_endpoint(probe: &dyn SystemProbe) -> Result<String, String> {
+    let set = |name: &str| probe.env_var(name).filter(|value| !value.trim().is_empty());
+    for name in ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"] {
+        if set(name).is_none() {
+            return Err(format!("{name} is not set"));
+        }
+    }
+    let region = set("AWS_REGION")
+        .or_else(|| set("AWS_DEFAULT_REGION"))
+        .ok_or_else(|| "AWS_REGION is not set".to_string())?;
+    let region = region.trim();
+    // China regions are a separate partition with their own domain.
+    let domain = if region.starts_with("cn-") {
+        "amazonaws.com.cn"
+    } else {
+        "amazonaws.com"
+    };
+    let endpoint = format!("https://bedrock-runtime.{region}.{domain}");
+    vee_core::bedrock_region(&endpoint)
+        .map(|_| endpoint)
+        .ok_or_else(|| format!("AWS_REGION `{region}` is not an AWS region"))
+}
+
 /// Vertex AI's OpenAI-compatible endpoint, with a short-lived access token
 /// (ADR 0068). It needs `--model`, so it is never picked unasked.
 const VERTEX_CANDIDATE: &str = "vertex-api";
@@ -386,6 +419,9 @@ const API_VENDORS: &[ApiVendor] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CiTarget {
     Github,
+    /// GitHub, reviewing pull requests from forks too, on
+    /// `pull_request_target` with the base's configuration (ADR 0066).
+    GithubForks,
     Gitlab,
 }
 
@@ -426,18 +462,78 @@ pub fn ci_workflow(
     }
     let version = env!("CARGO_PKG_VERSION");
     let effort = effort.as_str();
+    let forks = target == CiTarget::GithubForks;
+    let forks_flag = if forks { " --forks" } else { "" };
+    let review_trigger = if forks {
+        "  # Pull requests from forks too: this runs the base branch's workflow
+  # with its secrets, so the job below never checks out the pull request's
+  # code. Vee reviews it from Git objects under the base's configuration
+  # and runs nothing from it (ADR 0066).
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]"
+    } else {
+        "  pull_request:"
+    };
+    let review_steps = if forks {
+        r#"    # Anyone can open a pull request from a fork, and each review spends
+    # this repository's model key. Members' pull requests are reviewed on
+    # every push. Anyone else's are reviewed once each time a maintainer
+    # adds the `vee:review` label (it needs triage access); the job takes
+    # the label off again, so a later push needs a new one. Only pull
+    # requests into the default branch are reviewed, so a fork cannot pick
+    # an older branch's configuration.
+    if: >-
+      github.event_name == 'pull_request_target'
+      && github.event.pull_request.base.ref == github.event.repository.default_branch
+      && ((github.event.action != 'labeled'
+           && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association))
+          || (github.event.action == 'labeled' && github.event.label.name == 'vee:review'))
+    # A newer push or label replaces a review still running.
+    concurrency:
+      group: vee-review-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - name: Use up the maintainer's one-review grant
+        if: github.event.action == 'labeled'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: gh pr edit "$NUMBER" --remove-label vee:review
+      - uses: actions/checkout@v4
+        with:
+          # Exactly the base commit: its .vee.yaml, reviewers and policy
+          # apply. Never the head or the merge commit; Vee refuses both.
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+      - name: Fetch the pull request's commits without checking them out
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: git fetch --no-tags origin "+refs/pull/${NUMBER}/head""#
+    } else {
+        r#"    # Pull requests from forks get no secrets; Vee needs the model key.
+    # `vee init --ci github --forks` reviews them on `pull_request_target`.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Vee reviews the pull request's head, not GitHub's merge commit,
+          # and needs the history back to the base.
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0"#
+    };
     let key = vendor.key;
     Ok(match target {
-        CiTarget::Github => CiWorkflow {
+        CiTarget::Github | CiTarget::GithubForks => CiWorkflow {
             path: ".github/workflows/vee.yml".into(),
             secrets: vec![key.into()],
             content: format!(
                 r#"# Vee reviews each pull request on this repository's runner, with this
 # repository's model key, and publishes a check and finding threads.
-# Written by `vee init --ci github`; see https://github.com/klarlabs-studio/vee
+# Written by `vee init --ci github{forks_flag}`; see https://github.com/klarlabs-studio/vee
 name: Vee review
 on:
-  pull_request:
+{review_trigger}
   # `@vee review`, `status`, `explain`, `dismiss`, `waive` and `help` in
   # pull request comments; `edited` for the author's self-review box.
   issue_comment:
@@ -452,15 +548,7 @@ permissions:
 jobs:
   vee:
     runs-on: ubuntu-latest
-    # Pull requests from forks get no secrets; Vee needs the model key.
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # Vee reviews the pull request's head, not GitHub's merge commit,
-          # and needs the history back to the base.
-          ref: ${{{{ github.event.pull_request.head.sha }}}}
-          fetch-depth: 0
+{review_steps}
       - uses: klarlabs-studio/vee@v{version}
         with:
           provider: {candidate_id}
@@ -682,6 +770,26 @@ pub fn detect(probe: &dyn SystemProbe) -> DetectionReport {
             )
         });
     }
+    candidates.push(match bedrock_endpoint(probe) {
+        Ok(endpoint) => Candidate {
+            candidate_id: BEDROCK_CANDIDATE.to_string(),
+            family: BackendFamily::ApiKey,
+            kind: "bedrock".to_string(),
+            egress: "network".to_string(),
+            available: true,
+            detail: Some(endpoint),
+            models: Vec::new(),
+            requires_model: true,
+            reason: None,
+        },
+        Err(reason) => Candidate::unavailable(
+            BEDROCK_CANDIDATE,
+            BackendFamily::ApiKey,
+            "bedrock",
+            "network",
+            reason,
+        ),
+    });
     candidates.push(match vertex_chat_endpoint(probe) {
         Ok(endpoint) => Candidate {
             candidate_id: VERTEX_CANDIDATE.to_string(),
@@ -857,6 +965,26 @@ pub fn provider_for(
                 .map(|name| (*name).to_owned())
                 .collect();
             provider.model = model.map(str::to_owned);
+            Ok(provider)
+        }
+        BackendFamily::ApiKey if candidate.candidate_id == BEDROCK_CANDIDATE => {
+            let model = model
+                .filter(|model| !model.trim().is_empty() && !model.chars().any(char::is_control))
+                .ok_or_else(|| {
+                    "bedrock needs --model: a Bedrock model ID or inference profile ID, such as us.anthropic.claude-sonnet-4-5-20250929-v1:0".to_string()
+                })?;
+            let mut provider = base_provider(
+                ProviderKind::Bedrock,
+                ProviderEgress::Network,
+                API_TIMEOUT_SECONDS,
+            );
+            provider.endpoint = Some(bedrock_endpoint(probe)?);
+            provider.model = Some(model.to_owned());
+            provider.max_output_tokens = Some(BEDROCK_OUTPUT_TOKENS);
+            provider.env_allowlist = vee_core::BEDROCK_CREDENTIAL_VARIABLES
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect();
             Ok(provider)
         }
         BackendFamily::ApiKey if candidate.candidate_id == VERTEX_CANDIDATE => {
@@ -1290,6 +1418,7 @@ fn kind_name(kind: ProviderKind) -> &'static str {
         ProviderKind::ClaudeCli => "claude_cli",
         ProviderKind::OpenAiCompatible => "openai_compatible",
         ProviderKind::OllamaNative => "ollama_native",
+        ProviderKind::Bedrock => "bedrock",
     }
 }
 
@@ -1314,8 +1443,11 @@ fn check_provider(
                 ))
             }
         }
-        ProviderKind::OpenAiCompatible => {
-            for name in &provider.env_allowlist {
+        ProviderKind::OpenAiCompatible | ProviderKind::Bedrock => {
+            for name in provider.env_allowlist.iter().filter(|name| {
+                // A session token is optional for Bedrock.
+                provider.kind != ProviderKind::Bedrock || *name != "AWS_SESSION_TOKEN"
+            }) {
                 if probe
                     .env_var(name)
                     .is_none_or(|value| value.trim().is_empty())
@@ -1607,6 +1739,81 @@ mod tests {
     }
 
     #[test]
+    fn bedrock_is_offered_with_aws_credentials_and_a_region_but_never_picked_unasked() {
+        let mut system = FakeSystem {
+            env: [
+                ("AWS_ACCESS_KEY_ID", "AKID"),
+                ("AWS_SECRET_ACCESS_KEY", "secret"),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let report = detect(&system);
+        let bedrock = report
+            .candidates
+            .iter()
+            .find(|candidate| candidate.candidate_id == "bedrock")
+            .unwrap();
+        assert!(!bedrock.available);
+        assert_eq!(bedrock.reason.as_deref(), Some("AWS_REGION is not set"));
+
+        system.env.insert("AWS_REGION", "eu-central-1");
+        let report = detect(&system);
+        let bedrock = report
+            .candidates
+            .iter()
+            .find(|candidate| candidate.candidate_id == "bedrock")
+            .unwrap();
+        assert!(bedrock.available && bedrock.requires_model);
+        assert_eq!(report.recommended, None, "a model must be named");
+        let provider = provider_for(&system, bedrock, Some("eu.anthropic.claude-v1:0")).unwrap();
+        assert_eq!(provider.kind, ProviderKind::Bedrock);
+        assert_eq!(
+            provider.max_output_tokens,
+            Some(4_096),
+            "init caps answers at what every supported model accepts"
+        );
+        assert_eq!(
+            provider.endpoint.as_deref(),
+            Some("https://bedrock-runtime.eu-central-1.amazonaws.com")
+        );
+        assert_eq!(
+            provider.env_allowlist,
+            [
+                "AWS_ACCESS_KEY_ID",
+                "AWS_SECRET_ACCESS_KEY",
+                "AWS_SESSION_TOKEN"
+            ]
+        );
+        assert!(provider_for(&system, bedrock, None)
+            .unwrap_err()
+            .contains("--model"));
+
+        // China regions live under their own domain.
+        system.env.insert("AWS_REGION", "cn-north-1");
+        let report = detect(&system);
+        let china = report
+            .candidates
+            .iter()
+            .find(|candidate| candidate.candidate_id == "bedrock")
+            .unwrap();
+        assert_eq!(
+            provider_for(&system, china, Some("model"))
+                .unwrap()
+                .endpoint
+                .as_deref(),
+            Some("https://bedrock-runtime.cn-north-1.amazonaws.com.cn")
+        );
+
+        system.env.insert("AWS_REGION", "evil.example.com/");
+        let report = detect(&system);
+        assert!(!report
+            .candidates
+            .iter()
+            .any(|candidate| candidate.candidate_id == "bedrock" && candidate.available));
+    }
+
+    #[test]
     fn vertex_is_offered_with_a_token_and_a_project_but_never_picked_unasked() {
         let mut system = FakeSystem {
             env: [("GOOGLE_VERTEX_ACCESS_TOKEN", "ya29.token")].into(),
@@ -1703,6 +1910,7 @@ mod tests {
                 ("openai-api", true),
                 ("anthropic-api", false),
                 ("gemini-api", false),
+                ("bedrock", false),
                 ("vertex-api", false),
                 ("azure-openai", false)
             ]
@@ -1837,6 +2045,67 @@ mod tests {
         assert!(steps[1]["with"]["describe"].is_null());
         assert_eq!(parsed["permissions"]["pull-requests"], "write");
 
+        // Forks: `pull_request_target`, the base checked out, the head's
+        // commits only fetched (ADR 0066).
+        let forks = ci_workflow(
+            CiTarget::GithubForks,
+            "anthropic-api",
+            "claude-sonnet-5-5",
+            vee_core::EffortSetting::Medium,
+        )
+        .unwrap();
+        let parsed_forks: serde_yaml::Value = serde_yaml::from_str(&forks.content).unwrap();
+        assert!(parsed_forks["on"]["pull_request_target"].is_mapping());
+        assert!(parsed_forks["on"]["pull_request"].is_null());
+        let job = &parsed_forks["jobs"]["vee"];
+        let condition = job["if"].as_str().unwrap();
+        assert!(condition.contains("github.event_name == 'pull_request_target'"));
+        assert!(
+            condition.contains("author_association")
+                && condition.contains(
+                    "github.event.action == 'labeled' && github.event.label.name == 'vee:review'"
+                ),
+            "outsiders get one review per maintainer label: {condition}"
+        );
+        assert!(
+            condition.contains("github.event.action != 'labeled'"),
+            "another label does not re-run a member's review: {condition}"
+        );
+        assert!(
+            condition.contains(
+                "github.event.pull_request.base.ref == github.event.repository.default_branch"
+            ),
+            "only pull requests into the default branch: {condition}"
+        );
+        assert_eq!(job["concurrency"]["cancel-in-progress"], true);
+        assert_eq!(
+            job["concurrency"]["group"],
+            "vee-review-${{ github.event.pull_request.number }}"
+        );
+        let grant = &job["steps"][0];
+        assert_eq!(grant["if"], "github.event.action == 'labeled'");
+        assert!(grant["run"]
+            .as_str()
+            .unwrap()
+            .contains("--remove-label vee:review"));
+        assert!(parsed_forks["on"]["pull_request_target"]["types"]
+            .as_sequence()
+            .unwrap()
+            .contains(&"labeled".into()));
+        assert_eq!(
+            job["steps"][1]["with"]["ref"], "${{ github.event.pull_request.base.sha }}",
+            "exactly the base is checked out"
+        );
+        assert!(job["steps"][2]["run"]
+            .as_str()
+            .unwrap()
+            .contains("refs/pull/${NUMBER}/head"));
+        assert_eq!(
+            job["steps"][3]["uses"],
+            format!("klarlabs-studio/vee@v{version}").as_str()
+        );
+        assert!(!forks.content.contains("head.sha"));
+
         let gitlab = ci_workflow(
             CiTarget::Gitlab,
             "openai-api",
@@ -1889,6 +2158,9 @@ mod tests {
                 ("OPENAI_API_KEY", "k"),
                 ("ANTHROPIC_API_KEY", "k"),
                 ("GEMINI_API_KEY", "k"),
+                ("AWS_ACCESS_KEY_ID", "k"),
+                ("AWS_SECRET_ACCESS_KEY", "k"),
+                ("AWS_REGION", "us-east-1"),
                 ("GOOGLE_VERTEX_ACCESS_TOKEN", "k"),
                 ("GOOGLE_CLOUD_PROJECT", "acme"),
                 ("AZURE_OPENAI_API_KEY", "k"),
@@ -1935,6 +2207,9 @@ mod tests {
                 ("OPENAI_API_KEY", "k"),
                 ("ANTHROPIC_API_KEY", "k"),
                 ("GEMINI_API_KEY", "k"),
+                ("AWS_ACCESS_KEY_ID", "k"),
+                ("AWS_SECRET_ACCESS_KEY", "k"),
+                ("AWS_REGION", "us-east-1"),
                 ("GOOGLE_VERTEX_ACCESS_TOKEN", "k"),
                 ("GOOGLE_CLOUD_PROJECT", "acme"),
                 ("AZURE_OPENAI_API_KEY", "k"),

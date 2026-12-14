@@ -98,16 +98,20 @@ What the rounds showed:
 
 **Costs and limits:**
 
-- **Recall may drop.** The point estimate is −0.058 against the current
-  default, not significant, and is from one live run. A second run is
-  being measured.
+- **Recall may drop.** Across two development runs the recall difference
+  against the current default was −0.058 (not significant) and −0.101
+  (significant). On the held-out half it was −0.033 (−0.121 to +0.048),
+  not significant.
 - **Existing repositories are unchanged.** `vee init` does not rewrite an
   existing `.vee.yaml` or reviewer instructions. Teams that want the new
   setup edit `.vee/reviewers/correctness.md` and set `enabled: false` on
   `consistency`.
-- **Measured on the development half of one benchmark, with one model.**
-  The held-out half is not yet scored. The configuration should be
-  confirmed there before a release.
+- **Measured on one benchmark, with one model.** The configuration was
+  tuned on the development half only. The held-out half (25 PRs, 24
+  paired) was then run once with comparisons fixed in advance. Strict F1
+  was 0.540 against 0.426 for the current default, +0.114 (+0.036 to
+  +0.183), with precision +0.190 (+0.122 to +0.257). That is one live
+  run; run-to-run noise on the development half was about ±0.06 F1.
 - **The instructions no longer say "Do not edit files or run commands."**
   The sentence was dropped so the shipped text is the measured text. Every
   provider's own review prompt still says it, and the CLI reviewers run

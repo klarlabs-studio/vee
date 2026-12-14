@@ -101,8 +101,10 @@ did best:
 | correctness + consistency (earlier default) | 41.3% | 72.5% | 52.6 |
 | correctness, current instructions | 64.8% | 66.7% | 65.7 |
 
-The gain is +13.1 F1 (95% interval +3.0 to +22.2). The recall difference,
-−5.8 points (−15.4 to +2.8), is not significant, but comes from one run.
+The gain on the development half is +13.1 F1 (95% interval +3.0 to
++22.2). On the held-out half, run once with comparisons fixed in advance,
+it is +11.4 F1 (+3.6 to +18.3): 54.0 against 42.6, with precision +19.0
+points and recall −3.3 points (−12.1 to +4.8, not significant).
 So `vee init` now scaffolds `consistency` disabled. See
 [ADR 0073](../adr/0073-correctness-instructions-and-opt-in-consistency.md).
 
