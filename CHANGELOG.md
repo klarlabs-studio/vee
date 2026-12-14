@@ -6,6 +6,21 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Operator pins for credential targets
+
+- The pins that decide where a cloud credential may go can now come from
+  CLI flags (`--azure-openai-endpoint`, `--vertex-project`,
+  `--vertex-project-number`, `--bedrock-region`, `--openai-endpoint`), the
+  environment, `pins:` in the user config, or the GitHub Action's inputs of
+  the same names. A flag wins over the environment, and the environment
+  over the user config. `.vee.yaml` cannot set them, and a review whose
+  provider names another target fails before any request (ADR 0073).
+- **Breaking:** `OPENAI_API_KEY` goes to a server other than
+  `api.openai.com` or loopback only when the operator pins it with
+  `--openai-endpoint`, `VEE_OPENAI_ENDPOINT` or `pins.openai_endpoint`.
+- `--bedrock-region` (or `VEE_BEDROCK_REGION`, `pins.bedrock_region`)
+  keeps Bedrock reviews in one region.
+
 ### Bitbucket Pipelines
 
 - `vee ci run` reviews Bitbucket Cloud pull requests in a `pull-requests`

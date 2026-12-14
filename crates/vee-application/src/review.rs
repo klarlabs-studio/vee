@@ -356,6 +356,14 @@ pub fn run_review_with_provider_and_selection_context(
         work_item.validate()?;
     }
     let selected_reviewers = resolve_reviewer_selection(config, requested_reviewers)?;
+    // A credential's target must be the operator's pin before anything is
+    // sent, or the probes below run (ADR 0073).
+    crate::operator_pins::check_review_targets(
+        root,
+        config,
+        &selected_reviewers,
+        &crate::operator_pins::OperatorPins::current()?,
+    )?;
     let provider_versions =
         capture_provider_versions(config, root, &selected_reviewers, cancellation);
     let active_approvals = active_rule_approvals(&*store)?;

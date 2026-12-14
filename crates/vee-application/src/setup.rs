@@ -2022,6 +2022,21 @@ mod tests {
         for input in ["provider", "model", "effort", "api-key"] {
             assert!(!action["inputs"][input].is_null(), "action input {input}");
         }
+        // Each pin an operator can set from the workflow (ADR 0073).
+        let script = serde_yaml::to_string(&action["runs"]["steps"]).unwrap();
+        for (input, variable) in [
+            ("azure-openai-endpoint", "AZURE_OPENAI_ENDPOINT"),
+            ("vertex-project", "GOOGLE_CLOUD_PROJECT"),
+            ("vertex-project-number", "GOOGLE_CLOUD_PROJECT_NUMBER"),
+            ("bedrock-region", "VEE_BEDROCK_REGION"),
+            ("openai-endpoint", "VEE_OPENAI_ENDPOINT"),
+        ] {
+            assert!(!action["inputs"][input].is_null(), "action input {input}");
+            assert!(
+                script.contains(&format!("export {variable}=")),
+                "{input} sets {variable}"
+            );
+        }
         assert_eq!(action["runs"]["using"], "composite");
         let template = read("integrations/gitlab/vee.gitlab-ci.yml");
         for variable in ["VEE_VERSION", "VEE_PROVIDER", "VEE_MODEL", "VEE_EFFORT"] {

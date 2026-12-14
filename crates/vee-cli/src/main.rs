@@ -71,6 +71,21 @@ struct Cli {
     /// When to color text output: auto (a terminal, unless NO_COLOR is set), always, or never.
     #[arg(long, global = true, value_enum, default_value_t = ColorArg::Auto)]
     color: ColorArg,
+    /// Pin Azure OpenAI credentials to this resource, such as https://team.openai.azure.com (else AZURE_OPENAI_ENDPOINT, else pins.azure_openai_endpoint in the user config).
+    #[arg(long, global = true, value_name = "URL")]
+    azure_openai_endpoint: Option<String>,
+    /// Pin Vertex AI tokens to this Google Cloud project ID (else GOOGLE_CLOUD_PROJECT, else pins.vertex_project).
+    #[arg(long, global = true, value_name = "PROJECT")]
+    vertex_project: Option<String>,
+    /// The same project's number, for an endpoint that names it by number (else GOOGLE_CLOUD_PROJECT_NUMBER, else pins.vertex_project_number).
+    #[arg(long, global = true, value_name = "NUMBER")]
+    vertex_project_number: Option<String>,
+    /// Send Bedrock requests only to this AWS region (else VEE_BEDROCK_REGION, else pins.bedrock_region).
+    #[arg(long, global = true, value_name = "REGION")]
+    bedrock_region: Option<String>,
+    /// Let OPENAI_API_KEY go to this server besides api.openai.com and loopback (else VEE_OPENAI_ENDPOINT, else pins.openai_endpoint).
+    #[arg(long, global = true, value_name = "URL")]
+    openai_endpoint: Option<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -2514,6 +2529,14 @@ fn run() -> Result<u8> {
         Err(error) => return Err(anyhow::Error::new(error)),
     };
     set_color(cli.color);
+    // The operator's pins for credential-bound targets (ADR 0073).
+    vee_application::set_operator_pin_flags(vee_core::OperatorPinSettings {
+        azure_openai_endpoint: cli.azure_openai_endpoint.clone(),
+        vertex_project: cli.vertex_project.clone(),
+        vertex_project_number: cli.vertex_project_number.clone(),
+        bedrock_region: cli.bedrock_region.clone(),
+        openai_endpoint: cli.openai_endpoint.clone(),
+    });
     match cli.command {
         Command::Init {
             provider,

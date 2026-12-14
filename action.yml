@@ -15,8 +15,9 @@ inputs:
       google-github-actions/auth as api-key; GOOGLE_CLOUD_PROJECT (which that
       action exports) and, optionally, GOOGLE_CLOUD_LOCATION (default global)
       pick the endpoint. For azure-openai, pass the resource key as api-key,
-      the deployment name as model, and set AZURE_OPENAI_ENDPOINT (such as
-      https://<resource>.openai.azure.com) in the step's env. For bedrock, run
+      the deployment name as model, and set azure-openai-endpoint (or
+      AZURE_OPENAI_ENDPOINT in the step's env), such as
+      https://<resource>.openai.azure.com. For bedrock, run
       aws-actions/configure-aws-credentials first; Vee reads
       AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN and
       AWS_REGION from the job.
@@ -26,6 +27,31 @@ inputs:
     required: true
   api-key:
     description: The provider's API key. Pass it from a secret. Not used for bedrock.
+    required: false
+    default: ""
+  azure-openai-endpoint:
+    description: >-
+      Pin Azure OpenAI credentials to this resource, such as
+      https://<resource>.openai.azure.com. Sets AZURE_OPENAI_ENDPOINT for the
+      review, which azure-openai needs (ADR 0073).
+    required: false
+    default: ""
+  vertex-project:
+    description: >-
+      Pin the Vertex AI token to this Google Cloud project ID. Sets
+      GOOGLE_CLOUD_PROJECT for the review (ADR 0073).
+    required: false
+    default: ""
+  vertex-project-number:
+    description: The same project's number, for an endpoint that names the project by number. Sets GOOGLE_CLOUD_PROJECT_NUMBER.
+    required: false
+    default: ""
+  bedrock-region:
+    description: Send Bedrock requests only to this AWS region. Sets VEE_BEDROCK_REGION.
+    required: false
+    default: ""
+  openai-endpoint:
+    description: Let OPENAI_API_KEY go to this server besides api.openai.com and loopback. Sets VEE_OPENAI_ENDPOINT.
     required: false
     default: ""
   effort:
@@ -148,9 +174,22 @@ runs:
         VEE_LABELS: ${{ inputs.labels }}
         VEE_APPROVE: ${{ inputs.approve }}
         VEE_API_KEY: ${{ inputs.api-key }}
+        VEE_PIN_AZURE_OPENAI_ENDPOINT: ${{ inputs.azure-openai-endpoint }}
+        VEE_PIN_VERTEX_PROJECT: ${{ inputs.vertex-project }}
+        VEE_PIN_VERTEX_PROJECT_NUMBER: ${{ inputs.vertex-project-number }}
+        VEE_PIN_BEDROCK_REGION: ${{ inputs.bedrock-region }}
+        VEE_PIN_OPENAI_ENDPOINT: ${{ inputs.openai-endpoint }}
         GH_TOKEN: ${{ inputs.github-token }}
       run: |
         set -uo pipefail
+        # Pins come only from this workflow, never from the repository's
+        # .vee.yaml (ADR 0073); an input overrides the job's environment.
+        if [ -n "$VEE_PIN_AZURE_OPENAI_ENDPOINT" ]; then export AZURE_OPENAI_ENDPOINT="$VEE_PIN_AZURE_OPENAI_ENDPOINT"; fi
+        if [ -n "$VEE_PIN_VERTEX_PROJECT" ]; then export GOOGLE_CLOUD_PROJECT="$VEE_PIN_VERTEX_PROJECT"; fi
+        if [ -n "$VEE_PIN_VERTEX_PROJECT_NUMBER" ]; then export GOOGLE_CLOUD_PROJECT_NUMBER="$VEE_PIN_VERTEX_PROJECT_NUMBER"; fi
+        if [ -n "$VEE_PIN_BEDROCK_REGION" ]; then export VEE_BEDROCK_REGION="$VEE_PIN_BEDROCK_REGION"; fi
+        if [ -n "$VEE_PIN_OPENAI_ENDPOINT" ]; then export VEE_OPENAI_ENDPOINT="$VEE_PIN_OPENAI_ENDPOINT"; fi
+        unset VEE_PIN_AZURE_OPENAI_ENDPOINT VEE_PIN_VERTEX_PROJECT VEE_PIN_VERTEX_PROJECT_NUMBER VEE_PIN_BEDROCK_REGION VEE_PIN_OPENAI_ENDPOINT
         case "$VEE_PROVIDER" in
           anthropic-api) export ANTHROPIC_API_KEY="$VEE_API_KEY" ;;
           openai-api) export OPENAI_API_KEY="$VEE_API_KEY" ;;

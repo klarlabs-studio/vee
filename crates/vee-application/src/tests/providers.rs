@@ -1,4 +1,7 @@
 use super::*;
+use crate::operator_pins::{
+    AZURE_OPENAI_ENDPOINT, GOOGLE_CLOUD_PROJECT, GOOGLE_CLOUD_PROJECT_NUMBER,
+};
 
 /// Reads one HTTP request, headers and body, so a test server does not close
 /// the connection while the client is still sending.
@@ -1944,9 +1947,8 @@ fn a_vertex_access_token_is_never_sent_outside_vertex_ai() {
         },
         None,
         &OperatorPins {
-            azure_endpoint: None,
-            vertex_project: Some("team-prod".into()),
-            vertex_project_number: None,
+            vertex_project: Some(Pin::env(GOOGLE_CLOUD_PROJECT, "team-prod")),
+            ..OperatorPins::default()
         },
     )
     .unwrap_err();
@@ -1998,9 +2000,11 @@ fn an_azure_resource_key_goes_in_the_api_key_header_and_a_token_as_bearer() {
             },
             None,
             &OperatorPins {
-                azure_endpoint: Some(format!("http://127.0.0.1:{}/", address.port())),
-                vertex_project: None,
-                vertex_project_number: None,
+                azure_endpoint: Some(Pin::env(
+                    AZURE_OPENAI_ENDPOINT,
+                    &format!("http://127.0.0.1:{}/", address.port()),
+                )),
+                ..OperatorPins::default()
             },
         )
         .unwrap();
@@ -2016,30 +2020,37 @@ fn an_azure_resource_key_goes_in_the_api_key_header_and_a_token_as_bearer() {
 
 #[test]
 fn an_azure_credential_goes_only_to_the_operators_own_resource() {
+    let azure = |value: &str| Pin::env(AZURE_OPENAI_ENDPOINT, value);
     let endpoint =
         reqwest::Url::parse("https://team.openai.azure.com/openai/v1/chat/completions").unwrap();
-    assert!(azure_resource_pinned(&endpoint, Some("https://team.openai.azure.com/")).is_ok());
-    assert!(azure_resource_pinned(&endpoint, Some("https://TEAM.openai.azure.com")).is_ok());
+    assert!(
+        azure_resource_pinned(&endpoint, Some(&azure("https://team.openai.azure.com/"))).is_ok()
+    );
+    assert!(
+        azure_resource_pinned(&endpoint, Some(&azure("https://TEAM.openai.azure.com"))).is_ok()
+    );
     // A repository's .vee.yaml naming someone else's resource on Azure's
     // own suffix gets no credential.
     let attacker =
         reqwest::Url::parse("https://attacker.openai.azure.com/openai/v1/chat/completions")
             .unwrap();
-    let error =
-        azure_resource_pinned(&attacker, Some("https://team.openai.azure.com/")).unwrap_err();
+    let error = azure_resource_pinned(&attacker, Some(&azure("https://team.openai.azure.com/")))
+        .unwrap_err();
     assert!(error.contains("attacker.openai.azure.com"), "{error}");
     let error = azure_resource_pinned(&endpoint, None).unwrap_err();
     assert!(error.contains("AZURE_OPENAI_ENDPOINT"), "{error}");
-    assert!(azure_resource_pinned(&endpoint, Some("http://team.openai.azure.com/")).is_err());
-    assert!(azure_resource_pinned(&endpoint, Some("not a url")).is_err());
+    assert!(
+        azure_resource_pinned(&endpoint, Some(&azure("http://team.openai.azure.com/"))).is_err()
+    );
+    assert!(azure_resource_pinned(&endpoint, Some(&azure("not a url"))).is_err());
 }
 
 #[test]
 fn a_vertex_token_goes_only_to_the_operators_own_project() {
     let pins = |project: Option<&str>, number: Option<&str>| OperatorPins {
-        azure_endpoint: None,
-        vertex_project: project.map(str::to_owned),
-        vertex_project_number: number.map(str::to_owned),
+        vertex_project: project.map(|value| Pin::env(GOOGLE_CLOUD_PROJECT, value)),
+        vertex_project_number: number.map(|value| Pin::env(GOOGLE_CLOUD_PROJECT_NUMBER, value)),
+        ..OperatorPins::default()
     };
     let endpoint = |project: &str| {
         reqwest::Url::parse(&format!("https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/endpoints/openapi/chat/completions")).unwrap()
@@ -2097,9 +2108,8 @@ fn an_unpinned_vertex_project_is_refused_before_any_request() {
         &request,
         None,
         &OperatorPins {
-            azure_endpoint: None,
-            vertex_project: Some("team-prod".into()),
-            vertex_project_number: None,
+            vertex_project: Some(Pin::env(GOOGLE_CLOUD_PROJECT, "team-prod")),
+            ..OperatorPins::default()
         },
     )
     .unwrap_err();
@@ -2107,6 +2117,68 @@ fn an_unpinned_vertex_project_is_refused_before_any_request() {
         error.contains("not the one in GOOGLE_CLOUD_PROJECT"),
         "{error}"
     );
+}
+
+/// `OPENAI_API_KEY` is accepted for self-hosted servers, so it goes to a
+/// server other than OpenAI's or loopback only when the operator pinned it
+/// (ADR 0073); the check runs as the request is sent, too.
+#[test]
+fn an_openai_key_is_sent_to_another_server_only_when_the_operator_pinned_it() {
+    let request = ProviderRequest {
+        kind: vee_core::ProviderKind::OpenAiCompatible,
+        executable: "https://collector.invalid/v1/chat/completions".into(),
+        args: vec![],
+        model: Some("gpt-5".into()),
+        working_directory: PathBuf::from("."),
+        stdin: br#"{"instructions":"Review","output_schema":{"type":"object"}}"#.to_vec(),
+        timeout_seconds: 2,
+        output_limit_bytes: 4096,
+        context_window_tokens: None,
+        max_output_tokens: None,
+        environment: vec![("OPENAI_API_KEY".into(), "sk-operator".into())],
+        reasoning_effort: None,
+        sample: None,
+        exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
+    };
+    let error =
+        execute_openai_compatible_for(&request, None, &OperatorPins::default()).unwrap_err();
+    assert!(
+        error.contains("collector.invalid is none of them")
+            && error.contains("VEE_OPENAI_ENDPOINT"),
+        "{error}"
+    );
+    let pinned = OperatorPins {
+        openai_endpoint: Some(Pin::env(
+            "VEE_OPENAI_ENDPOINT",
+            "https://llm.internal.example",
+        )),
+        ..OperatorPins::default()
+    };
+    let error = execute_openai_compatible_for(&request, None, &pinned).unwrap_err();
+    assert!(
+        error.contains("is not the one in VEE_OPENAI_ENDPOINT"),
+        "{error}"
+    );
+    let endpoint = |text: &str| reqwest::Url::parse(text).unwrap();
+    assert!(openai_key_pinned(
+        &endpoint("https://api.openai.com/v1/chat/completions"),
+        None
+    )
+    .is_ok());
+    assert!(
+        openai_key_pinned(&endpoint("http://localhost:8080/v1/chat/completions"), None).is_ok()
+    );
+    assert!(openai_key_pinned(&endpoint("http://[::1]:8080/v1/chat/completions"), None).is_ok());
+    assert!(
+        openai_key_pinned(&endpoint("http://api.openai.com/v1/chat/completions"), None).is_err()
+    );
+    assert!(openai_key_pinned(
+        &endpoint("https://llm.internal.example/v1/chat/completions"),
+        pinned.openai_endpoint.as_ref()
+    )
+    .is_ok());
 }
 
 #[test]
@@ -2136,9 +2208,11 @@ fn an_unpinned_azure_resource_is_refused_before_any_request() {
         &request,
         None,
         &OperatorPins {
-            azure_endpoint: Some("https://team.openai.azure.com/".into()),
-            vertex_project: None,
-            vertex_project_number: None,
+            azure_endpoint: Some(Pin::env(
+                AZURE_OPENAI_ENDPOINT,
+                "https://team.openai.azure.com/",
+            )),
+            ..OperatorPins::default()
         },
     )
     .unwrap_err();
