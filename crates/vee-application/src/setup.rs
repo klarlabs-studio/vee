@@ -36,14 +36,16 @@ const AGENT_CLI_TIMEOUT_SECONDS: u64 = 600;
 const API_TIMEOUT_SECONDS: u64 = 180;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-const REVIEWER_INSTRUCTIONS: &str = "Review only for concrete correctness defects introduced by the changed code: \
-wrong results, unhandled errors, broken invariants, resource leaks, concurrency hazards, and security flaws. \
-Ignore style and speculative risks. Cite the changed line for every finding. \
-Return no findings when no actionable defect is evident. Do not edit files or run commands.\n";
+/// The correctness reviewer's instructions, as measured: one run of these scored
+/// higher F1 than the earlier instructions plus the consistency reviewer, with
+/// no significant loss of recall (ADR 0073).
+const REVIEWER_INSTRUCTIONS: &str = "Report the real problems this change introduces: bugs, security issues, \
+data loss or corruption, concurrency issues, and API misuse. Report each problem once, at the file and line \
+where it is introduced. Do not report style preferences or praise.\n";
 
-/// A line-by-line pass for changes that disagree with themselves. With three
-/// runs that must all agree, it raised F1 by about five points over the
-/// correctness reviewer alone on the public benchmark (ADR 0048).
+/// A line-by-line pass for changes that disagree with themselves, scaffolded
+/// opt-in: three runs that must all agree (ADR 0048), off by default since
+/// ADR 0073 measured it lowering F1 next to the current correctness instructions.
 const CONSISTENCY_INSTRUCTIONS: &str = "Read the change line by line and report places where it is inconsistent with itself or with the code around it: \
 a copied block that still uses the original variable, field, key or constant; \
 a call site, test or caller not updated after a signature, name or return-value change; \
@@ -1135,7 +1137,7 @@ fn repository_config_yaml(scanners: &[crate::security_presets::SecurityScanner])
         "version: 1\n\
 # Reviewers reference provider IDs. `{DEFAULT_PROVIDER_ID}` is defined per machine in the\n\
 # user config (see `vee doctor`), so each developer can use their own AI backend.\n\
-reviewers:\n  {DEFAULT_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {REVIEWER_INSTRUCTIONS_PATH}\n  # Copy-paste slips, callers not updated, comments that contradict the code. Three runs must all\n  # agree; skipped when this machine or `vee review --effort` asks for low effort.\n  {CONSISTENCY_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {CONSISTENCY_INSTRUCTIONS_PATH}\n    samples: 3\n    sample_quorum: 3\n    min_effort: medium\n  # Design and maintainability findings, shown but never blocking. Opt in with `enabled: true`.\n  {ARCHITECTURE_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {ARCHITECTURE_INSTRUCTIONS_PATH}\n    advisory: true\n    enabled: false\n  # Whether the change does what its work item asks, and nothing more; runs with `vee review --work-item`. Opt in with `enabled: true`.\n  {TASK_ALIGNMENT_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {TASK_ALIGNMENT_INSTRUCTIONS_PATH}\n    advisory: true\n    enabled: false\n\
+reviewers:\n  {DEFAULT_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {REVIEWER_INSTRUCTIONS_PATH}\n  # Copy-paste slips, callers not updated, comments that contradict the code. Three runs must all\n  # agree; skipped when this machine or `vee review --effort` asks for low effort. Opt in with `enabled: true`.\n  {CONSISTENCY_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {CONSISTENCY_INSTRUCTIONS_PATH}\n    samples: 3\n    sample_quorum: 3\n    min_effort: medium\n    enabled: false\n  # Design and maintainability findings, shown but never blocking. Opt in with `enabled: true`.\n  {ARCHITECTURE_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {ARCHITECTURE_INSTRUCTIONS_PATH}\n    advisory: true\n    enabled: false\n  # Whether the change does what its work item asks, and nothing more; runs with `vee review --work-item`. Opt in with `enabled: true`.\n  {TASK_ALIGNMENT_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {TASK_ALIGNMENT_INSTRUCTIONS_PATH}\n    advisory: true\n    enabled: false\n\
 {verification}\
 policy:\n  required_reviewers: [{DEFAULT_REVIEWER_ID}]\n  required_verifications: []\n  block_severities: [critical, high]\n  minimum_confidence: 80\n  on_incomplete: block\n\
 {profiles}"
@@ -2440,10 +2442,21 @@ mod tests {
             config.reviewers["correctness"].provider,
             DEFAULT_PROVIDER_ID
         );
-        // The consistency reviewer is on by default, with the benchmarked
-        // sampling: three runs that must all agree, skipped at low effort.
+        // The correctness reviewer runs once with the measured instructions (ADR 0073).
+        let correctness = &config.reviewers["correctness"];
+        assert!(correctness.enabled && !correctness.advisory);
+        assert_eq!(correctness.sample_count(), 1);
+        assert_eq!(
+            std::fs::read_to_string(repository.path().join(REVIEWER_INSTRUCTIONS_PATH)).unwrap(),
+            REVIEWER_INSTRUCTIONS
+        );
+        assert!(
+            REVIEWER_INSTRUCTIONS.starts_with("Report the real problems this change introduces")
+        );
+        // The consistency reviewer is scaffolded opt-in (ADR 0073), keeping the
+        // sampling it was measured with when a team turns it on.
         let consistency = &config.reviewers["consistency"];
-        assert!(consistency.enabled && !consistency.advisory);
+        assert!(!consistency.enabled && !consistency.advisory);
         assert_eq!(consistency.sample_count(), 3);
         assert_eq!(consistency.effective_sample_quorum(), 3);
         assert_eq!(consistency.min_effort, Some(ReviewEffort::Medium));

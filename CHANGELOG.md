@@ -28,6 +28,16 @@ change configuration and output contracts.
   regions (`.amazonaws.com.cn`) are supported, and `HTTPS_PROXY` is
   honored for Bedrock.
 
+### Review defaults
+
+- `vee init` writes new correctness reviewer instructions and scaffolds the
+  `consistency` reviewer with `enabled: false`. Scoring every displayed
+  finding, one correctness run with the new instructions measured +11.4
+  F1 (+3.6 to +18.3) over correctness plus consistency on the benchmark's
+  held-out half, run once as pre-registered, with precision +19.0 and
+  recall not significantly different (−3.3, −12.1 to +4.8).
+  Existing repositories are unchanged (ADR 0073).
+
 ### Google Vertex AI
 
 - `openai_compatible` providers may forward `GOOGLE_VERTEX_ACCESS_TOKEN`, a
