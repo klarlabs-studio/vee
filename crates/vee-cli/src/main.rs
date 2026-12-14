@@ -1225,6 +1225,8 @@ enum ReviewsCommand {
 enum CiTargetArg {
     Github,
     Gitlab,
+    /// Bitbucket Cloud: a `pull-requests` pipeline in bitbucket-pipelines.yml.
+    Bitbucket,
 }
 
 #[derive(Subcommand)]
@@ -2538,6 +2540,12 @@ fn run() -> Result<u8> {
                     (CiTargetArg::Gitlab, true) => {
                         return Err(usage_failure(
                             "--forks applies to --ci github; by default GitLab runs a fork's merge request pipelines in the fork's project",
+                        ))
+                    }
+                    (CiTargetArg::Bitbucket, false) => vee_application::setup::CiTarget::Bitbucket,
+                    (CiTargetArg::Bitbucket, true) => {
+                        return Err(usage_failure(
+                            "--forks applies to --ci github; Bitbucket Pipelines does not run pull-request pipelines for forks",
                         ))
                     }
                 },

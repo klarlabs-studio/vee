@@ -685,11 +685,79 @@ pub(crate) fn execute_openai_compatible(
     request: &ProviderRequest,
     cancellation: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<ProviderResult, String> {
-    execute_openai_compatible_for(
-        request,
-        cancellation,
-        std::env::var(AZURE_OPENAI_ENDPOINT).ok().as_deref(),
-    )
+    execute_openai_compatible_for(request, cancellation, &OperatorPins::from_env())
+}
+
+/// The targets the operator allows a cloud credential to reach, set outside
+/// the repository: a repository's `.vee.yaml` names the endpoint, and these
+/// make sure it names the operator's own resource and project.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OperatorPins {
+    /// `AZURE_OPENAI_ENDPOINT` (ADR 0069).
+    pub(crate) azure_endpoint: Option<String>,
+    /// `GOOGLE_CLOUD_PROJECT` (ADR 0072).
+    pub(crate) vertex_project: Option<String>,
+    /// `GOOGLE_CLOUD_PROJECT_NUMBER`, for an endpoint that names the
+    /// project by number (ADR 0072).
+    pub(crate) vertex_project_number: Option<String>,
+}
+
+impl OperatorPins {
+    pub(crate) fn from_env() -> Self {
+        Self {
+            azure_endpoint: std::env::var(AZURE_OPENAI_ENDPOINT).ok(),
+            vertex_project: std::env::var(GOOGLE_CLOUD_PROJECT).ok(),
+            vertex_project_number: std::env::var(GOOGLE_CLOUD_PROJECT_NUMBER).ok(),
+        }
+    }
+}
+
+/// The operator's Google Cloud project. A Vertex AI token goes only to this
+/// project, never to one a repository's `.vee.yaml` names (ADR 0072).
+pub(crate) const GOOGLE_CLOUD_PROJECT: &str = "GOOGLE_CLOUD_PROJECT";
+/// The same project's number, set by the operator when an endpoint uses it:
+/// Vee cannot learn an ID's number without asking Google.
+pub(crate) const GOOGLE_CLOUD_PROJECT_NUMBER: &str = "GOOGLE_CLOUD_PROJECT_NUMBER";
+
+/// Refuses to send a Vertex AI token to `endpoint` unless its project is
+/// the one the operator set in `GOOGLE_CLOUD_PROJECT`, or its number in
+/// `GOOGLE_CLOUD_PROJECT_NUMBER`: every Vertex endpoint
+/// is on Google's own host, so the host alone does not make it the team's,
+/// and the token may reach other projects the operator can use.
+pub(crate) fn vertex_project_pinned(
+    endpoint: &reqwest::Url,
+    pins: &OperatorPins,
+) -> Result<(), String> {
+    let set = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
+    let (id, number) = (set(&pins.vertex_project), set(&pins.vertex_project_number));
+    if id.is_none() && number.is_none() {
+        return Err("a Vertex AI token is sent only to the project in GOOGLE_CLOUD_PROJECT (or GOOGLE_CLOUD_PROJECT_NUMBER); set it to your project".into());
+    }
+    // Only a Vertex endpoint passes configuration validation for the token
+    // (ADR 0068); anything else has no project and is refused here too.
+    let Some((project, _)) = vee_core::vertex_endpoint(endpoint) else {
+        return Err(
+            "the provider endpoint is not a Vertex AI endpoint; the Vertex AI token is not sent"
+                .into(),
+        );
+    };
+    if [id, number].iter().flatten().any(|pin| *pin == project) {
+        return Ok(());
+    }
+    let hint = if project.bytes().all(|byte| byte.is_ascii_digit()) {
+        "; for a project number, set GOOGLE_CLOUD_PROJECT_NUMBER"
+    } else {
+        ""
+    };
+    Err(format!(
+        "the provider endpoint's Google Cloud project {project} is not the one in GOOGLE_CLOUD_PROJECT; the Vertex AI token is not sent{hint}"
+    ))
 }
 
 /// The operator's Azure OpenAI resource. An Azure credential goes only to
@@ -729,7 +797,7 @@ pub(crate) fn azure_resource_pinned(
 fn execute_openai_compatible_for(
     request: &ProviderRequest,
     cancellation: Option<&tokio_util::sync::CancellationToken>,
-    azure_endpoint: Option<&str>,
+    pins: &OperatorPins,
 ) -> Result<ProviderResult, String> {
     use std::time::Duration;
     let input: serde_json::Value = serde_json::from_slice(&request.stdin)
@@ -794,7 +862,13 @@ fn execute_openai_compatible_for(
         ]
         .contains(&name.as_str())
     }) {
-        azure_resource_pinned(&endpoint, azure_endpoint)?;
+        azure_resource_pinned(&endpoint, pins.azure_endpoint.as_deref())?;
+    }
+    if token
+        .as_ref()
+        .is_some_and(|(name, _)| name == vee_core::VERTEX_ACCESS_TOKEN)
+    {
+        vertex_project_pinned(&endpoint, pins)?;
     }
     let limit = request.output_limit_bytes;
     let timeout = Duration::from_secs(request.timeout_seconds.max(1));
