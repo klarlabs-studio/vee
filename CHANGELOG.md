@@ -6,6 +6,16 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Vertex AI reviews longer than an hour
+
+- With `VEE_VERTEX_TOKEN_FROM_GCLOUD=true`, Vee mints
+  `GOOGLE_VERTEX_ACCESS_TOKEN` with `gcloud auth print-access-token` and
+  mints it again once it is 45 minutes old, checked as each request is
+  sent, so requests queued in a long review carry a live token, and only
+  after the endpoint passes the project pin. gcloud gets 30 seconds, after
+  which it and its children are ended (`gcloud.cmd` on Windows). `vee init --provider vertex-api` and the Action accept it in
+  place of a token (ADR 0071).
+
 ### Bitbucket Pipelines
 
 - `vee ci run` reviews Bitbucket Cloud pull requests in a `pull-requests`
