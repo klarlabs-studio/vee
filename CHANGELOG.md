@@ -36,7 +36,10 @@ change configuration and output contracts.
   `vee init --provider vertex-api` builds that endpoint from
   `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION`, and the Action's
   `provider: vertex-api` takes the token from `google-github-actions/auth`
-  (ADR 0068).
+  (ADR 0068). The token goes only to the project in the operator's
+  `GOOGLE_CLOUD_PROJECT` (or the number in `GOOGLE_CLOUD_PROJECT_NUMBER`);
+  an endpoint in `.vee.yaml` that names another project is refused before
+  any request (ADR 0072).
 
 ### Azure OpenAI and Foundry
 
