@@ -15,6 +15,14 @@ change configuration and output contracts.
   30 seconds (`gcloud.cmd` on Windows). `vee init --provider vertex-api` and the Action accept it in
   place of a token (ADR 0071).
 
+### Bitbucket Pipelines
+
+- `vee ci run` reviews Bitbucket Cloud pull requests in a `pull-requests`
+  pipeline. It reads the Bitbucket Pipelines variables, resolves the
+  destination's short hash, and publishes a build status and inline
+  comments. `vee init --ci bitbucket` writes the `bitbucket-pipelines.yml`
+  step (ADR 0070).
+
 ### Amazon Bedrock
 
 - `kind: bedrock` reviews with a model on Amazon Bedrock through the
@@ -37,7 +45,10 @@ change configuration and output contracts.
   `vee init --provider vertex-api` builds that endpoint from
   `GOOGLE_CLOUD_PROJECT` and `GOOGLE_CLOUD_LOCATION`, and the Action's
   `provider: vertex-api` takes the token from `google-github-actions/auth`
-  (ADR 0068).
+  (ADR 0068). The token goes only to the project in the operator's
+  `GOOGLE_CLOUD_PROJECT` (or the number in `GOOGLE_CLOUD_PROJECT_NUMBER`);
+  an endpoint in `.vee.yaml` that names another project is refused before
+  any request (ADR 0072).
 
 ### Azure OpenAI and Foundry
 

@@ -426,6 +426,9 @@ pub enum CiTarget {
     /// `pull_request_target` with the base's configuration (ADR 0066).
     GithubForks,
     Gitlab,
+    /// A `pull-requests` pipeline in `bitbucket-pipelines.yml` (Bitbucket
+    /// Cloud).
+    Bitbucket,
 }
 
 /// The pipeline file `vee init --ci` writes: its path in the repository and
@@ -615,6 +618,41 @@ variables:
   VEE_PROVIDER: {candidate_id}
   VEE_MODEL: "{model}"
   VEE_EFFORT: {effort}
+"#
+            ),
+        },
+        CiTarget::Bitbucket => CiWorkflow {
+            path: "bitbucket-pipelines.yml".into(),
+            secrets: vec![key.into(), "BB_TOKEN".into()],
+            content: format!(
+                r#"# Vee reviews each pull request on this repository's runner, with this
+# repository's model key, and publishes a build status and inline comments.
+# Written by `vee init --ci bitbucket`; see https://github.com/klarlabs-studio/vee
+# Define these secured repository variables: {key}; BB_TOKEN, a repository
+# access token with Repositories: Read and Pull requests: Read, which is
+# enough for build statuses and comments. Vee posts as its account.
+# Bitbucket runs no pull-request pipeline for pull requests from forks.
+# This file and .vee.yaml come from the pull request's branch, so anyone
+# who can push a branch controls them and can read these variables.
+image: atlassian/default-image:4
+pipelines:
+  pull-requests:
+    "**":
+      - step:
+          name: Vee review
+          clone:
+            # Vee reviews the change from its base and needs the history.
+            depth: full
+          script:
+            # Bitbucket builds the pull request merged into its
+            # destination; Vee reviews the pull request's own head.
+            - git checkout --detach "$BITBUCKET_COMMIT"
+            # The installer checks the archive against its checksum.
+            - curl --proto '=https' --tlsv1.2 -LsSf https://github.com/klarlabs-studio/vee/releases/download/v{version}/vee-installer.sh | VEE_NO_MODIFY_PATH=1 sh
+            - export PATH="$HOME/.local/bin:$PATH"
+            - vee init --provider {candidate_id} --model "{model}" --effort {effort} --no-input
+            # Exit code: 0 pass, 1 block, 2 incomplete.
+            - vee ci run --output json
 "#
             ),
         },
@@ -2140,6 +2178,31 @@ mod tests {
                 "/v{version}/integrations/gitlab/vee.gitlab-ci.yml"
             )));
         assert!(gitlab.secrets.contains(&"GL_TOKEN".to_string()));
+
+        let bitbucket = ci_workflow(
+            CiTarget::Bitbucket,
+            "anthropic-api",
+            "claude-sonnet-5-5",
+            vee_core::EffortSetting::Medium,
+        )
+        .unwrap();
+        assert_eq!(bitbucket.path, "bitbucket-pipelines.yml");
+        assert_eq!(bitbucket.secrets, ["ANTHROPIC_API_KEY", "BB_TOKEN"]);
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&bitbucket.content).unwrap();
+        let step = &parsed["pipelines"]["pull-requests"]["**"][0]["step"];
+        assert_eq!(step["clone"]["depth"], "full");
+        let script: Vec<&str> = step["script"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|line| line.as_str().unwrap())
+            .collect();
+        assert_eq!(script[0], "git checkout --detach \"$BITBUCKET_COMMIT\"");
+        assert!(script[1].contains(&format!("/download/v{version}/vee-installer.sh")));
+        assert!(script
+            .iter()
+            .any(|line| line.contains("--model \"claude-sonnet-5-5\"")));
+        assert_eq!(*script.last().unwrap(), "vee ci run --output json");
         assert!(parsed["variables"]["VEE_DESCRIBE"].is_null());
 
         let cli = ci_workflow(
