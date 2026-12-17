@@ -124,6 +124,54 @@ fn typescript_declaration_positions_preserve_utf16_offsets_and_alias_targets() {
     assert!(!declarations.contains(&("label".into(), 2, 39)));
 }
 
+/// A slow tsserver start, as on Windows runners (#116), is charged to the
+/// shared time limit and not to the first reference query's own limit.
+#[cfg(unix)]
+#[test]
+fn typescript_references_do_not_charge_server_start_up_to_one_query() {
+    let Some(server) = find_typescript_server() else {
+        eprintln!("skipping TypeScript semantic integration test: tsserver is unavailable");
+        return;
+    };
+    let tools = tempfile::tempdir().unwrap();
+    let slow = crate::impact::slow_starting_typescript_server(tools.path(), &server, 16);
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let files = [
+        (
+            "tsconfig.json",
+            r#"{"compilerOptions":{"strict":true,"target":"es2020"},"include":["src/**/*.ts"]}"#,
+        ),
+        ("src/api.ts", "export function ChangedAPI() { return 1; }\n"),
+        (
+            "src/consumer.ts",
+            "import { ChangedAPI } from './api';\nexport const value = ChangedAPI();\n",
+        ),
+    ];
+    for (path, contents) in files {
+        std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        std::fs::write(root.join(path), contents).unwrap();
+    }
+    let source = files
+        .iter()
+        .filter(|(path, _)| path.ends_with(".ts"))
+        .map(|(path, contents)| ((*path).to_owned(), (*contents).to_owned()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let changed = "src/api.ts".to_owned();
+
+    let (_, edges, _, failures, limited) =
+        query_typescript_references(root, &slow, &[&changed], &source).unwrap();
+
+    assert!(!failures && !limited, "edges: {edges:?}");
+    assert!(
+        edges
+            .iter()
+            .any(|edge| edge.affected_path == "src/consumer.ts"
+                && edge.certainty == "resolved_semantic"),
+        "{edges:?}"
+    );
+}
+
 #[test]
 fn typescript_project_references_resolve_aliases_without_same_name_false_edges() {
     let Some(executable) = find_typescript_server() else {

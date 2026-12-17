@@ -1663,8 +1663,10 @@ pub(crate) fn query_typescript_references(
     const MAX_REFERENCE_QUERIES: usize = 32;
     const MAX_MESSAGE_BYTES: usize = 2 * 1024 * 1024;
     const TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
-    // A language server's first answer includes loading the project, which
-    // takes seconds on a cold or busy machine; the total still bounds it.
+    // One reference query, once the server has started and loaded the
+    // file's project. Starting and loading take seconds on a cold or busy
+    // machine (Windows runners in particular, #116), so they are waited for
+    // separately, bounded by the total only.
     const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
     let root = root.canonical().map_err(|error| error.to_string())?;
@@ -1818,6 +1820,47 @@ pub(crate) fn query_typescript_references(
                 continue;
             }
             let declarations = typescript_declaration_positions(changed_path, text);
+            if declarations.is_empty() {
+                continue;
+            }
+            if queried >= MAX_REFERENCE_QUERIES || std::time::Instant::now() >= deadline {
+                limited = true;
+                break;
+            }
+            // Wait until the server has started and loaded this file's
+            // project, so a reference query's own limit times only the query.
+            send(
+                &mut stdin,
+                &serde_json::json!({
+                    "seq": query_seq,
+                    "type": "request",
+                    "command": "open",
+                    "arguments": {"file": absolute}
+                }),
+            )?;
+            query_seq += 1;
+            let project_seq = query_seq;
+            query_seq += 1;
+            send(
+                &mut stdin,
+                &serde_json::json!({
+                    "seq": project_seq,
+                    "type": "request",
+                    "command": "projectInfo",
+                    "arguments": {"file": absolute, "needFileNameList": false}
+                }),
+            )?;
+            if receive_response(
+                &receiver,
+                project_seq,
+                deadline.saturating_duration_since(std::time::Instant::now()),
+                &mut server_version,
+            )
+            .is_err()
+            {
+                failures = true;
+                continue;
+            }
             let mut declaration_counts = std::collections::BTreeMap::<String, usize>::new();
             let mut resolved_counts = std::collections::BTreeMap::<String, usize>::new();
             for (symbol, _, _) in &declarations {
@@ -1953,6 +1996,34 @@ pub(crate) fn query_typescript_references(
     })();
     terminate_typescript_server(&mut child);
     outcome
+}
+
+/// A tsserver that starts `delay_seconds` late, as one does on a cold or busy
+/// Windows runner (#116), written into `directory`.
+#[cfg(all(test, unix))]
+pub(crate) fn slow_starting_typescript_server(
+    directory: &Path,
+    server: &Path,
+    delay_seconds: u64,
+) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let launch = if server
+        .extension()
+        .is_some_and(|extension| extension == "js")
+    {
+        let node = find_executable("node").expect("node runs a tsserver.js");
+        format!("'{}' '{}'", node.display(), server.display())
+    } else {
+        format!("'{}'", server.display())
+    };
+    let wrapper = directory.join("slow-start-tsserver");
+    std::fs::write(
+        &wrapper,
+        format!("#!/bin/sh\nsleep {delay_seconds}\nexec {launch} \"$@\"\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    wrapper
 }
 
 /// Whether `relative` lies under a `tsconfig.json` or `jsconfig.json` within
