@@ -1155,7 +1155,9 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
                                     && item.kind == EvidenceKind::Source
                                     && item.classification == EvidenceClassification::Observed
                                     && item.source_path == *path
-                                    && item.start_line == Some(line)
+                                    && item.start_line.is_some_and(|start| {
+                                        start <= line && line <= item.end_line.unwrap_or(start)
+                                    })
                             })
                         })
                     })
@@ -1982,10 +1984,27 @@ mod tests {
             classification: EvidenceClassification::Observed,
             ..evidence
         };
-        let blocked = evaluate(&[observed]);
+        let blocked = evaluate(std::slice::from_ref(&observed));
         assert_eq!(blocked.status, GateStatus::Block);
         assert_eq!(blocked.blocking_findings, ["changed-line"]);
         assert_eq!(blocked.replay_inputs.unwrap().evidence.len(), 1);
+
+        // Evidence anchored to a nearby changed line spans the finding's
+        // line and that line (ADR 0075); a span that misses it does not count.
+        let spanning = Evidence {
+            start_line: Some(1),
+            end_line: Some(2),
+            ..observed.clone()
+        };
+        assert_eq!(evaluate(&[spanning]).status, GateStatus::Block);
+        let elsewhere = Evidence {
+            start_line: Some(2),
+            end_line: Some(3),
+            ..observed
+        };
+        let missed = evaluate(&[elsewhere]);
+        assert_eq!(missed.status, GateStatus::Incomplete);
+        assert!(missed.reasons[0].contains("changed line"));
     }
 
     #[test]

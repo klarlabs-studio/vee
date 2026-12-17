@@ -87,6 +87,12 @@ change configuration and output contracts.
 
 ### Fixed
 
+- A review whose blocking finding cites a line next to a changed line is no
+  longer `incomplete` when its analysis completed. The finding's source
+  evidence is anchored to the nearest changed line at most three lines
+  away, spans both lines, and counts as observed, so the gate blocks on the
+  finding. Findings further from any change still leave the gate
+  incomplete (ADR 0075, #117).
 - A commit or commit-range review of a change that adds, moves or removes a
   submodule pointer is no longer incomplete. The commit capture recorded the
   pointer as a deleted file, so no reviewer received it and the default
