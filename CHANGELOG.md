@@ -87,6 +87,13 @@ change configuration and output contracts.
 
 ### Fixed
 
+- TypeScript semantic impact no longer falls back to lexical matches, and
+  marks coverage incomplete, because tsserver started slowly. Starting the
+  server and loading a project took longer than the first query's own time
+  limit on cold or busy machines (Windows CI runners in particular), so
+  that query timed out. Vee now waits for the project to load, bounded by
+  the total time limit, before it times a reference or definition query
+  (#116).
 - A commit or commit-range review of a change that adds, moves or removes a
   submodule pointer is no longer incomplete. The commit capture recorded the
   pointer as a deleted file, so no reviewer received it and the default
