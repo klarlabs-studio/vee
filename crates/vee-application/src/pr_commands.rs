@@ -856,10 +856,14 @@ fn outcome(command: Option<&Command>, outcome: &str, message: impl Into<String>)
     }
 }
 
-/// Keep text Vee posts from carrying Vee's markers or notifying people.
+/// Keep text Vee posts from carrying Vee's markers or notifying people,
+/// however the text spells them with character references.
 fn neutralize(text: &str) -> String {
-    text.replace("<!-- vee:", "&lt;!-- vee:")
-        .replace('@', "@\u{200b}")
+    crate::pr_body::inert_references(
+        &crate::pr_body::decode_references(text)
+            .replace("<!-- vee:", "&lt;!-- vee:")
+            .replace('@', "@\u{200b}"),
+    )
 }
 
 fn short(oid: &str) -> &str {
@@ -2721,5 +2725,23 @@ mod tests {
             !text.contains("<!-- vee:") && !text.contains("@alice"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn entity_encoded_mentions_in_posted_text_notify_nobody() {
+        for written in [
+            "&#64;alice",
+            "&#x40;alice",
+            "&commat;alice",
+            "&amp;#64;alice",
+            "&#38;commat;alice",
+            "&#64alice",
+        ] {
+            let text = neutralize(&format!("ask {written}"));
+            assert!(
+                text.contains("@\u{200b}alice") && !text.contains(written),
+                "{written} -> {text}"
+            );
+        }
     }
 }

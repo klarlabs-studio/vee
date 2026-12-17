@@ -430,6 +430,9 @@ It is opt-in: `vee init --ci` does not turn it on. `--describe` alone, or
   - closing keywords (`Fixes #12`, `Closes group/project#3`) close nothing
     on merge;
   - a line starting with `/` is not a GitLab quick action.
+
+  These hold however the text spells them with HTML character references,
+  such as `&#99;loses #12` or `&commat;user`.
 - If the pull request gets a new head while Vee drafts, Vee leaves the
   description to the run for the new head.
 

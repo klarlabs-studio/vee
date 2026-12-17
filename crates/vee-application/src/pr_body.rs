@@ -194,12 +194,17 @@ const ZERO_WIDTH_SPACE: char = '\u{200b}';
 /// - closes no issue on merge (closing keywords are split);
 /// - runs no GitLab quick action (a line's leading `/` is preceded by a
 ///   zero-width space).
+///
+/// Hosts decode character references before they look for any of these, so
+/// `&#99;loses #12` or `&commat;user` would get past checks on the raw text.
+/// The checks therefore run on the text as decoded (see
+/// [`decode_references`]), and whatever could still decode is made inert.
 pub(crate) fn sanitize(text: &str) -> String {
-    let text = text
+    let text = decode_references(text)
         .replace("<!-- vee:", "&lt;!-- vee:")
         .replace('@', "@\u{200b}");
-    let text = split_closing_keywords(&text);
-    text.split_inclusive('\n')
+    let text: String = split_closing_keywords(&text)
+        .split_inclusive('\n')
         .map(|line| {
             let indent = line.len() - line.trim_start().len();
             if line[indent..].starts_with('/') {
@@ -208,14 +213,227 @@ pub(crate) fn sanitize(text: &str) -> String {
                 line.to_owned()
             }
         })
-        .collect()
+        .collect();
+    inert_references(&text)
 }
 
-/// Put a zero-width space after the first letter of every closing keyword.
+/// How many times a reference written inside a reference is decoded before
+/// what is left is made inert instead (see [`inert_references`]).
+const MAX_REFERENCE_DEPTH: usize = 8;
+
+/// Named character references whose value is ASCII: the only names that can
+/// spell a closing keyword, a mention, a marker or a quick action once a host
+/// decodes them. Every other HTML name decodes to a character outside ASCII.
+const ASCII_NAMED_REFERENCES: &[(&str, &str)] = &[
+    ("Tab", "\t"),
+    ("NewLine", "\n"),
+    ("excl", "!"),
+    ("quot", "\""),
+    ("QUOT", "\""),
+    ("num", "#"),
+    ("dollar", "$"),
+    ("percnt", "%"),
+    ("amp", "&"),
+    ("AMP", "&"),
+    ("apos", "'"),
+    ("lpar", "("),
+    ("rpar", ")"),
+    ("ast", "*"),
+    ("midast", "*"),
+    ("plus", "+"),
+    ("comma", ","),
+    ("period", "."),
+    ("sol", "/"),
+    ("colon", ":"),
+    ("semi", ";"),
+    ("lt", "<"),
+    ("LT", "<"),
+    ("equals", "="),
+    ("gt", ">"),
+    ("GT", ">"),
+    ("quest", "?"),
+    ("commat", "@"),
+    ("lsqb", "["),
+    ("lbrack", "["),
+    ("bsol", "\\"),
+    ("rsqb", "]"),
+    ("rbrack", "]"),
+    ("Hat", "^"),
+    ("lowbar", "_"),
+    ("UnderBar", "_"),
+    ("grave", "`"),
+    ("DiacriticalGrave", "`"),
+    ("lcub", "{"),
+    ("lbrace", "{"),
+    ("verbar", "|"),
+    ("vert", "|"),
+    ("VerticalLine", "|"),
+    ("rcub", "}"),
+    ("rbrace", "}"),
+    ("fjlig", "fj"),
+];
+
+/// Names HTML also decodes without the closing semicolon (its legacy
+/// references) that have an ASCII value.
+const LEGACY_ASCII_NAMES: &[&str] = &["amp", "AMP", "lt", "LT", "gt", "GT", "quot", "QUOT"];
+
+/// Letters outside ASCII that a case-insensitive match folds to an ASCII one:
+/// LATIN SMALL LETTER LONG S and KELVIN SIGN fold to `s` and `k`; the dotted
+/// and dotless I fold to `i` in some matchers.
+fn fold_char(c: char) -> char {
+    match c {
+        '\u{17f}' => 's',
+        '\u{212a}' => 'k',
+        '\u{130}' | '\u{131}' => 'i',
+        c => c.to_ascii_lowercase(),
+    }
+}
+
+/// A word as a case-insensitive closing-keyword match sees it.
+fn fold(word: &str) -> String {
+    word.chars().map(fold_char).collect()
+}
+
+/// Whether a decoded character could take part in what [`sanitize`]
+/// neutralizes: ASCII, or a letter a case-insensitive match folds to ASCII.
+fn significant(c: char) -> bool {
+    c.is_ascii() || fold_char(c).is_ascii()
+}
+
+/// The character reference `text` starts with (`text` begins with `&`), when
+/// a host would decode it to something significant: its length and value.
+/// Numeric references are read as HTML reads them, with or without the
+/// semicolon; named ones need it, except HTML's legacy names.
+fn reference(text: &str) -> Option<(usize, &str, String)> {
+    let body = text.strip_prefix('&')?;
+    if let Some(number) = body.strip_prefix('#') {
+        let (radix, digits, prefix) = match number.strip_prefix(['x', 'X']) {
+            Some(hex) => (16, hex, 3),
+            None => (10, number, 2),
+        };
+        let length = digits
+            .find(|c: char| !c.is_digit(radix))
+            .unwrap_or(digits.len());
+        if length == 0 {
+            return None;
+        }
+        // Leading zeros do not change the value; too many digits overflow
+        // to a value HTML replaces with U+FFFD, which is not significant.
+        let value = digits[..length]
+            .chars()
+            .filter_map(|digit| digit.to_digit(radix))
+            .try_fold(0u32, |value, digit| {
+                value.checked_mul(radix)?.checked_add(digit)
+            })
+            .and_then(char::from_u32)
+            .filter(|c| *c != '\0' && significant(*c))?;
+        let semicolon = usize::from(digits[length..].starts_with(';'));
+        let end = prefix + length + semicolon;
+        return Some((end, &text[..end], value.to_string()));
+    }
+    let name_length = body
+        .find(|c: char| !c.is_ascii_alphanumeric())
+        .unwrap_or(body.len());
+    let name = &body[..name_length];
+    if body[name_length..].starts_with(';') {
+        if let Some((_, value)) = ASCII_NAMED_REFERENCES
+            .iter()
+            .find(|(known, _)| *known == name)
+        {
+            let end = name_length + 2;
+            return Some((end, &text[..end], (*value).to_owned()));
+        }
+    }
+    // HTML decodes the longest legacy name that prefixes the text.
+    LEGACY_ASCII_NAMES
+        .iter()
+        .filter(|legacy| name.starts_with(*legacy))
+        .max_by_key(|legacy| legacy.len())
+        .and_then(|legacy| {
+            ASCII_NAMED_REFERENCES
+                .iter()
+                .find(|(known, _)| known == legacy)
+                .map(|(_, value)| {
+                    let end = legacy.len() + 1;
+                    (end, &text[..end], (*value).to_owned())
+                })
+        })
+}
+
+/// What Vee writes for a decoded value: the value itself, except that `<`
+/// and `>` stay escaped, so markup the text escaped is still shown as text.
+fn replacement(value: &str) -> &str {
+    match value {
+        "<" => "&lt;",
+        ">" => "&gt;",
+        value => value,
+    }
+}
+
+/// `text` with every significant reference decoded once.
+fn decode_once(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        match reference(rest) {
+            Some((length, _, value)) => {
+                out.push_str(replacement(&value));
+                rest = &rest[length..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `text` as a reader sees it once a host decodes its character references,
+/// however deeply they are written inside each other (`&amp;#99;`,
+/// `&#38;commat;`), so neutralizing works on what is shown and not on how it
+/// was spelled. Escaped `<` and `>` stay escaped.
+pub(crate) fn decode_references(text: &str) -> String {
+    let mut current = text.to_owned();
+    for _ in 0..MAX_REFERENCE_DEPTH {
+        let next = decode_once(&current);
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    current
+}
+
+/// `text` with a zero-width space after the `&` of every reference a host
+/// could still decode into something significant: references nested deeper
+/// than [`MAX_REFERENCE_DEPTH`]. Such a reference then shows as written and
+/// never decodes, however many times a host decodes the text.
+pub(crate) fn inert_references(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        out.push('&');
+        if reference(rest).is_some_and(|(_, written, value)| replacement(&value) != written) {
+            out.push(ZERO_WIDTH_SPACE);
+        }
+        rest = &rest[1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Put a zero-width space after the first letter of every closing keyword,
+/// matched case-insensitively (see [`fold`]).
 fn split_closing_keywords(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(start) = rest.find(|c: char| c.is_ascii_alphabetic()) {
+    while let Some(start) = rest.find(char::is_alphanumeric) {
         let preceded_by_word = rest[..start]
             .chars()
             .next_back()
@@ -227,11 +445,11 @@ fn split_closing_keywords(text: &str) -> String {
             .find(|c: char| !(c.is_alphanumeric() || c == '_'))
             .unwrap_or(rest.len());
         let word = &rest[..length];
-        let lower = word.to_ascii_lowercase();
-        if !preceded_by_word && CLOSING_KEYWORDS.contains(&lower.as_str()) {
-            out.push_str(&word[..1]);
+        if !preceded_by_word && CLOSING_KEYWORDS.contains(&fold(word).as_str()) {
+            let first = word.chars().next().map_or(0, char::len_utf8);
+            out.push_str(&word[..first]);
             out.push(ZERO_WIDTH_SPACE);
-            out.push_str(&word[1..]);
+            out.push_str(&word[first..]);
         } else {
             out.push_str(word);
         }
@@ -348,6 +566,256 @@ mod tests {
         }
         // Words that only contain a keyword are left alone.
         assert!(sanitize("prefixes, hotfix_1, closest").contains("prefixes, hotfix_1, closest"));
+    }
+
+    /// What a reader can end up seeing: the text with character references
+    /// decoded again and again, as a host that decodes once, twice or more
+    /// would show it. Written apart from Vee's decoder, as the test's oracle.
+    fn rendered(text: &str) -> String {
+        const NAMED: &[(&str, &str)] = &[
+            ("amp", "&"),
+            ("AMP", "&"),
+            ("commat", "@"),
+            ("sol", "/"),
+            ("num", "#"),
+            ("colon", ":"),
+            ("lt", "<"),
+            ("gt", ">"),
+            ("excl", "!"),
+        ];
+        let mut current = text.to_owned();
+        for _ in 0..64 {
+            let mut out = String::new();
+            let mut rest = current.as_str();
+            while let Some(at) = rest.find('&') {
+                out.push_str(&rest[..at]);
+                rest = &rest[at..];
+                let body = &rest[1..];
+                let numeric = body.strip_prefix('#').and_then(|digits| {
+                    let (radix, digits, skip) = match digits.strip_prefix(['x', 'X']) {
+                        Some(hex) => (16, hex, 3),
+                        None => (10, digits, 2),
+                    };
+                    let length = digits
+                        .find(|c: char| !c.is_digit(radix))
+                        .unwrap_or(digits.len());
+                    let value = u32::from_str_radix(&digits[..length], radix).ok()?;
+                    let semicolon = usize::from(digits[length..].starts_with(';'));
+                    Some((
+                        skip + length + semicolon,
+                        char::from_u32(value)?.to_string(),
+                    ))
+                });
+                let named = || {
+                    NAMED.iter().find_map(|(name, value)| {
+                        body.strip_prefix(name)
+                            .filter(|after| after.starts_with(';'))
+                            .map(|_| (name.len() + 2, (*value).to_owned()))
+                    })
+                };
+                match numeric.or_else(named) {
+                    Some((length, value)) => {
+                        out.push_str(&value);
+                        rest = &rest[length..];
+                    }
+                    None => {
+                        out.push('&');
+                        rest = &rest[1..];
+                    }
+                }
+            }
+            out.push_str(rest);
+            if out == current {
+                break;
+            }
+            current = out;
+        }
+        current
+    }
+
+    /// Ways to write `c` that a host decodes back to it: decimal, padded,
+    /// hex in either case, with and without the semicolon, by name.
+    fn encodings(c: char) -> Vec<String> {
+        let code = u32::from(c);
+        let mut all = vec![
+            format!("&#{code};"),
+            format!("&#{code:07};"),
+            format!("&#x{code:x};"),
+            format!("&#X{code:04X};"),
+            format!("&#{code}"),
+            format!("&#x{code:x}"),
+        ];
+        let named = match c {
+            '@' => Some("commat"),
+            '/' => Some("sol"),
+            '#' => Some("num"),
+            ':' => Some("colon"),
+            _ => None,
+        };
+        all.extend(named.map(|name| format!("&{name};")));
+        all
+    }
+
+    /// `encoded` with its leading `&` itself encoded, `depth` times over.
+    fn nested(encoded: &str, depth: usize) -> String {
+        let mut text = encoded.to_owned();
+        for level in 0..depth {
+            let ampersand = ["&amp;", "&#38;", "&#x26;", "&AMP;"][level % 4];
+            text = text.replacen('&', ampersand, 1);
+        }
+        text
+    }
+
+    /// Every word a host may read as a closing keyword, folded the way a
+    /// case-insensitive match folds it.
+    fn closing_words(text: &str) -> Vec<String> {
+        text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .map(fold)
+            .filter(|word| CLOSING_KEYWORDS.contains(&word.as_str()))
+            .collect()
+    }
+
+    fn assert_inert(input: &str) {
+        let merged = merge("", input, HEAD).unwrap();
+        let seen = rendered(&merged);
+        assert_eq!(
+            closing_words(&seen),
+            Vec::<String>::new(),
+            "{input:?} -> {seen:?}"
+        );
+        assert!(
+            !seen
+                .split('@')
+                .skip(1)
+                .any(|after| after.starts_with(|c: char| c.is_alphanumeric())),
+            "{input:?} mentions someone: {seen:?}"
+        );
+        for line in seen.lines() {
+            assert!(!line.trim_start().starts_with('/'), "{input:?}: {line:?}");
+        }
+        assert!(
+            matches!(section(&merged), Section::Present { .. }),
+            "{input:?}"
+        );
+        assert_eq!(merged.matches(END).count(), 1, "{input:?}");
+    }
+
+    #[test]
+    fn entity_encoded_closing_keywords_close_no_issue() {
+        for keyword in CLOSING_KEYWORDS {
+            let capitalized = format!("{}{}", keyword[..1].to_ascii_uppercase(), &keyword[1..]);
+            for written in [
+                keyword.to_string(),
+                capitalized,
+                keyword.to_ascii_uppercase(),
+            ] {
+                for (at, letter) in written.char_indices() {
+                    for encoded in encodings(letter) {
+                        for depth in 0..3 {
+                            let word = format!(
+                                "{}{}{}",
+                                &written[..at],
+                                nested(&encoded, depth),
+                                &written[at + 1..]
+                            );
+                            for phrase in [
+                                format!("{word} #12"),
+                                format!("This {word}: org/repo#4."),
+                                format!("({word} https://github.com/o/r/issues/5)"),
+                            ] {
+                                assert_inert(&phrase);
+                            }
+                        }
+                    }
+                }
+                // Every letter encoded at once.
+                let whole: String = written
+                    .chars()
+                    .map(|c| format!("&#{};", u32::from(c)))
+                    .collect();
+                assert_inert(&format!("{whole} #12"));
+                assert_inert(&format!("{} #12", nested(&whole.replace('&', "&amp;"), 1)));
+            }
+        }
+    }
+
+    #[test]
+    fn entity_encoded_mentions_and_quick_actions_stay_inert() {
+        for encoded in encodings('@') {
+            for depth in 0..4 {
+                let at = nested(&encoded, depth);
+                assert_inert(&format!("Thanks {at}octocat and {at}org/team."));
+                assert_inert(&format!("{at}octocat"));
+            }
+        }
+        for encoded in encodings('/') {
+            for depth in 0..4 {
+                let slash = nested(&encoded, depth);
+                assert_inert(&format!("Summary\n{slash}approve\n  {slash}merge"));
+                assert_inert(&format!("{slash}label ~x"));
+            }
+        }
+        for encoded in encodings('#') {
+            assert_inert(&format!("Fixes {encoded}12"));
+        }
+    }
+
+    #[test]
+    fn deeply_nested_references_are_never_rebuilt() {
+        for depth in 0..24 {
+            assert_inert(&format!("{}loses #12", nested("&#99;", depth)));
+            assert_inert(&format!("{}octocat", nested("&commat;", depth)));
+        }
+    }
+
+    #[test]
+    fn letters_a_case_insensitive_match_folds_to_ascii_are_split() {
+        for phrase in [
+            "Clo\u{17f}es #1",
+            "clo&#383;es #1",
+            "clo&#x17F;es #1",
+            "\u{130}mplements #2",
+            "\u{131}mplements #2",
+            "&#304;mplements #2",
+        ] {
+            assert_inert(phrase);
+        }
+    }
+
+    #[test]
+    fn entity_encoded_markers_are_not_forged() {
+        for marker in [END, START, OPT_OUT] {
+            let encoded = marker.replace('<', "&lt;").replace('>', "&gt;");
+            let numeric = marker.replace('<', "&#60;").replace('>', "&#x3e;");
+            let double = marker.replace('<', "&amp;lt;").replace('>', "&amp;#62;");
+            for text in [encoded, numeric, double] {
+                let merged = merge("", &text, HEAD).unwrap();
+                assert_eq!(merged.matches(END).count(), 1, "{text}");
+                assert_eq!(merged.matches(OPT_OUT).count(), 1, "{text}");
+                assert!(matches!(section(&merged), Section::Present { .. }));
+            }
+        }
+    }
+
+    #[test]
+    fn references_read_the_same_after_neutralizing() {
+        for text in [
+            "R&D &amp; QA: `a && b`, &eacute;t&eacute; &copy; 2026",
+            "Generic &lt;T&gt; and Vec&#60;u8&#x3E;",
+            "&#99;loses #12 by &commat;octocat",
+            "&amp;#99;loses #12",
+            "&#38;#x63;loses #12 &sol;approve",
+            "line one&#10;/merge",
+        ] {
+            let merged = merge("", text, HEAD).unwrap();
+            assert!(
+                rendered(&merged)
+                    .replace(ZERO_WIDTH_SPACE, "")
+                    .contains(&rendered(text)),
+                "{text:?} -> {merged:?}"
+            );
+            assert_inert(text);
+        }
     }
 
     #[test]

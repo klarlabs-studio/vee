@@ -87,6 +87,12 @@ change configuration and output contracts.
 
 ### Fixed
 
+- The drafted pull request description, and text Vee posts in pull request
+  comments, can no longer mention someone, close an issue or run a GitLab
+  quick action by spelling it with HTML character references
+  (`&#99;loses #12`, `&commat;user`, `&amp;#64;user`). Vee decodes numeric,
+  hex and named references, nested ones included, before it neutralizes
+  the text (#111).
 - A commit or commit-range review of a change that adds, moves or removes a
   submodule pointer is no longer incomplete. The commit capture recorded the
   pointer as a deleted file, so no reviewer received it and the default
