@@ -3780,6 +3780,35 @@ policy_profiles:
             .contains("only to a Vertex AI endpoint"));
     }
 
+    /// Pins name where the operator's credentials may go, so only the
+    /// operator's own configuration holds them (ADR 0074).
+    #[test]
+    fn only_the_user_config_can_pin_a_credential_target() {
+        let pins = "pins:\n  vertex_project: team-prod\n  azure_openai_endpoint: https://team.openai.azure.com\n  vertex_project_number: '123'\n  bedrock_region: eu-central-1\n  openai_endpoint: https://llm.internal.example\n";
+        let user: UserProviderConfig =
+            serde_yaml::from_str(&format!("version: 1\n{pins}")).unwrap();
+        assert_eq!(user.pins.vertex_project.as_deref(), Some("team-prod"));
+        assert_eq!(user.pins.bedrock_region.as_deref(), Some("eu-central-1"));
+        // A misspelt pin is an error, never a silently missing pin.
+        let misspelt =
+            serde_yaml::from_str::<UserProviderConfig>("version: 1\npins:\n  vertex: x\n")
+                .unwrap_err()
+                .to_string();
+        assert!(misspelt.contains("unknown field `vertex`"), "{misspelt}");
+        // A repository's `.vee.yaml` cannot hold pins at all.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".vee.yaml");
+        std::fs::write(&file, format!("version: 1\n{pins}")).unwrap();
+        let error = RepositoryConfig::load(&file).unwrap_err();
+        assert!(
+            error.starts_with(&format!(
+                "{}: unknown field `pins`, expected one of",
+                file.display()
+            )),
+            "{error}"
+        );
+    }
+
     #[test]
     fn azure_credentials_reach_only_an_azure_openai_v1_endpoint() {
         let parse = |text: &str| azure_openai_endpoint(&url::Url::parse(text).unwrap());
@@ -4949,6 +4978,41 @@ pub struct UserProviderConfig {
     pub review: UserReviewDefaults,
     #[serde(default, skip_serializing_if = "UserPatchSettings::is_default")]
     pub patches: UserPatchSettings,
+    /// The targets this machine's cloud credentials may reach (ADR 0074).
+    /// Only the operator's own configuration holds them: a repository's
+    /// `.vee.yaml` has no `pins`.
+    #[serde(default, skip_serializing_if = "OperatorPinSettings::is_empty")]
+    pub pins: OperatorPinSettings,
+}
+
+/// The operator's pins for credential-bound provider targets (ADR 0074),
+/// as the user config's `pins:` and the CLI's flags give them. A request
+/// that carries a credential goes only to its pinned target.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorPinSettings {
+    /// The Azure OpenAI resource, such as `https://team.openai.azure.com`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub azure_openai_endpoint: Option<String>,
+    /// The Google Cloud project ID a Vertex AI token goes to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertex_project: Option<String>,
+    /// The same project's number, for an endpoint that names it by number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertex_project_number: Option<String>,
+    /// The only AWS region Bedrock requests go to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bedrock_region: Option<String>,
+    /// The server `OPENAI_API_KEY` may go to besides `api.openai.com` and
+    /// loopback, such as `https://llm.internal.example`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openai_endpoint: Option<String>,
+}
+
+impl OperatorPinSettings {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// How this machine applies proposed patches.

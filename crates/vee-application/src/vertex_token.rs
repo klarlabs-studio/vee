@@ -40,6 +40,13 @@ pub(crate) struct Minted {
 
 static MINTED: Mutex<Option<Minted>> = Mutex::new(None);
 
+/// Whether [`operator_env`] would give `name` a value, without minting a
+/// token: the check before any request must not run gcloud.
+pub(crate) fn operator_env_is_set(name: &str) -> bool {
+    (name == vee_core::VERTEX_ACCESS_TOKEN && minting_enabled(|name| std::env::var(name).ok()))
+        || std::env::var(name).is_ok()
+}
+
 /// `name` from Vee's own environment, for a provider's `env_allowlist`.
 /// `GOOGLE_VERTEX_ACCESS_TOKEN` comes from gcloud when the operator asks
 /// for it; a failure is reported and leaves the variable unset, so the
