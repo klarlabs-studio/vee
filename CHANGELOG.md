@@ -87,6 +87,13 @@ change configuration and output contracts.
 
 ### Fixed
 
+- A review whose reviewers were `context_limited` is no longer incomplete
+  when every changed file reached a reviewer as source or diff. Trimmed
+  supplemental or full-file context made large changes end incomplete
+  though findings were produced. Completeness now follows
+  `unreviewed_paths`: changed files that reached no reviewer are named in
+  the review's reasons. A `context_limited` outcome's `detail` says how
+  many files were left out and which limits did it (ADR 0076, #120).
 - A commit or commit-range review of a change that adds, moves or removes a
   submodule pointer is no longer incomplete. The commit capture recorded the
   pointer as a deleted file, so no reviewer received it and the default
