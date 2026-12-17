@@ -757,10 +757,17 @@ pub(crate) fn credential_target_pinned(
 ) -> Result<(), String> {
     match name {
         vee_core::AZURE_OPENAI_API_KEY | vee_core::AZURE_OPENAI_ACCESS_TOKEN => {
+            pins.require_config()?;
             azure_resource_pinned(endpoint, pins.azure_endpoint.as_ref())
         }
-        vee_core::VERTEX_ACCESS_TOKEN => vertex_project_pinned(endpoint, pins),
-        "OPENAI_API_KEY" => openai_key_pinned(endpoint, pins.openai_endpoint.as_ref()),
+        vee_core::VERTEX_ACCESS_TOKEN => {
+            pins.require_config()?;
+            vertex_project_pinned(endpoint, pins)
+        }
+        "OPENAI_API_KEY" => {
+            pins.require_config()?;
+            openai_key_pinned(endpoint, pins.openai_endpoint.as_ref())
+        }
         // The other keys are bound to their vendor's host by configuration
         // validation (ADR 0069).
         _ => Ok(()),
@@ -891,6 +898,9 @@ pub(crate) fn openai_key_pinned(
 /// region, so without a pin any region the configuration names is used;
 /// the pin keeps reviews in a region the operator chose (ADR 0074).
 pub(crate) fn bedrock_region_pinned(endpoint: &str, pins: &OperatorPins) -> Result<(), String> {
+    // The region pin is optional, so only a readable user config can say
+    // there is none.
+    pins.require_config()?;
     let Some(pin) = pins
         .bedrock_region
         .as_ref()

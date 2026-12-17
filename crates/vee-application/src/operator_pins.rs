@@ -46,6 +46,10 @@ pub struct OperatorPins {
     pub(crate) openai_endpoint: Option<Pin>,
     /// The user config the `pins:` came from, if any pin did.
     pub(crate) config_path: Option<PathBuf>,
+    /// The user config `$VEE_CONFIG` names but that does not exist. A
+    /// request that depends on the pins is refused rather than sent without
+    /// the pins that file was meant to hold.
+    pub(crate) missing_config: Option<PathBuf>,
 }
 
 /// One pin's names in each source.
@@ -105,19 +109,32 @@ pub fn set_operator_pin_flags(flags: OperatorPinSettings) {
 impl OperatorPins {
     /// The pins from the flags, Vee's environment and the user config.
     pub(crate) fn current() -> Result<Self, String> {
-        Self::read(
-            |name| std::env::var(name).ok(),
-            crate::config::user_config_path().as_deref(),
-        )
+        use crate::config::PinsUserConfig;
+        let env = |name: &str| std::env::var(name).ok();
+        Ok(match crate::config::pins_user_config()? {
+            PinsUserConfig::Present(path) => Self::read(env, Some(&path))?,
+            PinsUserConfig::Absent => Self::read(env, None)?,
+            PinsUserConfig::Missing(path) => Self {
+                missing_config: Some(path),
+                ..Self::read(env, None)?
+            },
+        })
     }
 
     /// The pins from the flags, `env` and the user config at `user_config`,
-    /// when that file exists.
+    /// when that file exists. A file Vee cannot check is an error.
     pub(crate) fn read(
         env: impl Fn(&str) -> Option<String>,
         user_config: Option<&Path>,
     ) -> Result<Self, String> {
-        let config = match user_config.filter(|path| path.exists()) {
+        let present = match user_config {
+            Some(path) => path
+                .try_exists()
+                .map_err(|error| format!("{}: {error}", path.display()))?
+                .then_some(path),
+            None => None,
+        };
+        let config = match present {
             Some(path) => {
                 let raw = std::fs::read_to_string(path)
                     .map_err(|error| format!("{}: {error}", path.display()))?;
@@ -140,6 +157,19 @@ impl OperatorPins {
         let pins = Self::current()?;
         pins.check_config_outside(root)?;
         Ok(pins)
+    }
+
+    /// Refuses a request that depends on the pins when `$VEE_CONFIG` names
+    /// a missing file: its pins, such as a Bedrock region, would otherwise
+    /// be dropped without a word.
+    pub(crate) fn require_config(&self) -> Result<(), String> {
+        match &self.missing_config {
+            Some(path) => Err(format!(
+                "VEE_CONFIG names {}, which does not exist, so its pins cannot be read; fix the path or unset VEE_CONFIG",
+                path.display()
+            )),
+            None => Ok(()),
+        }
     }
 
     /// Refuses pins from a user config inside `root`, the repository under
@@ -214,6 +244,7 @@ impl OperatorPins {
             bedrock_region: pick(&BEDROCK, flags.bedrock_region, file.bedrock_region),
             openai_endpoint: pick(&OPENAI, flags.openai_endpoint, file.openai_endpoint),
             config_path: None,
+            missing_config: None,
         };
         if from_config {
             pins.config_path = path;
@@ -596,5 +627,107 @@ mod tests {
             error.contains("provider cloud") && error.contains("VEE_OPENAI_ENDPOINT"),
             "{error}"
         );
+    }
+
+    /// `VEE_CONFIG` names the operator's user config on purpose: a mistyped
+    /// path must fail, not drop its pins and let a repository's region or
+    /// endpoint through. The default location may be absent.
+    #[test]
+    fn an_explicit_user_config_that_is_missing_is_an_error() {
+        use crate::config::{pins_user_config_from, PinsUserConfig};
+        let dir = tempfile::tempdir().unwrap();
+        let present = dir.path().join("config.yaml");
+        std::fs::write(
+            &present,
+            "version: 1\npins:\n  bedrock_region: eu-central-1\n",
+        )
+        .unwrap();
+        let missing = dir.path().join("cofnig.yaml");
+
+        assert_eq!(
+            pins_user_config_from(Some(missing.clone()), None).unwrap(),
+            PinsUserConfig::Missing(missing.clone())
+        );
+        assert_eq!(
+            pins_user_config_from(Some(present.clone()), None).unwrap(),
+            PinsUserConfig::Present(present.clone())
+        );
+        // No VEE_CONFIG and no default user config: no pins from a file.
+        assert_eq!(
+            pins_user_config_from(None, Some(missing.clone())).unwrap(),
+            PinsUserConfig::Absent
+        );
+        assert_eq!(
+            pins_user_config_from(None, None).unwrap(),
+            PinsUserConfig::Absent
+        );
+        assert_eq!(
+            pins_user_config_from(None, Some(present.clone())).unwrap(),
+            PinsUserConfig::Present(present)
+        );
+
+        // A Bedrock provider, whose region pin is optional, is refused
+        // rather than sent to the repository's region without the pin.
+        let pins = OperatorPins {
+            missing_config: Some(missing),
+            ..OperatorPins::default()
+        };
+        let root = tempfile::tempdir().unwrap();
+        let bedrock = repository_config(
+            root.path(),
+            "    kind: bedrock\n    endpoint: https://bedrock-runtime.us-east-1.amazonaws.com\n    model: anthropic.claude\n    env_allowlist: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]\n",
+        );
+        let selected = ["correctness".to_string()];
+        let error = check_review_targets(root.path(), &bedrock, &selected, &pins, &all_present)
+            .unwrap_err();
+        assert!(
+            error.contains("VEE_CONFIG names") && error.contains("cofnig.yaml"),
+            "{error}"
+        );
+        let error = crate::providers::bedrock_region_pinned(
+            "https://bedrock-runtime.us-east-1.amazonaws.com",
+            &pins,
+        )
+        .unwrap_err();
+        assert!(error.contains("cofnig.yaml"), "{error}");
+        // So is a credential whose target the pins decide.
+        let azure = repository_config(
+            root.path(),
+            "    kind: openai_compatible\n    endpoint: https://team.openai.azure.com/openai/v1/chat/completions\n    model: gpt-5\n    env_allowlist: [AZURE_OPENAI_API_KEY]\n",
+        );
+        assert!(
+            check_review_targets(root.path(), &azure, &selected, &pins, &all_present)
+                .unwrap_err()
+                .contains("cofnig.yaml")
+        );
+        // A provider the pins do not concern still runs, so `vee init` can
+        // write the file VEE_CONFIG names.
+        let cli = repository_config(root.path(), "    kind: cli\n    executable: tool\n");
+        check_review_targets(root.path(), &cli, &selected, &pins, &all_present).unwrap();
+    }
+
+    /// A user config Vee cannot look at is an error, never taken for an
+    /// absent one.
+    #[cfg(unix)]
+    #[test]
+    fn a_user_config_that_cannot_be_checked_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        let config = locked.join("config.yaml");
+        std::fs::write(
+            &config,
+            "version: 1\npins:\n  bedrock_region: eu-central-1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let explicit = crate::config::pins_user_config_from(Some(config.clone()), None);
+        let default = crate::config::pins_user_config_from(None, Some(config.clone()));
+        let read = OperatorPins::read(no_env, Some(&config));
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(explicit.is_err(), "{explicit:?}");
+        assert!(default.is_err(), "{default:?}");
+        assert!(read.is_err(), "{read:?}");
     }
 }

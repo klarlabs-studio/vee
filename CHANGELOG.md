@@ -26,6 +26,9 @@ change configuration and output contracts.
   `pins.vertex_project` alone is enough.
 - A review resolves the pins once, as it starts, and sends every request
   with that checked snapshot.
+- When `VEE_CONFIG` names a missing file, a review that needs the pins
+  (Azure, Vertex, `OPENAI_API_KEY` or Bedrock) is refused instead of
+  running without them; an unreadable user config is an error.
 
 ### Vertex AI reviews longer than an hour
 

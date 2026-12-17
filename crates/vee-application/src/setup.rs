@@ -355,15 +355,18 @@ fn vertex_chat_endpoint(probe: &dyn SystemProbe, pins: &MachinePins) -> Result<S
             crate::vertex_token::FROM_GCLOUD
         ));
     }
+    // The project ID when pinned, else its number: Vertex accepts either
+    // in the path, and a review checks the endpoint against both pins.
+    let pins = pins.as_ref().map_err(Clone::clone)?;
     let pin = pins
-        .as_ref()
-        .map_err(Clone::clone)?
         .vertex_project
         .clone()
+        .or_else(|| pins.vertex_project_number.clone())
         .ok_or_else(|| {
             format!(
-                "no Google Cloud project is pinned; set {}",
-                how_to_set(&operator_pins::VERTEX)
+                "no Google Cloud project is pinned; set {} (or, for a project number, {})",
+                how_to_set(&operator_pins::VERTEX),
+                how_to_set(&operator_pins::VERTEX_NUMBER)
             )
         })?;
     let project = pin.value.trim();
@@ -1943,7 +1946,7 @@ mod tests {
         let report = detect(&system);
         assert_eq!(
             vertex(&report).reason.as_deref(),
-            Some("no Google Cloud project is pinned; set GOOGLE_CLOUD_PROJECT, --vertex-project or pins.vertex_project in your Vee user config")
+            Some("no Google Cloud project is pinned; set GOOGLE_CLOUD_PROJECT, --vertex-project or pins.vertex_project in your Vee user config (or, for a project number, GOOGLE_CLOUD_PROJECT_NUMBER, --vertex-project-number or pins.vertex_project_number in your Vee user config)")
         );
         system.env.insert("GOOGLE_CLOUD_PROJECT", "acme-1");
         system.env.insert("GOOGLE_CLOUD_LOCATION", "europe-west4");
@@ -2078,9 +2081,18 @@ mod tests {
             written.contains("https://bedrock-runtime.eu-central-1.amazonaws.com"),
             "{written}"
         );
+        // A project number alone is a pin too: Vertex accepts it in the path.
+        system.env.remove("GOOGLE_CLOUD_PROJECT");
+        std::fs::write(
+            &user_config,
+            "version: 1\npins:\n  vertex_project_number: '123456789012'\n",
+        )
+        .unwrap();
+        run(&system, "vertex-api", "google/gemini-2.5-pro").unwrap();
+        let written = std::fs::read_to_string(&user_config).unwrap();
+        assert!(written.contains("projects/123456789012/"), "{written}");
         // Without any pin, the error names every way to set one.
         std::fs::write(&user_config, "version: 1\n").unwrap();
-        system.env.remove("GOOGLE_CLOUD_PROJECT");
         let error = run(&system, "vertex-api", "google/gemini-2.5-pro").unwrap_err();
         assert!(
             matches!(&error, InitError::Usage(message) if message.contains("--vertex-project") && message.contains("pins.vertex_project")),
@@ -2205,6 +2217,40 @@ mod tests {
             );
         }
         assert_eq!(action["runs"]["using"], "composite");
+        #[cfg(unix)]
+        {
+            // The provider checks accept the bedrock-region input as the
+            // region, with no AWS_REGION in the job (ADR 0074).
+            let run = action["runs"]["steps"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .filter_map(|step| step["run"].as_str())
+                .find(|run| run.contains("case \"$VEE_PROVIDER\""))
+                .unwrap();
+            let checks = &run[..run.find("unset VEE_API_KEY").unwrap()];
+            let check = |region_input: &str| {
+                std::process::Command::new("bash")
+                    .arg("-c")
+                    .arg(checks)
+                    .env_clear()
+                    .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                    .env("VEE_PROVIDER", "bedrock")
+                    .env("VEE_API_KEY", "")
+                    .env("AWS_ACCESS_KEY_ID", "AKID")
+                    .env("VEE_PIN_AZURE_OPENAI_ENDPOINT", "")
+                    .env("VEE_PIN_VERTEX_PROJECT", "")
+                    .env("VEE_PIN_VERTEX_PROJECT_NUMBER", "")
+                    .env("VEE_PIN_BEDROCK_REGION", region_input)
+                    .env("VEE_PIN_OPENAI_ENDPOINT", "")
+                    .output()
+                    .unwrap()
+                    .status
+                    .code()
+            };
+            assert_eq!(check("eu-central-1"), Some(0));
+            assert_eq!(check(""), Some(2));
+        }
         let template = read("integrations/gitlab/vee.gitlab-ci.yml");
         for variable in ["VEE_VERSION", "VEE_PROVIDER", "VEE_MODEL", "VEE_EFFORT"] {
             assert!(

@@ -35,6 +35,14 @@ more targets are bound to a credential the same way:
      `azure_openai_endpoint`, `vertex_project`, `vertex_project_number`,
      `bedrock_region` and `openai_endpoint`.
 
+  When `VEE_CONFIG` names a missing file, every review or request that
+  depends on the pins is refused: an Azure, Vertex or `OPENAI_API_KEY`
+  credential, or any Bedrock provider, since its region pin is optional. A
+  mistyped path therefore never drops its pins without a word. Other
+  providers still run, and `vee init` can still write the file. A user
+  config Vee cannot check (for example, no permission) is an error. Without
+  `VEE_CONFIG`, a missing default user config just sets no pins.
+
   The first source that sets a pin wins, for that pin alone. A flag is
   the most specific choice for one run, and the environment is how CI
   passes it; the user config is the machine's default. An empty value sets
@@ -90,7 +98,8 @@ more targets are bound to a credential the same way:
   `cli` provider or an MCP server receives the variables its
   `env_allowlist` names and runs commands the configuration chose; ADR
   0066 refuses those in fork mode, and the pins do not extend to them.
-- `vee init` writes the Azure resource, the Vertex project and the Bedrock
-  region from the same pins, in the same order, so the provider it writes
-  is one a review accepts. Without a Bedrock pin it uses `AWS_REGION`, as
+- `vee init` writes the Azure resource, the Vertex project (its ID, else
+  its number) and the Bedrock region from the same pins, in the same
+  order, so the provider it writes is one a review accepts. The Action's
+  `bedrock-region` input counts as the region. Without a Bedrock pin it uses `AWS_REGION`, as
   before.

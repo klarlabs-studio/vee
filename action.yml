@@ -206,8 +206,8 @@ runs:
             fi ;;
           azure-openai) export AZURE_OPENAI_API_KEY="$VEE_API_KEY" ;;
           bedrock)
-            if [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "${AWS_REGION:-${AWS_DEFAULT_REGION:-}}" ]; then
-              echo "::error::bedrock needs AWS credentials and a region; run aws-actions/configure-aws-credentials before Vee." >&2
+            if [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "${VEE_BEDROCK_REGION:-${AWS_REGION:-${AWS_DEFAULT_REGION:-}}}" ]; then
+              echo "::error::bedrock needs AWS credentials and a region (bedrock-region, or AWS_REGION); run aws-actions/configure-aws-credentials before Vee." >&2
               exit 2
             fi ;;
           *) echo "::error::provider must be anthropic-api, openai-api, gemini-api, vertex-api, azure-openai or bedrock." >&2; exit 2 ;;
