@@ -13,6 +13,20 @@ pub trait ReviewProvider: Send + Sync {
         request: &ProviderRequest,
         cancellation: Option<&tokio_util::sync::CancellationToken>,
     ) -> Result<ProviderResult, String>;
+
+    /// Executes `request` with the operator pins a review resolved and
+    /// checked as it started (ADR 0074), so every request of the review uses
+    /// that one snapshot. An adapter that sends no credential can keep the
+    /// default, which ignores them.
+    fn execute_with_pins(
+        &self,
+        request: &ProviderRequest,
+        cancellation: Option<&tokio_util::sync::CancellationToken>,
+        pins: &OperatorPins,
+    ) -> Result<ProviderResult, String> {
+        let _ = pins;
+        self.execute(request, cancellation)
+    }
 }
 
 /// A bounded, schema-constrained provider task that produces a non-gating artifact.
@@ -530,6 +544,7 @@ pub(crate) fn provider_executable_path(request: &ProviderRequest) -> Option<std:
 pub(crate) fn execute_prepared_reviewers(
     reviewers: &[PreparedReviewer],
     provider: &dyn ReviewProvider,
+    pins: &OperatorPins,
     max_concurrency: usize,
     cancellation: Option<&tokio_util::sync::CancellationToken>,
     on_finished: &(dyn Fn(usize, bool) + Sync),
@@ -565,7 +580,7 @@ pub(crate) fn execute_prepared_reviewers(
                     ))
                 } else {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        provider.execute(&reviewer.request, cancellation)
+                        provider.execute_with_pins(&reviewer.request, cancellation, pins)
                     }))
                     .unwrap_or_else(|_| Err("provider adapter panicked during execution".into()))
                 };
@@ -653,45 +668,83 @@ impl ReviewProvider for CliReviewProvider {
         request: &ProviderRequest,
         cancellation: Option<&tokio_util::sync::CancellationToken>,
     ) -> Result<ProviderResult, String> {
-        match request.kind {
-            vee_core::ProviderKind::Cli => match request.sample {
-                // A generic provider receives the same request for every sample;
-                // tell it which run this is so it can vary its own sampling.
-                Some(sample) => {
-                    let mut sampled = request.clone();
-                    sampled.environment.extend([
-                        ("VEE_SAMPLE_INDEX".to_string(), sample.index.to_string()),
-                        ("VEE_SAMPLE_COUNT".to_string(), sample.count.to_string()),
-                    ]);
-                    execute_checked(&sampled, cancellation)
-                }
-                None => execute_checked(request, cancellation),
-            },
-            vee_core::ProviderKind::CodexCli => execute_codex_cli(request, cancellation),
-            vee_core::ProviderKind::GeminiCli => execute_gemini_cli(request, cancellation),
-            vee_core::ProviderKind::AntigravityCli => {
-                execute_antigravity_cli(request, cancellation)
+        execute_cli_adapter(request, cancellation, None)
+    }
+
+    fn execute_with_pins(
+        &self,
+        request: &ProviderRequest,
+        cancellation: Option<&tokio_util::sync::CancellationToken>,
+        pins: &OperatorPins,
+    ) -> Result<ProviderResult, String> {
+        execute_cli_adapter(request, cancellation, Some(pins))
+    }
+}
+
+/// Runs `request` with the review's pins, or, outside a review, with the
+/// current pins checked against the request's working directory.
+fn execute_cli_adapter(
+    request: &ProviderRequest,
+    cancellation: Option<&tokio_util::sync::CancellationToken>,
+    pins: Option<&OperatorPins>,
+) -> Result<ProviderResult, String> {
+    match request.kind {
+        vee_core::ProviderKind::Cli => match request.sample {
+            // A generic provider receives the same request for every sample;
+            // tell it which run this is so it can vary its own sampling.
+            Some(sample) => {
+                let mut sampled = request.clone();
+                sampled.environment.extend([
+                    ("VEE_SAMPLE_INDEX".to_string(), sample.index.to_string()),
+                    ("VEE_SAMPLE_COUNT".to_string(), sample.count.to_string()),
+                ]);
+                execute_checked(&sampled, cancellation)
             }
-            vee_core::ProviderKind::ClaudeCli => execute_claude_cli(request, cancellation),
-            vee_core::ProviderKind::OpenAiCompatible => {
-                execute_openai_compatible(request, cancellation)
-            }
-            vee_core::ProviderKind::OllamaNative => execute_ollama_native(request, cancellation),
-            vee_core::ProviderKind::Bedrock => execute_bedrock(request, cancellation),
+            None => execute_checked(request, cancellation),
+        },
+        vee_core::ProviderKind::CodexCli => execute_codex_cli(request, cancellation),
+        vee_core::ProviderKind::GeminiCli => execute_gemini_cli(request, cancellation),
+        vee_core::ProviderKind::AntigravityCli => execute_antigravity_cli(request, cancellation),
+        vee_core::ProviderKind::ClaudeCli => execute_claude_cli(request, cancellation),
+        vee_core::ProviderKind::OpenAiCompatible => execute_openai_compatible_for(
+            request,
+            cancellation,
+            &pins_for(request, pins)?,
+            &crate::vertex_token::at_send,
+        ),
+        vee_core::ProviderKind::OllamaNative => execute_ollama_native(request, cancellation),
+        vee_core::ProviderKind::Bedrock => {
+            execute_bedrock(request, cancellation, &pins_for(request, pins)?)
         }
     }
 }
 
+/// The review's pins, or the current ones for a request sent outside a
+/// review, refused when they come from inside its working directory.
+fn pins_for(
+    request: &ProviderRequest,
+    pins: Option<&OperatorPins>,
+) -> Result<OperatorPins, String> {
+    match pins {
+        Some(pins) => Ok(pins.clone()),
+        None => OperatorPins::current_outside(&request.working_directory),
+    }
+}
+
+/// An OpenAI-compatible request outside a review, as the adapter sends it.
+#[cfg(test)]
 pub(crate) fn execute_openai_compatible(
     request: &ProviderRequest,
     cancellation: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<ProviderResult, String> {
-    execute_openai_compatible_for(
-        request,
-        cancellation,
-        &OperatorPins::current()?,
-        &crate::vertex_token::at_send,
-    )
+    execute_cli_adapter(request, cancellation, None)
+}
+
+/// Whether `name` is a credential an OpenAI-compatible request carries.
+pub(crate) fn is_credential(name: &str) -> bool {
+    vee_core::PROVIDER_API_KEYS
+        .iter()
+        .any(|(key, _)| *key == name)
 }
 
 /// Refuses to send the credential `name` to `endpoint` unless the endpoint
@@ -924,11 +977,7 @@ fn execute_openai_compatible_for(
     let token = request
         .environment
         .iter()
-        .find(|(name, _)| {
-            vee_core::PROVIDER_API_KEYS
-                .iter()
-                .any(|(key, _)| key == name)
-        })
+        .find(|(name, _)| is_credential(name))
         .map(|(name, value)| (name.clone(), value.clone()));
     if let Some((name, _)) = &token {
         credential_target_pinned(name, &endpoint, pins)?;
@@ -1263,11 +1312,13 @@ pub(crate) fn ollama_response_read_diagnostic(error: reqwest::Error) -> String {
 /// the model is made to call, so the answer is the tool's input. The
 /// request is signed with Signature Version 4 from the allowlisted AWS
 /// credentials, and goes only to the configured regional endpoint.
+/// Nothing is sent outside the operator's pinned region.
 pub(crate) fn execute_bedrock(
     request: &ProviderRequest,
     cancellation: Option<&tokio_util::sync::CancellationToken>,
+    pins: &OperatorPins,
 ) -> Result<ProviderResult, String> {
-    bedrock_region_pinned(&request.executable, &OperatorPins::current()?)?;
+    bedrock_region_pinned(&request.executable, pins)?;
     execute_bedrock_via(request, cancellation, None)
 }
 

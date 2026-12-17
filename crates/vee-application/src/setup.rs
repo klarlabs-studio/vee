@@ -13,6 +13,17 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use vee_core::{ProviderConfig, ProviderEgress, ProviderKind, ReviewEffort};
 
+use crate::operator_pins::{self, how_to_set, OperatorPins};
+
+/// The operator's pins as this machine sets them: flags, the probe's
+/// environment, then the user config at `user_config` (ADR 0074). Kept as a
+/// `Result` so a broken user config fails only the providers that need a pin.
+type MachinePins = Result<OperatorPins, String>;
+
+fn machine_pins(probe: &dyn SystemProbe, user_config: Option<&Path>) -> MachinePins {
+    OperatorPins::read(|name| probe.env_var(name), user_config)
+}
+
 /// Provider ID that `init` writes to the user config and reviewers reference.
 pub const DEFAULT_PROVIDER_ID: &str = "default";
 const DEFAULT_REVIEWER_ID: &str = "correctness";
@@ -289,16 +300,24 @@ const AGENT_CLIS: &[AgentCli] = &[
 /// Like the API vendors it needs `--model`, so it is never picked unasked.
 const BEDROCK_CANDIDATE: &str = "bedrock";
 
-/// The Bedrock runtime endpoint for this machine's AWS region, when AWS
-/// credentials and a region are set.
-fn bedrock_endpoint(probe: &dyn SystemProbe) -> Result<String, String> {
+/// The Bedrock runtime endpoint for the operator's pinned region, else this
+/// machine's AWS region, when AWS credentials and a region are set.
+fn bedrock_endpoint(probe: &dyn SystemProbe, pins: &MachinePins) -> Result<String, String> {
     let set = |name: &str| probe.env_var(name).filter(|value| !value.trim().is_empty());
     for name in ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"] {
         if set(name).is_none() {
             return Err(format!("{name} is not set"));
         }
     }
-    let region = set("AWS_REGION")
+    // A review refuses any region but the pinned one (ADR 0074).
+    let pinned = pins
+        .as_ref()
+        .map_err(Clone::clone)?
+        .bedrock_region
+        .as_ref()
+        .map(|pin| pin.value.clone());
+    let region = pinned
+        .or_else(|| set("AWS_REGION"))
         .or_else(|| set("AWS_DEFAULT_REGION"))
         .ok_or_else(|| "AWS_REGION is not set".to_string())?;
     let region = region.trim();
@@ -318,10 +337,10 @@ fn bedrock_endpoint(probe: &dyn SystemProbe) -> Result<String, String> {
 /// (ADR 0068). It needs `--model`, so it is never picked unasked.
 const VERTEX_CANDIDATE: &str = "vertex-api";
 
-/// The Vertex AI chat endpoint for this machine's Google Cloud project and
-/// location (`global` unless `GOOGLE_CLOUD_LOCATION` says otherwise), when
-/// an access token is set.
-fn vertex_chat_endpoint(probe: &dyn SystemProbe) -> Result<String, String> {
+/// The Vertex AI chat endpoint for the operator's pinned Google Cloud
+/// project and this machine's location (`global` unless
+/// `GOOGLE_CLOUD_LOCATION` says otherwise), when an access token is set.
+fn vertex_chat_endpoint(probe: &dyn SystemProbe, pins: &MachinePins) -> Result<String, String> {
     let set = |name: &str| {
         probe
             .env_var(name)
@@ -336,8 +355,18 @@ fn vertex_chat_endpoint(probe: &dyn SystemProbe) -> Result<String, String> {
             crate::vertex_token::FROM_GCLOUD
         ));
     }
-    let project =
-        set("GOOGLE_CLOUD_PROJECT").ok_or_else(|| "GOOGLE_CLOUD_PROJECT is not set".to_string())?;
+    let pin = pins
+        .as_ref()
+        .map_err(Clone::clone)?
+        .vertex_project
+        .clone()
+        .ok_or_else(|| {
+            format!(
+                "no Google Cloud project is pinned; set {}",
+                how_to_set(&operator_pins::VERTEX)
+            )
+        })?;
+    let project = pin.value.trim();
     let location = set("GOOGLE_CLOUD_LOCATION").unwrap_or_else(|| "global".into());
     let host = if location == "global" {
         "aiplatform.googleapis.com".to_owned()
@@ -352,7 +381,10 @@ fn vertex_chat_endpoint(probe: &dyn SystemProbe) -> Result<String, String> {
         .and_then(|url| vee_core::vertex_endpoint(&url))
         .map(|_| endpoint)
         .ok_or_else(|| {
-            format!("GOOGLE_CLOUD_PROJECT `{project}` or GOOGLE_CLOUD_LOCATION `{location}` is not valid")
+            format!(
+                "{} `{project}` or GOOGLE_CLOUD_LOCATION `{location}` is not valid",
+                pin.source
+            )
         })
 }
 
@@ -360,9 +392,13 @@ fn vertex_chat_endpoint(probe: &dyn SystemProbe) -> Result<String, String> {
 /// deployment's name, so `--model` is needed and it is never picked unasked.
 const AZURE_CANDIDATE: &str = "azure-openai";
 
-/// The v1 chat endpoint of `AZURE_OPENAI_ENDPOINT`, and the credential
-/// variable to forward: the resource key when set, else an Entra token.
-fn azure_chat_endpoint(probe: &dyn SystemProbe) -> Result<(String, &'static str), String> {
+/// The v1 chat endpoint of the operator's pinned Azure OpenAI resource, and
+/// the credential variable to forward: the resource key when set, else an
+/// Entra token.
+fn azure_chat_endpoint(
+    probe: &dyn SystemProbe,
+    pins: &MachinePins,
+) -> Result<(String, &'static str), String> {
     let set = |name: &str| {
         probe
             .env_var(name)
@@ -382,9 +418,18 @@ fn azure_chat_endpoint(probe: &dyn SystemProbe) -> Result<(String, &'static str)
             vee_core::AZURE_OPENAI_ACCESS_TOKEN
         )
     })?;
-    let base = set("AZURE_OPENAI_ENDPOINT")
-        .ok_or_else(|| "AZURE_OPENAI_ENDPOINT is not set".to_string())?;
-    let base = base.trim_end_matches('/');
+    let pin = pins
+        .as_ref()
+        .map_err(Clone::clone)?
+        .azure_endpoint
+        .clone()
+        .ok_or_else(|| {
+            format!(
+                "no Azure OpenAI resource is pinned; set {}",
+                how_to_set(&operator_pins::AZURE)
+            )
+        })?;
+    let base = pin.value.trim().trim_end_matches('/');
     let base = base.strip_suffix("/openai/v1").unwrap_or(base);
     let endpoint = format!("{base}/openai/v1/chat/completions");
     url::Url::parse(&endpoint)
@@ -392,7 +437,7 @@ fn azure_chat_endpoint(probe: &dyn SystemProbe) -> Result<(String, &'static str)
         .and_then(|url| vee_core::azure_openai_endpoint(&url))
         .map(|_| (endpoint, credential))
         .ok_or_else(|| {
-            format!("AZURE_OPENAI_ENDPOINT `{base}` is not an Azure OpenAI resource endpoint such as https://<resource>.openai.azure.com")
+            format!("{} `{base}` is not an Azure OpenAI resource endpoint such as https://<resource>.openai.azure.com", pin.source)
         })
 }
 
@@ -717,6 +762,14 @@ fn ollama_base_url(probe: &dyn SystemProbe) -> Result<String, String> {
 }
 
 pub fn detect(probe: &dyn SystemProbe) -> DetectionReport {
+    detect_with(
+        probe,
+        &machine_pins(probe, crate::config::user_config_path().as_deref()),
+    )
+}
+
+/// [`detect`] with the operator's pins already resolved.
+fn detect_with(probe: &dyn SystemProbe, pins: &MachinePins) -> DetectionReport {
     let mut candidates = Vec::new();
     let ollama = match ollama_base_url(probe) {
         Err(reason) => Candidate::unavailable(
@@ -813,7 +866,7 @@ pub fn detect(probe: &dyn SystemProbe) -> DetectionReport {
             )
         });
     }
-    candidates.push(match bedrock_endpoint(probe) {
+    candidates.push(match bedrock_endpoint(probe, pins) {
         Ok(endpoint) => Candidate {
             candidate_id: BEDROCK_CANDIDATE.to_string(),
             family: BackendFamily::ApiKey,
@@ -833,7 +886,7 @@ pub fn detect(probe: &dyn SystemProbe) -> DetectionReport {
             reason,
         ),
     });
-    candidates.push(match vertex_chat_endpoint(probe) {
+    candidates.push(match vertex_chat_endpoint(probe, pins) {
         Ok(endpoint) => Candidate {
             candidate_id: VERTEX_CANDIDATE.to_string(),
             family: BackendFamily::ApiKey,
@@ -853,7 +906,7 @@ pub fn detect(probe: &dyn SystemProbe) -> DetectionReport {
             reason,
         ),
     });
-    candidates.push(match azure_chat_endpoint(probe) {
+    candidates.push(match azure_chat_endpoint(probe, pins) {
         Ok((endpoint, _)) => Candidate {
             candidate_id: AZURE_CANDIDATE.to_string(),
             family: BackendFamily::ApiKey,
@@ -945,6 +998,21 @@ pub fn provider_for(
     candidate: &Candidate,
     model: Option<&str>,
 ) -> Result<ProviderConfig, String> {
+    provider_for_with(
+        probe,
+        candidate,
+        model,
+        &machine_pins(probe, crate::config::user_config_path().as_deref()),
+    )
+}
+
+/// [`provider_for`] with the operator's pins already resolved.
+fn provider_for_with(
+    probe: &dyn SystemProbe,
+    candidate: &Candidate,
+    model: Option<&str>,
+    pins: &MachinePins,
+) -> Result<ProviderConfig, String> {
     if !candidate.available {
         return Err(format!(
             "{} is not available: {}",
@@ -1021,7 +1089,7 @@ pub fn provider_for(
                 ProviderEgress::Network,
                 API_TIMEOUT_SECONDS,
             );
-            provider.endpoint = Some(bedrock_endpoint(probe)?);
+            provider.endpoint = Some(bedrock_endpoint(probe, pins)?);
             provider.model = Some(model.to_owned());
             provider.max_output_tokens = Some(BEDROCK_OUTPUT_TOKENS);
             provider.env_allowlist = vee_core::BEDROCK_CREDENTIAL_VARIABLES
@@ -1041,7 +1109,7 @@ pub fn provider_for(
                 ProviderEgress::Network,
                 API_TIMEOUT_SECONDS,
             );
-            provider.endpoint = Some(vertex_chat_endpoint(probe)?);
+            provider.endpoint = Some(vertex_chat_endpoint(probe, pins)?);
             provider.model = Some(model.to_owned());
             provider.env_allowlist = vec![vee_core::VERTEX_ACCESS_TOKEN.to_owned()];
             Ok(provider)
@@ -1052,7 +1120,7 @@ pub fn provider_for(
                 .ok_or_else(|| {
                     "azure-openai needs --model: the name of your model deployment".to_string()
                 })?;
-            let (endpoint, credential) = azure_chat_endpoint(probe)?;
+            let (endpoint, credential) = azure_chat_endpoint(probe, pins)?;
             let mut provider = base_provider(
                 ProviderKind::OpenAiCompatible,
                 ProviderEgress::Network,
@@ -1249,7 +1317,9 @@ pub fn init(
 ) -> Result<InitReport, InitError> {
     let repository_config = root.join(".vee.yaml");
     let repository_exists = repository_config.exists();
-    let detection = detect(probe);
+    // The pins come from the user config this run writes, as a review's do.
+    let pins = machine_pins(probe, Some(user_config));
+    let detection = detect_with(probe, &pins);
     let security_scanners = crate::security_presets::detect(probe, root);
     let mut user = read_user_providers(user_config).map_err(InitError::Configuration)?;
     let providers_key = serde_yaml::Value::from("providers");
@@ -1300,7 +1370,7 @@ pub fn init(
                         known.join(", ")
                     ))
                 })?;
-            let provider = provider_for(probe, candidate, request.model).map_err(InitError::Usage)?;
+            let provider = provider_for_with(probe, candidate, request.model, &pins).map_err(InitError::Usage)?;
             let provider = serde_yaml::to_value(&provider).map_err(|error| InitError::Configuration(error.to_string()))?;
             user.entry(serde_yaml::Value::from("version"))
                 .or_insert(serde_yaml::Value::from(1));
@@ -1513,7 +1583,7 @@ fn check_provider(
 
 pub fn doctor(probe: &dyn SystemProbe, root: &Path, user_config: Option<&Path>) -> DoctorReport {
     let repository_config = root.join(".vee.yaml");
-    let detection = detect(probe);
+    let detection = detect_with(probe, &machine_pins(probe, user_config));
     let mut report = DoctorReport {
         schema_version: 1,
         repository_config: repository_config.display().to_string(),
@@ -1873,7 +1943,7 @@ mod tests {
         let report = detect(&system);
         assert_eq!(
             vertex(&report).reason.as_deref(),
-            Some("GOOGLE_CLOUD_PROJECT is not set")
+            Some("no Google Cloud project is pinned; set GOOGLE_CLOUD_PROJECT, --vertex-project or pins.vertex_project in your Vee user config")
         );
         system.env.insert("GOOGLE_CLOUD_PROJECT", "acme-1");
         system.env.insert("GOOGLE_CLOUD_LOCATION", "europe-west4");
@@ -1938,6 +2008,84 @@ mod tests {
             .env
             .insert("AZURE_OPENAI_ENDPOINT", "https://evil.example.com");
         assert!(!azure(&detect(&system)).available);
+    }
+
+    /// `vee init` takes the Vertex project and the Azure resource from the
+    /// operator's pins, as reviews do, not from the environment alone
+    /// (ADR 0074).
+    #[test]
+    fn init_takes_the_vertex_project_and_azure_resource_from_the_operators_pins() {
+        let mut system = FakeSystem {
+            env: [
+                ("GOOGLE_VERTEX_ACCESS_TOKEN", "ya29.token"),
+                ("AZURE_OPENAI_API_KEY", "key"),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let repository = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let user_config = home.path().join("vee/config.yaml");
+        std::fs::create_dir_all(user_config.parent().unwrap()).unwrap();
+        std::fs::write(
+            &user_config,
+            "version: 1\npins:\n  vertex_project: acme-1\n  azure_openai_endpoint: https://acme.openai.azure.com\n",
+        )
+        .unwrap();
+        let run = |system: &FakeSystem, candidate_id, model| {
+            init(
+                system,
+                repository.path(),
+                &user_config,
+                InitRequest {
+                    candidate_id: Some(candidate_id),
+                    model: Some(model),
+                    effort: None,
+                },
+            )
+        };
+        run(&system, "vertex-api", "google/gemini-2.5-pro").unwrap();
+        let written = std::fs::read_to_string(&user_config).unwrap();
+        assert!(
+            written.contains("https://aiplatform.googleapis.com/v1/projects/acme-1/locations/global/endpoints/openapi/chat/completions"),
+            "{written}"
+        );
+        assert!(written.contains("vertex_project: acme-1"), "{written}");
+        run(&system, "azure-openai", "gpt-5-review").unwrap();
+        let written = std::fs::read_to_string(&user_config).unwrap();
+        assert!(
+            written.contains("https://acme.openai.azure.com/openai/v1/chat/completions"),
+            "{written}"
+        );
+        // The environment wins over the user config, as in a review.
+        system.env.insert("GOOGLE_CLOUD_PROJECT", "acme-env");
+        run(&system, "vertex-api", "google/gemini-2.5-pro").unwrap();
+        let written = std::fs::read_to_string(&user_config).unwrap();
+        assert!(written.contains("projects/acme-env/"), "{written}");
+        // A pinned Bedrock region is the one init writes, since a review
+        // refuses any other.
+        std::fs::write(
+            &user_config,
+            "version: 1\npins:\n  bedrock_region: eu-central-1\n",
+        )
+        .unwrap();
+        system.env.insert("AWS_ACCESS_KEY_ID", "AKID");
+        system.env.insert("AWS_SECRET_ACCESS_KEY", "secret");
+        system.env.insert("AWS_REGION", "us-east-1");
+        run(&system, "bedrock", "eu.anthropic.claude-v1:0").unwrap();
+        let written = std::fs::read_to_string(&user_config).unwrap();
+        assert!(
+            written.contains("https://bedrock-runtime.eu-central-1.amazonaws.com"),
+            "{written}"
+        );
+        // Without any pin, the error names every way to set one.
+        std::fs::write(&user_config, "version: 1\n").unwrap();
+        system.env.remove("GOOGLE_CLOUD_PROJECT");
+        let error = run(&system, "vertex-api", "google/gemini-2.5-pro").unwrap_err();
+        assert!(
+            matches!(&error, InitError::Usage(message) if message.contains("--vertex-project") && message.contains("pins.vertex_project")),
+            "{error:?}"
+        );
     }
 
     #[test]

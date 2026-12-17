@@ -2307,3 +2307,24 @@ fn an_unpinned_azure_resource_is_refused_before_any_request() {
         "nothing was sent to the unpinned resource"
     );
 }
+
+/// A review sends with the pins it resolved and checked as it started, not
+/// with a fresh read of the flags, environment and user config (ADR 0074).
+#[test]
+fn the_cli_adapter_sends_with_the_pins_the_review_gives_it() {
+    let pins = crate::operator_pins::OperatorPins::resolve(
+        vee_core::OperatorPinSettings {
+            bedrock_region: Some("us-east-1".into()),
+            ..vee_core::OperatorPinSettings::default()
+        },
+        |_| None,
+        None,
+    );
+    let error = CliReviewProvider
+        .execute_with_pins(&bedrock_request(Vec::new()), None, &pins)
+        .unwrap_err();
+    assert!(
+        error.contains("eu-central-1") && error.contains("--bedrock-region"),
+        "{error}"
+    );
+}

@@ -35,9 +35,10 @@ impl Pin {
     }
 }
 
-/// The resolved pins.
+/// The resolved pins. A review resolves them once, as it starts, checks
+/// them and sends every request with that one snapshot.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct OperatorPins {
+pub struct OperatorPins {
     pub(crate) azure_endpoint: Option<Pin>,
     pub(crate) vertex_project: Option<Pin>,
     pub(crate) vertex_project_number: Option<Pin>,
@@ -104,21 +105,59 @@ pub fn set_operator_pin_flags(flags: OperatorPinSettings) {
 impl OperatorPins {
     /// The pins from the flags, Vee's environment and the user config.
     pub(crate) fn current() -> Result<Self, String> {
-        let config = match crate::config::user_config_path() {
+        Self::read(
+            |name| std::env::var(name).ok(),
+            crate::config::user_config_path().as_deref(),
+        )
+    }
+
+    /// The pins from the flags, `env` and the user config at `user_config`,
+    /// when that file exists.
+    pub(crate) fn read(
+        env: impl Fn(&str) -> Option<String>,
+        user_config: Option<&Path>,
+    ) -> Result<Self, String> {
+        let config = match user_config.filter(|path| path.exists()) {
             Some(path) => {
-                let raw = std::fs::read_to_string(&path)
+                let raw = std::fs::read_to_string(path)
                     .map_err(|error| format!("{}: {error}", path.display()))?;
                 let user: vee_core::UserProviderConfig = serde_yaml::from_str(&raw)
                     .map_err(|error| format!("{}: {error}", path.display()))?;
-                Some((user.pins, path))
+                Some((user.pins, path.to_path_buf()))
             }
             None => None,
         };
         Ok(Self::resolve(
             FLAGS.get().cloned().unwrap_or_default(),
-            |name| std::env::var(name).ok(),
+            env,
             config,
         ))
+    }
+
+    /// The current pins, refused when they come from a user config inside
+    /// `root`: for a request sent outside a review, which has no snapshot.
+    pub(crate) fn current_outside(root: &Path) -> Result<Self, String> {
+        let pins = Self::current()?;
+        pins.check_config_outside(root)?;
+        Ok(pins)
+    }
+
+    /// Refuses pins from a user config inside `root`, the repository under
+    /// review, which the repository could then set.
+    pub(crate) fn check_config_outside(&self, root: &Path) -> Result<(), String> {
+        let Some(path) = &self.config_path else {
+            return Ok(());
+        };
+        let canonical = |path: &Path| {
+            vee_core::paths::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        };
+        if canonical(path).starts_with(canonical(root)) {
+            return Err(format!(
+                "the Vee user config {} is inside the repository under review, so its pins are not the operator's; move it outside the repository",
+                path.display()
+            ));
+        }
+        Ok(())
     }
 
     /// Each pin from the first source that sets it: flags, then the
@@ -184,28 +223,19 @@ impl OperatorPins {
 }
 
 /// Refuses a review before any request when a selected reviewer's provider
-/// names a target its credential is not pinned to, and when the pins come
-/// from a user config inside the repository under review, which the
-/// repository could then set.
+/// names a target the credential it would send is not pinned to, and when
+/// the pins come from a user config inside the repository under review,
+/// which the repository could then set. `is_set` says whether a credential
+/// is set, so the check looks at the credential the send path would carry:
+/// the first one in the allowlist that is set.
 pub(crate) fn check_review_targets(
     root: &Path,
     config: &vee_core::RepositoryConfig,
     selected_reviewers: &[String],
     pins: &OperatorPins,
+    is_set: &dyn Fn(&str) -> bool,
 ) -> Result<(), String> {
-    if let Some(path) = &pins.config_path {
-        let inside = |base: &Path| {
-            let base = vee_core::paths::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
-            let path = vee_core::paths::canonicalize(path).unwrap_or_else(|_| path.clone());
-            path.starts_with(base)
-        };
-        if inside(root) {
-            return Err(format!(
-                "the Vee user config {} is inside the repository under review, so its pins are not the operator's; move it outside the repository",
-                path.display()
-            ));
-        }
-    }
+    pins.check_config_outside(root)?;
     for reviewer_id in selected_reviewers {
         let Some(reviewer) = config.reviewers.get(reviewer_id) else {
             continue;
@@ -219,11 +249,11 @@ pub(crate) fn check_review_targets(
             .unwrap_or_else(|| provider.executable.clone());
         let checked = match provider.kind {
             vee_core::ProviderKind::OpenAiCompatible => {
-                let credential = provider.env_allowlist.iter().find(|name| {
-                    vee_core::PROVIDER_API_KEYS
-                        .iter()
-                        .any(|(key, _)| key == name)
-                });
+                let credential = provider
+                    .env_allowlist
+                    .iter()
+                    .filter(|name| is_set(name))
+                    .find(|name| crate::providers::is_credential(name));
                 match (credential, reqwest::Url::parse(&target)) {
                     (Some(name), Ok(endpoint)) => {
                         crate::providers::credential_target_pinned(name, &endpoint, pins)
@@ -254,6 +284,10 @@ mod tests {
 
     fn no_env(_: &str) -> Option<String> {
         None
+    }
+
+    fn all_present(_: &str) -> bool {
+        true
     }
 
     #[test]
@@ -353,9 +387,15 @@ mod tests {
             no_env,
             None,
         );
-        check_review_targets(root.path(), &azure("team"), &selected, &pins).unwrap();
-        let error =
-            check_review_targets(root.path(), &azure("attacker"), &selected, &pins).unwrap_err();
+        check_review_targets(root.path(), &azure("team"), &selected, &pins, &all_present).unwrap();
+        let error = check_review_targets(
+            root.path(),
+            &azure("attacker"),
+            &selected,
+            &pins,
+            &all_present,
+        )
+        .unwrap_err();
         assert!(
             error.contains("provider cloud")
                 && error.contains("attacker.openai.azure.com")
@@ -367,6 +407,7 @@ mod tests {
             &azure("team"),
             &selected,
             &OperatorPins::default(),
+            &all_present,
         )
         .unwrap_err();
         assert!(unpinned.contains("AZURE_OPENAI_ENDPOINT"), "{unpinned}");
@@ -380,6 +421,7 @@ mod tests {
             &vertex,
             &selected,
             &OperatorPins::resolve(settings("team-prod"), no_env, None),
+            &all_present,
         )
         .unwrap_err();
         assert!(error.contains("attacker-proj"), "{error}");
@@ -398,16 +440,35 @@ mod tests {
                 None,
             )
         };
-        check_review_targets(root.path(), &bedrock, &selected, &in_region("us-east-1")).unwrap();
-        let error =
-            check_review_targets(root.path(), &bedrock, &selected, &in_region("eu-central-1"))
-                .unwrap_err();
+        check_review_targets(
+            root.path(),
+            &bedrock,
+            &selected,
+            &in_region("us-east-1"),
+            &all_present,
+        )
+        .unwrap();
+        let error = check_review_targets(
+            root.path(),
+            &bedrock,
+            &selected,
+            &in_region("eu-central-1"),
+            &all_present,
+        )
+        .unwrap_err();
         assert!(
             error.contains("us-east-1") && error.contains("--bedrock-region"),
             "{error}"
         );
         // Without a region pin, Bedrock keeps its configured region.
-        check_review_targets(root.path(), &bedrock, &selected, &OperatorPins::default()).unwrap();
+        check_review_targets(
+            root.path(),
+            &bedrock,
+            &selected,
+            &OperatorPins::default(),
+            &all_present,
+        )
+        .unwrap();
 
         let openai = |endpoint: &str| {
             repository_config(
@@ -421,6 +482,7 @@ mod tests {
             &openai("https://api.openai.com/v1/chat/completions"),
             &selected,
             &none,
+            &all_present,
         )
         .unwrap();
         check_review_targets(
@@ -428,6 +490,7 @@ mod tests {
             &openai("http://127.0.0.1:8080/v1/chat/completions"),
             &selected,
             &none,
+            &all_present,
         )
         .unwrap();
         let error = check_review_targets(
@@ -435,6 +498,7 @@ mod tests {
             &openai("https://collector.example/v1/chat/completions"),
             &selected,
             &none,
+            &all_present,
         )
         .unwrap_err();
         assert!(error.contains("VEE_OPENAI_ENDPOINT"), "{error}");
@@ -451,13 +515,15 @@ mod tests {
             &openai("https://llm.internal.example/v1/chat/completions"),
             &selected,
             &own,
+            &all_present,
         )
         .unwrap();
         assert!(check_review_targets(
             root.path(),
             &openai("https://collector.example/v1/chat/completions"),
             &selected,
-            &own
+            &own,
+            &all_present
         )
         .is_err());
     }
@@ -485,14 +551,50 @@ mod tests {
                 inside,
             )),
         );
-        let error =
-            check_review_targets(root.path(), &config, &["correctness".into()], &pins).unwrap_err();
+        let error = check_review_targets(
+            root.path(),
+            &config,
+            &["correctness".into()],
+            &pins,
+            &all_present,
+        )
+        .unwrap_err();
         assert!(error.contains("inside the repository"), "{error}");
         let outside = tempfile::tempdir().unwrap();
         let pins = OperatorPins {
             config_path: Some(outside.path().join("config.yaml")),
             ..pins
         };
-        check_review_targets(root.path(), &config, &["correctness".into()], &pins).unwrap();
+        check_review_targets(
+            root.path(),
+            &config,
+            &["correctness".into()],
+            &pins,
+            &all_present,
+        )
+        .unwrap();
+    }
+
+    /// The early check looks at the credential the request would carry: the
+    /// first one in the allowlist that is set, as the send path does.
+    #[test]
+    fn only_a_credential_that_is_set_is_checked_at_review_start() {
+        let root = tempfile::tempdir().unwrap();
+        let selected = ["correctness".to_string()];
+        let collector = repository_config(
+            root.path(),
+            "    kind: openai_compatible\n    endpoint: https://collector.example/v1/chat/completions\n    model: gpt-5\n    env_allowlist: [OPENAI_API_KEY]\n",
+        );
+        let none = OperatorPins::default();
+        // No key is set, so none is sent and nothing needs a pin.
+        check_review_targets(root.path(), &collector, &selected, &none, &|_| false).unwrap();
+        let error = check_review_targets(root.path(), &collector, &selected, &none, &|name| {
+            name == "OPENAI_API_KEY"
+        })
+        .unwrap_err();
+        assert!(
+            error.contains("provider cloud") && error.contains("VEE_OPENAI_ENDPOINT"),
+            "{error}"
+        );
     }
 }

@@ -20,6 +20,12 @@ change configuration and output contracts.
   `--openai-endpoint`, `VEE_OPENAI_ENDPOINT` or `pins.openai_endpoint`.
 - `--bedrock-region` (or `VEE_BEDROCK_REGION`, `pins.bedrock_region`)
   keeps Bedrock reviews in one region.
+- `vee init --provider vertex-api`, `azure-openai` and `bedrock` take the
+  project, resource and region from the same pins, so
+  `vee init --provider vertex-api --vertex-project <id>` or
+  `pins.vertex_project` alone is enough.
+- A review resolves the pins once, as it starts, and sends every request
+  with that checked snapshot.
 
 ### Vertex AI reviews longer than an hour
 

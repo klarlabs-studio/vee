@@ -224,7 +224,8 @@ itself. The pin covers the HTTP endpoint; a `cli` provider or MCP server
 that lists the token in its `env_allowlist` receives it from the
 repository's configuration, which is why fork mode refuses those. On a machine, run
 `export GOOGLE_VERTEX_ACCESS_TOKEN=$(gcloud auth print-access-token)` and
-set `GOOGLE_CLOUD_PROJECT`, then run
+pin the project (`GOOGLE_CLOUD_PROJECT`, `--vertex-project` or
+`pins.vertex_project`), then run
 `vee init --provider vertex-api --model google/gemini-2.5-pro`. The token
 lasts an hour.
 
@@ -281,8 +282,9 @@ because anyone can create such a resource. So set
 To use Microsoft Entra ID instead of a key, set `AZURE_OPENAI_ACCESS_TOKEN`
 to a token for `https://cognitiveservices.azure.com`, for example from
 `az account get-access-token --resource https://cognitiveservices.azure.com --query accessToken -o tsv`.
-Vee sends it as a bearer token. On a machine, set `AZURE_OPENAI_ENDPOINT`
-and one of the two, then run
+Vee sends it as a bearer token. On a machine, pin the resource
+(`AZURE_OPENAI_ENDPOINT`, `--azure-openai-endpoint` or
+`pins.azure_openai_endpoint`), set one of the two, then run
 `vee init --provider azure-openai --model <deployment-name>`. The model
 deployment must support structured outputs.
 

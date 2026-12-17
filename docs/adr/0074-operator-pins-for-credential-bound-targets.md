@@ -57,6 +57,16 @@ more targets are bound to a credential the same way:
   from (`--azure-openai-endpoint`, `AZURE_OPENAI_ENDPOINT` or
   `pins.azure_openai_endpoint in <path>`). The same check runs again as
   each request is sent, for every path that sends one.
+- **One snapshot per review.** A review resolves the pins once, as it
+  starts, checks them there, and sends every request with that snapshot.
+  A user config that changes or appears while the review runs is not read.
+  A request sent outside a review resolves the pins as it is sent and
+  refuses them, too, when they come from a user config inside its working
+  directory.
+- **Checked against the credential that is sent.** The check at review
+  start looks at the credential the request would carry, the first one in
+  the provider's `env_allowlist` that is set, as the send path does. A
+  provider that would send no credential needs no pin.
 - **The pins:**
   - Azure: required for an Azure credential; same scheme, host and port
     (ADR 0069).
@@ -80,6 +90,7 @@ more targets are bound to a credential the same way:
   `cli` provider or an MCP server receives the variables its
   `env_allowlist` names and runs commands the configuration chose; ADR
   0066 refuses those in fork mode, and the pins do not extend to them.
-- `vee init` still reads `AZURE_OPENAI_ENDPOINT`, `GOOGLE_CLOUD_PROJECT`
-  and `AWS_REGION` from the environment to write a provider; the pins
-  decide where credentials may go, not what `init` writes.
+- `vee init` writes the Azure resource, the Vertex project and the Bedrock
+  region from the same pins, in the same order, so the provider it writes
+  is one a review accepts. Without a Bedrock pin it uses `AWS_REGION`, as
+  before.

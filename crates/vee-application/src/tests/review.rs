@@ -2091,3 +2091,74 @@ fn providers_without_snapshot_tools_review_the_bundle_and_say_so() {
     assert_eq!(exploration.status, "unsupported");
     assert!(result.analysis_complete, "{:?}", result.reasons);
 }
+
+/// A review hands its providers the operator pins it resolved and checked
+/// as it started, so no request reads them again (ADR 0074).
+#[test]
+fn a_review_runs_its_providers_with_the_pins_it_checked_at_start() {
+    struct PinnedOnly;
+    impl ReviewProvider for PinnedOnly {
+        fn execute(
+            &self,
+            _request: &ProviderRequest,
+            _cancellation: Option<&tokio_util::sync::CancellationToken>,
+        ) -> Result<ProviderResult, String> {
+            Err("sent without the review's pins".into())
+        }
+        fn execute_with_pins(
+            &self,
+            _request: &ProviderRequest,
+            _cancellation: Option<&tokio_util::sync::CancellationToken>,
+            _pins: &crate::OperatorPins,
+        ) -> Result<ProviderResult, String> {
+            Ok(ProviderResult {
+                stdout: br#"{"schema_version":1,"findings":[]}"#.to_vec(),
+                stderr: Vec::new(),
+                exit_code: Some(0),
+                usage: None,
+            })
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    std::fs::write(root.join("lib.rs"), "pub fn changed() { old(); }\n").unwrap();
+    std::fs::write(root.join("reviewer.md"), "Review changed behavior.\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+    std::fs::write(root.join("lib.rs"), "pub fn changed() { new(); }\n").unwrap();
+    let config_path = root.join(".vee.yaml");
+    std::fs::write(
+        &config_path,
+        "version: 1\nproviders:\n  p: { kind: cli, executable: unused }\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\npolicy:\n  on_incomplete: block\n",
+    )
+    .unwrap();
+    let config = RepositoryConfig::load(&config_path).unwrap();
+    let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
+    std::fs::create_dir_all(root.join(".vee")).unwrap();
+    let mut store = ReviewStore::open(&root.join(".vee/vee.sqlite")).unwrap();
+
+    let result =
+        run_review_with_provider(root, snapshot, &config, &mut store, &PinnedOnly, None).unwrap();
+    assert!(
+        !result.reviewer_outcomes.is_empty()
+            && result
+                .reviewer_outcomes
+                .iter()
+                .all(|outcome| outcome.status == "completed"),
+        "{:?}",
+        result.reviewer_outcomes
+    );
+}

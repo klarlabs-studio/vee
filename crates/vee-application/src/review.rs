@@ -357,12 +357,15 @@ pub fn run_review_with_provider_and_selection_context(
     }
     let selected_reviewers = resolve_reviewer_selection(config, requested_reviewers)?;
     // A credential's target must be the operator's pin before anything is
-    // sent, or the probes below run (ADR 0074).
+    // sent, or the probes below run (ADR 0074). The review sends every
+    // request with this one checked snapshot of the pins.
+    let operator_pins = crate::operator_pins::OperatorPins::current()?;
     crate::operator_pins::check_review_targets(
         root,
         config,
         &selected_reviewers,
-        &crate::operator_pins::OperatorPins::current()?,
+        &operator_pins,
+        &crate::vertex_token::operator_env_is_set,
     )?;
     let provider_versions =
         capture_provider_versions(config, root, &selected_reviewers, cancellation);
@@ -1250,6 +1253,7 @@ pub fn run_review_with_provider_and_selection_context(
     let executed = execute_prepared_reviewers(
         &pending,
         provider_adapter,
+        &operator_pins,
         config.review.max_concurrency,
         cancellation,
         &|position, succeeded| progress.mark_finished(pending_indexes[position], succeeded),

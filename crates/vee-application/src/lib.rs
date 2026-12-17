@@ -79,7 +79,7 @@ pub use config::*;
 pub use gate::*;
 pub use impact::*;
 pub use learning::*;
-pub use operator_pins::set_operator_pin_flags;
+pub use operator_pins::{set_operator_pin_flags, OperatorPins};
 pub use providers::*;
 pub use review::*;
 pub use review_progress::{ReviewProgress, ReviewProgressSink, ReviewerProgress};

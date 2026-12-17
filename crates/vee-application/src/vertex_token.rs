@@ -44,6 +44,13 @@ static MINTED: Mutex<Option<Minted>> = Mutex::new(None);
 /// `GOOGLE_VERTEX_ACCESS_TOKEN` comes from gcloud when the operator asks
 /// for it; a failure is reported and leaves the variable unset, so the
 /// request fails with Vertex's 401 rather than a stale token.
+/// Whether [`operator_env`] would give `name` a value, without minting a
+/// token: the check before any request must not run gcloud.
+pub(crate) fn operator_env_is_set(name: &str) -> bool {
+    (name == vee_core::VERTEX_ACCESS_TOKEN && minting_enabled(|name| std::env::var(name).ok()))
+        || std::env::var(name).is_ok()
+}
+
 pub(crate) fn operator_env(name: &str) -> Option<String> {
     if name == vee_core::VERTEX_ACCESS_TOKEN && minting_enabled(|name| std::env::var(name).ok()) {
         return match reuse_or_mint(&MINTED, Instant::now(), || mint_with(Path::new(GCLOUD))) {
