@@ -127,7 +127,7 @@ pub fn run_provider_task(
     }))
     .map_err(|error| format!("encoding provider task: {error}"))?;
     let environment = vee_core::resolve_environment_allowlist(&provider.env_allowlist, |name| {
-        std::env::var(name).ok()
+        crate::vertex_token::operator_env(name)
     })?;
     let request = ProviderRequest {
         kind: provider.kind,
@@ -686,11 +686,16 @@ pub(crate) fn execute_openai_compatible(
     request: &ProviderRequest,
     cancellation: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<ProviderResult, String> {
-    execute_openai_compatible_for(request, cancellation, &OperatorPins::current()?)
+    execute_openai_compatible_for(
+        request,
+        cancellation,
+        &OperatorPins::current()?,
+        &crate::vertex_token::at_send,
+    )
 }
 
 /// Refuses to send the credential `name` to `endpoint` unless the endpoint
-/// is the operator's pinned target for it (ADR 0073). Checked when a review
+/// is the operator's pinned target for it (ADR 0074). Checked when a review
 /// starts and again as each request is sent.
 pub(crate) fn credential_target_pinned(
     name: &str,
@@ -792,7 +797,7 @@ pub(crate) fn azure_resource_pinned(
 /// Refuses to send `OPENAI_API_KEY` anywhere but OpenAI's own API, a
 /// loopback server, or the server the operator pinned: the key is accepted
 /// for self-hosted servers, so a repository could otherwise name any host
-/// (ADR 0073).
+/// (ADR 0074).
 pub(crate) fn openai_key_pinned(
     endpoint: &reqwest::Url,
     operator: Option<&Pin>,
@@ -831,7 +836,7 @@ pub(crate) fn openai_key_pinned(
 /// Refuses a Bedrock endpoint outside the operator's pinned region. The
 /// AWS credentials reach only the operator's own account whatever the
 /// region, so without a pin any region the configuration names is used;
-/// the pin keeps reviews in a region the operator chose (ADR 0073).
+/// the pin keeps reviews in a region the operator chose (ADR 0074).
 pub(crate) fn bedrock_region_pinned(endpoint: &str, pins: &OperatorPins) -> Result<(), String> {
     let Some(pin) = pins
         .bedrock_region
@@ -867,6 +872,7 @@ fn execute_openai_compatible_for(
     request: &ProviderRequest,
     cancellation: Option<&tokio_util::sync::CancellationToken>,
     pins: &OperatorPins,
+    vertex_token_at_send: &dyn Fn(String) -> Result<String, String>,
 ) -> Result<ProviderResult, String> {
     use std::time::Duration;
     let input: serde_json::Value = serde_json::from_slice(&request.stdin)
@@ -927,6 +933,14 @@ fn execute_openai_compatible_for(
     if let Some((name, _)) = &token {
         credential_target_pinned(name, &endpoint, pins)?;
     }
+    // A request may have waited in the queue past its token's hour (ADR 0071).
+    // Minted only after the pins pass: a refused endpoint never runs gcloud.
+    let token = match token {
+        Some((name, prepared)) if name == vee_core::VERTEX_ACCESS_TOKEN => {
+            Some((name, vertex_token_at_send(prepared)?))
+        }
+        other => other,
+    };
     let limit = request.output_limit_bytes;
     let timeout = Duration::from_secs(request.timeout_seconds.max(1));
     let cancellation = cancellation.cloned();

@@ -70,6 +70,7 @@ pub mod test_recommendations;
 pub mod triage;
 mod verification;
 pub mod verification_diagnosis;
+mod vertex_token;
 pub mod walkthrough;
 pub mod work_items;
 

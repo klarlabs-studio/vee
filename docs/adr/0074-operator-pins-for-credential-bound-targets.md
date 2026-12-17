@@ -1,4 +1,4 @@
-# ADR 0073: Operator pins for credential-bound targets
+# ADR 0074: Operator pins for credential-bound targets
 
 - **Status:** Proposed
 - **Date:** 2026-12-14

@@ -6630,7 +6630,7 @@ fn configured_openai_compatible_local_provider_runs_through_review_and_gate() {
 
 /// The operator pins where an Azure credential may go with a flag, the
 /// environment or the user config; a repository naming another resource
-/// is refused before any request (ADR 0073).
+/// is refused before any request (ADR 0074).
 #[test]
 fn a_repository_endpoint_off_the_operators_pin_is_refused_from_each_pin_source() {
     let dir = tempfile::tempdir().unwrap();

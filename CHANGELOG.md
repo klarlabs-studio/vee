@@ -14,12 +14,22 @@ change configuration and output contracts.
   environment, `pins:` in the user config, or the GitHub Action's inputs of
   the same names. A flag wins over the environment, and the environment
   over the user config. `.vee.yaml` cannot set them, and a review whose
-  provider names another target fails before any request (ADR 0073).
+  provider names another target fails before any request (ADR 0074).
 - **Breaking:** `OPENAI_API_KEY` goes to a server other than
   `api.openai.com` or loopback only when the operator pins it with
   `--openai-endpoint`, `VEE_OPENAI_ENDPOINT` or `pins.openai_endpoint`.
 - `--bedrock-region` (or `VEE_BEDROCK_REGION`, `pins.bedrock_region`)
   keeps Bedrock reviews in one region.
+
+### Vertex AI reviews longer than an hour
+
+- With `VEE_VERTEX_TOKEN_FROM_GCLOUD=true`, Vee mints
+  `GOOGLE_VERTEX_ACCESS_TOKEN` with `gcloud auth print-access-token` and
+  mints it again once it is 45 minutes old, checked as each request is
+  sent, so requests queued in a long review carry a live token, and only
+  after the endpoint passes the project pin. gcloud gets 30 seconds, after
+  which it and its children are ended (`gcloud.cmd` on Windows). `vee init --provider vertex-api` and the Action accept it in
+  place of a token (ADR 0071).
 
 ### Bitbucket Pipelines
 
@@ -42,6 +52,16 @@ change configuration and output contracts.
   writes 4,096), China
   regions (`.amazonaws.com.cn`) are supported, and `HTTPS_PROXY` is
   honored for Bedrock.
+
+### Review defaults
+
+- `vee init` writes new correctness reviewer instructions and scaffolds the
+  `consistency` reviewer with `enabled: false`. Scoring every displayed
+  finding, one correctness run with the new instructions measured +11.4
+  F1 (+3.6 to +18.3) over correctness plus consistency on the benchmark's
+  held-out half, run once as pre-registered, with precision +19.0 and
+  recall not significantly different (−3.3, −12.1 to +4.8).
+  Existing repositories are unchanged (ADR 0073).
 
 ### Google Vertex AI
 

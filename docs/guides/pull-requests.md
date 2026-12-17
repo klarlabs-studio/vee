@@ -228,6 +228,32 @@ set `GOOGLE_CLOUD_PROJECT`, then run
 `vee init --provider vertex-api --model google/gemini-2.5-pro`. The token
 lasts an hour.
 
+**Reviews longer than an hour.** Set `VEE_VERTEX_TOKEN_FROM_GCLOUD=true`
+and sign gcloud in instead of passing a token
+([ADR 0071](../adr/0071-fresh-vertex-tokens-from-gcloud.md)). Vee then runs
+`gcloud auth print-access-token` for its first Vertex request, and again
+whenever a request is sent with a token 45 minutes old, including requests
+that waited in the queue. gcloud keeps the credential and refreshes it;
+it gets 30 seconds to answer. In a workflow:
+
+```yaml
+  - uses: google-github-actions/auth@v2
+    with:
+      workload_identity_provider: ${{ vars.VEE_GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      service_account: ${{ vars.VEE_GCP_SERVICE_ACCOUNT }}
+  - uses: google-github-actions/setup-gcloud@v2
+  - uses: klarlabs-studio/vee@v0.2.0
+    env:
+      VEE_VERTEX_TOKEN_FROM_GCLOUD: "true"
+    with:
+      provider: vertex-api
+      model: google/gemini-2.5-pro
+```
+
+Give the service account only `roles/aiplatform.user`. The token's
+`cloud-platform` scope then reaches nothing else, and Vee sends it only to
+the Vertex endpoint.
+
 ### Azure OpenAI and Foundry
 
 To review with a model deployment on Azure OpenAI or Microsoft Foundry,
@@ -265,7 +291,7 @@ deployment must support structured outputs.
 A repository's `.vee.yaml` names each provider's endpoint, and a pull
 request can change it. So the operator, not the repository, pins where a
 credential may go
-([ADR 0073](../adr/0073-operator-pins-for-credential-bound-targets.md)):
+([ADR 0074](../adr/0074-operator-pins-for-credential-bound-targets.md)):
 
 | Pin | Flag | Variable | User config | Action input |
 |---|---|---|---|---|

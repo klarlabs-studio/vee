@@ -3781,7 +3781,7 @@ policy_profiles:
     }
 
     /// Pins name where the operator's credentials may go, so only the
-    /// operator's own configuration holds them (ADR 0073).
+    /// operator's own configuration holds them (ADR 0074).
     #[test]
     fn only_the_user_config_can_pin_a_credential_target() {
         let pins = "pins:\n  vertex_project: team-prod\n  azure_openai_endpoint: https://team.openai.azure.com\n  vertex_project_number: '123'\n  bedrock_region: eu-central-1\n  openai_endpoint: https://llm.internal.example\n";
@@ -4968,14 +4968,14 @@ pub struct UserProviderConfig {
     pub review: UserReviewDefaults,
     #[serde(default, skip_serializing_if = "UserPatchSettings::is_default")]
     pub patches: UserPatchSettings,
-    /// The targets this machine's cloud credentials may reach (ADR 0073).
+    /// The targets this machine's cloud credentials may reach (ADR 0074).
     /// Only the operator's own configuration holds them: a repository's
     /// `.vee.yaml` has no `pins`.
     #[serde(default, skip_serializing_if = "OperatorPinSettings::is_empty")]
     pub pins: OperatorPinSettings,
 }
 
-/// The operator's pins for credential-bound provider targets (ADR 0073),
+/// The operator's pins for credential-bound provider targets (ADR 0074),
 /// as the user config's `pins:` and the CLI's flags give them. A request
 /// that carries a credential goes only to its pinned target.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]

@@ -1,4 +1,4 @@
-//! The operator's pins for credential-bound provider targets (ADR 0073).
+//! The operator's pins for credential-bound provider targets (ADR 0074).
 //!
 //! A repository's `.vee.yaml` names provider endpoints, and in fork mode it
 //! comes from a contributor. A cloud credential goes only to the target the

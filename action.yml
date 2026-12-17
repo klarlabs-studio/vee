@@ -12,12 +12,13 @@ inputs:
     description: >-
       Model provider: anthropic-api, openai-api, gemini-api, vertex-api,
       azure-openai or bedrock. For vertex-api, pass an access token from
-      google-github-actions/auth as api-key; GOOGLE_CLOUD_PROJECT (which that
-      action exports) and, optionally, GOOGLE_CLOUD_LOCATION (default global)
-      pick the endpoint. For azure-openai, pass the resource key as api-key,
-      the deployment name as model, and set azure-openai-endpoint (or
-      AZURE_OPENAI_ENDPOINT in the step's env), such as
-      https://<resource>.openai.azure.com. For bedrock, run
+      google-github-actions/auth as api-key, or set
+      VEE_VERTEX_TOKEN_FROM_GCLOUD=true on the step to have Vee mint fresh
+      ones with gcloud; GOOGLE_CLOUD_PROJECT (which that action exports) and,
+      optionally, GOOGLE_CLOUD_LOCATION (default global) pick the endpoint.
+      For azure-openai, pass the resource key as api-key, the deployment name
+      as model, and set azure-openai-endpoint (or AZURE_OPENAI_ENDPOINT in the
+      step's env), such as https://<resource>.openai.azure.com. For bedrock, run
       aws-actions/configure-aws-credentials first; Vee reads
       AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN and
       AWS_REGION from the job.
@@ -26,20 +27,23 @@ inputs:
     description: The model to review with; for bedrock, a model ID or inference profile ID.
     required: true
   api-key:
-    description: The provider's API key. Pass it from a secret. Not used for bedrock.
+    description: >-
+      The provider's API key. Pass it from a secret. Not used for bedrock,
+      or for vertex-api when VEE_VERTEX_TOKEN_FROM_GCLOUD=true is set on the
+      step; required otherwise.
     required: false
     default: ""
   azure-openai-endpoint:
     description: >-
       Pin Azure OpenAI credentials to this resource, such as
       https://<resource>.openai.azure.com. Sets AZURE_OPENAI_ENDPOINT for the
-      review, which azure-openai needs (ADR 0073).
+      review, which azure-openai needs (ADR 0074).
     required: false
     default: ""
   vertex-project:
     description: >-
       Pin the Vertex AI token to this Google Cloud project ID. Sets
-      GOOGLE_CLOUD_PROJECT for the review (ADR 0073).
+      GOOGLE_CLOUD_PROJECT for the review (ADR 0074).
     required: false
     default: ""
   vertex-project-number:
@@ -183,7 +187,7 @@ runs:
       run: |
         set -uo pipefail
         # Pins come only from this workflow, never from the repository's
-        # .vee.yaml (ADR 0073); an input overrides the job's environment.
+        # .vee.yaml (ADR 0074); an input overrides the job's environment.
         if [ -n "$VEE_PIN_AZURE_OPENAI_ENDPOINT" ]; then export AZURE_OPENAI_ENDPOINT="$VEE_PIN_AZURE_OPENAI_ENDPOINT"; fi
         if [ -n "$VEE_PIN_VERTEX_PROJECT" ]; then export GOOGLE_CLOUD_PROJECT="$VEE_PIN_VERTEX_PROJECT"; fi
         if [ -n "$VEE_PIN_VERTEX_PROJECT_NUMBER" ]; then export GOOGLE_CLOUD_PROJECT_NUMBER="$VEE_PIN_VERTEX_PROJECT_NUMBER"; fi
@@ -194,7 +198,12 @@ runs:
           anthropic-api) export ANTHROPIC_API_KEY="$VEE_API_KEY" ;;
           openai-api) export OPENAI_API_KEY="$VEE_API_KEY" ;;
           gemini-api) export GEMINI_API_KEY="$VEE_API_KEY" ;;
-          vertex-api) export GOOGLE_VERTEX_ACCESS_TOKEN="$VEE_API_KEY" ;;
+          vertex-api)
+            # With VEE_VERTEX_TOKEN_FROM_GCLOUD=true, Vee mints each token
+            # with gcloud and api-key may be empty.
+            if [ "${VEE_VERTEX_TOKEN_FROM_GCLOUD:-}" != true ]; then
+              export GOOGLE_VERTEX_ACCESS_TOKEN="$VEE_API_KEY"
+            fi ;;
           azure-openai) export AZURE_OPENAI_API_KEY="$VEE_API_KEY" ;;
           bedrock)
             if [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "${AWS_REGION:-${AWS_DEFAULT_REGION:-}}" ]; then
@@ -203,7 +212,8 @@ runs:
             fi ;;
           *) echo "::error::provider must be anthropic-api, openai-api, gemini-api, vertex-api, azure-openai or bedrock." >&2; exit 2 ;;
         esac
-        if [ "$VEE_PROVIDER" != "bedrock" ] && [ -z "$VEE_API_KEY" ]; then
+        if [ -z "$VEE_API_KEY" ] && [ "$VEE_PROVIDER" != "bedrock" ] \
+          && { [ "$VEE_PROVIDER" != "vertex-api" ] || [ "${VEE_VERTEX_TOKEN_FROM_GCLOUD:-}" != true ]; }; then
           echo "::error::api-key is required for $VEE_PROVIDER." >&2
           exit 2
         fi

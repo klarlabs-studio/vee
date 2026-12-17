@@ -2529,7 +2529,7 @@ fn run() -> Result<u8> {
         Err(error) => return Err(anyhow::Error::new(error)),
     };
     set_color(cli.color);
-    // The operator's pins for credential-bound targets (ADR 0073).
+    // The operator's pins for credential-bound targets (ADR 0074).
     vee_application::set_operator_pin_flags(vee_core::OperatorPinSettings {
         azure_openai_endpoint: cli.azure_openai_endpoint.clone(),
         vertex_project: cli.vertex_project.clone(),

@@ -1950,6 +1950,7 @@ fn a_vertex_access_token_is_never_sent_outside_vertex_ai() {
             vertex_project: Some(Pin::env(GOOGLE_CLOUD_PROJECT, "team-prod")),
             ..OperatorPins::default()
         },
+        &no_vertex_minting,
     )
     .unwrap_err();
     assert!(error.contains("not a Vertex AI endpoint"), "{error}");
@@ -2006,6 +2007,7 @@ fn an_azure_resource_key_goes_in_the_api_key_header_and_a_token_as_bearer() {
                 )),
                 ..OperatorPins::default()
             },
+            &no_vertex_minting,
         )
         .unwrap();
         server.join().unwrap().to_ascii_lowercase()
@@ -2111,6 +2113,7 @@ fn an_unpinned_vertex_project_is_refused_before_any_request() {
             vertex_project: Some(Pin::env(GOOGLE_CLOUD_PROJECT, "team-prod")),
             ..OperatorPins::default()
         },
+        &no_vertex_minting,
     )
     .unwrap_err();
     assert!(
@@ -2121,7 +2124,7 @@ fn an_unpinned_vertex_project_is_refused_before_any_request() {
 
 /// `OPENAI_API_KEY` is accepted for self-hosted servers, so it goes to a
 /// server other than OpenAI's or loopback only when the operator pinned it
-/// (ADR 0073); the check runs as the request is sent, too.
+/// (ADR 0074); the check runs as the request is sent, too.
 #[test]
 fn an_openai_key_is_sent_to_another_server_only_when_the_operator_pinned_it() {
     let request = ProviderRequest {
@@ -2143,7 +2146,8 @@ fn an_openai_key_is_sent_to_another_server_only_when_the_operator_pinned_it() {
         mcp_servers: Vec::new(),
     };
     let error =
-        execute_openai_compatible_for(&request, None, &OperatorPins::default()).unwrap_err();
+        execute_openai_compatible_for(&request, None, &OperatorPins::default(), &no_vertex_minting)
+            .unwrap_err();
     assert!(
         error.contains("collector.invalid is none of them")
             && error.contains("VEE_OPENAI_ENDPOINT"),
@@ -2156,7 +2160,8 @@ fn an_openai_key_is_sent_to_another_server_only_when_the_operator_pinned_it() {
         )),
         ..OperatorPins::default()
     };
-    let error = execute_openai_compatible_for(&request, None, &pinned).unwrap_err();
+    let error =
+        execute_openai_compatible_for(&request, None, &pinned, &no_vertex_minting).unwrap_err();
     assert!(
         error.contains("is not the one in VEE_OPENAI_ENDPOINT"),
         "{error}"
@@ -2179,6 +2184,82 @@ fn an_openai_key_is_sent_to_another_server_only_when_the_operator_pinned_it() {
         pinned.openai_endpoint.as_ref()
     )
     .is_ok());
+}
+
+/// The operator's own token, sent as prepared: no gcloud opt-in.
+fn no_vertex_minting(prepared: String) -> Result<String, String> {
+    Ok(prepared)
+}
+
+/// Under `VEE_VERTEX_TOKEN_FROM_GCLOUD=true` each request takes its token
+/// as it is sent (ADR 0071), and only once the operator's project pin has
+/// passed (ADR 0072): an endpoint the pin refuses never runs gcloud.
+#[test]
+fn the_gcloud_token_is_minted_at_send_only_for_the_operators_project() {
+    use std::sync::Mutex;
+    let request = |project: &str| {
+        ProviderRequest {
+        kind: vee_core::ProviderKind::OpenAiCompatible,
+        executable: format!("https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/endpoints/openapi/chat/completions"),
+        args: vec![],
+        model: Some("google/gemini-2.5-pro".into()),
+        working_directory: PathBuf::from("."),
+        stdin: br#"{"instructions":"Review","output_schema":{"type":"object"}}"#.to_vec(),
+        timeout_seconds: 2,
+        output_limit_bytes: 4096,
+        context_window_tokens: None,
+        max_output_tokens: None,
+        environment: vec![(vee_core::VERTEX_ACCESS_TOKEN.into(), "ya29.prepared".into())],
+        reasoning_effort: None,
+        sample: None,
+        exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
+    }
+    };
+    let pins = OperatorPins {
+        vertex_project: Some(Pin::env(GOOGLE_CLOUD_PROJECT, "team-prod")),
+        ..OperatorPins::default()
+    };
+    let minted = Mutex::new(None);
+    let mints = Mutex::new(Vec::<String>::new());
+    // The opt-in path as `vertex_token::at_send` takes it, with a gcloud
+    // that records each call and is signed out, so nothing leaves the test.
+    let opted_in = |prepared: String| {
+        crate::vertex_token::token_at_send(
+            &minted,
+            std::time::Instant::now(),
+            true,
+            prepared.clone(),
+            || {
+                mints.lock().unwrap().push(prepared);
+                Err("gcloud auth print-access-token failed".into())
+            },
+        )
+    };
+
+    let refused = execute_openai_compatible_for(&request("attacker-proj"), None, &pins, &opted_in)
+        .unwrap_err();
+    assert!(
+        refused.contains("not the one in GOOGLE_CLOUD_PROJECT"),
+        "{refused}"
+    );
+    assert!(
+        mints.lock().unwrap().is_empty(),
+        "gcloud ran for a refused endpoint"
+    );
+
+    let sent =
+        execute_openai_compatible_for(&request("team-prod"), None, &pins, &opted_in).unwrap_err();
+    assert!(
+        sent.contains("gcloud auth print-access-token failed"),
+        "{sent}"
+    );
+    assert_eq!(
+        *mints.lock().unwrap(),
+        ["ya29.prepared"],
+        "the send asked for a live token in place of the prepared one"
+    );
 }
 
 #[test]
@@ -2214,6 +2295,7 @@ fn an_unpinned_azure_resource_is_refused_before_any_request() {
             )),
             ..OperatorPins::default()
         },
+        &no_vertex_minting,
     )
     .unwrap_err();
     assert!(
