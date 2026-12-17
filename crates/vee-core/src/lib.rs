@@ -3789,14 +3789,24 @@ policy_profiles:
             serde_yaml::from_str(&format!("version: 1\n{pins}")).unwrap();
         assert_eq!(user.pins.vertex_project.as_deref(), Some("team-prod"));
         assert_eq!(user.pins.bedrock_region.as_deref(), Some("eu-central-1"));
-        assert!(
-            serde_yaml::from_str::<UserProviderConfig>("version: 1\npins:\n  vertex: x\n").is_err()
-        );
+        // A misspelt pin is an error, never a silently missing pin.
+        let misspelt =
+            serde_yaml::from_str::<UserProviderConfig>("version: 1\npins:\n  vertex: x\n")
+                .unwrap_err()
+                .to_string();
+        assert!(misspelt.contains("unknown field `vertex`"), "{misspelt}");
+        // A repository's `.vee.yaml` cannot hold pins at all.
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join(".vee.yaml");
         std::fs::write(&file, format!("version: 1\n{pins}")).unwrap();
         let error = RepositoryConfig::load(&file).unwrap_err();
-        assert!(error.contains("pins"), "{error}");
+        assert!(
+            error.starts_with(&format!(
+                "{}: unknown field `pins`, expected one of",
+                file.display()
+            )),
+            "{error}"
+        );
     }
 
     #[test]
