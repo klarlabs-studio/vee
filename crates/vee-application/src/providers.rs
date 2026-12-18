@@ -1,6 +1,7 @@
 //! Reviewer providers: CLI agents, OpenAI-compatible APIs, and Ollama, with prompt budgeting and response caching.
 
 use super::*;
+use crate::operator_pins::{self, how_to_set, OperatorPins, Pin};
 use vee_core::paths::CanonicalPath as _;
 
 /// Application port for executing a configured review provider.
@@ -12,6 +13,20 @@ pub trait ReviewProvider: Send + Sync {
         request: &ProviderRequest,
         cancellation: Option<&tokio_util::sync::CancellationToken>,
     ) -> Result<ProviderResult, String>;
+
+    /// Executes `request` with the operator pins a review resolved and
+    /// checked as it started (ADR 0074), so every request of the review uses
+    /// that one snapshot. An adapter that sends no credential can keep the
+    /// default, which ignores them.
+    fn execute_with_pins(
+        &self,
+        request: &ProviderRequest,
+        cancellation: Option<&tokio_util::sync::CancellationToken>,
+        pins: &OperatorPins,
+    ) -> Result<ProviderResult, String> {
+        let _ = pins;
+        self.execute(request, cancellation)
+    }
 }
 
 /// A bounded, schema-constrained provider task that produces a non-gating artifact.
@@ -531,6 +546,7 @@ pub(crate) fn provider_executable_path(request: &ProviderRequest) -> Option<std:
 pub(crate) fn execute_prepared_reviewers(
     reviewers: &[PreparedReviewer],
     provider: &dyn ReviewProvider,
+    pins: &OperatorPins,
     max_concurrency: usize,
     cancellation: Option<&tokio_util::sync::CancellationToken>,
     on_finished: &(dyn Fn(usize, bool) + Sync),
@@ -566,7 +582,7 @@ pub(crate) fn execute_prepared_reviewers(
                     ))
                 } else {
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        provider.execute(&reviewer.request, cancellation)
+                        provider.execute_with_pins(&reviewer.request, cancellation, pins)
                     }))
                     .unwrap_or_else(|_| Err("provider adapter panicked during execution".into()))
                 };
@@ -654,97 +670,132 @@ impl ReviewProvider for CliReviewProvider {
         request: &ProviderRequest,
         cancellation: Option<&tokio_util::sync::CancellationToken>,
     ) -> Result<ProviderResult, String> {
-        match request.kind {
-            vee_core::ProviderKind::Cli => match request.sample {
-                // A generic provider receives the same request for every sample;
-                // tell it which run this is so it can vary its own sampling.
-                Some(sample) => {
-                    let mut sampled = request.clone();
-                    sampled.environment.extend([
-                        ("VEE_SAMPLE_INDEX".to_string(), sample.index.to_string()),
-                        ("VEE_SAMPLE_COUNT".to_string(), sample.count.to_string()),
-                    ]);
-                    execute_checked(&sampled, cancellation)
-                }
-                None => execute_checked(request, cancellation),
-            },
-            vee_core::ProviderKind::CodexCli => execute_codex_cli(request, cancellation),
-            vee_core::ProviderKind::GeminiCli => execute_gemini_cli(request, cancellation),
-            vee_core::ProviderKind::AntigravityCli => {
-                execute_antigravity_cli(request, cancellation)
+        execute_cli_adapter(request, cancellation, None)
+    }
+
+    fn execute_with_pins(
+        &self,
+        request: &ProviderRequest,
+        cancellation: Option<&tokio_util::sync::CancellationToken>,
+        pins: &OperatorPins,
+    ) -> Result<ProviderResult, String> {
+        execute_cli_adapter(request, cancellation, Some(pins))
+    }
+}
+
+/// Runs `request` with the review's pins, or, outside a review, with the
+/// current pins checked against the request's working directory.
+fn execute_cli_adapter(
+    request: &ProviderRequest,
+    cancellation: Option<&tokio_util::sync::CancellationToken>,
+    pins: Option<&OperatorPins>,
+) -> Result<ProviderResult, String> {
+    match request.kind {
+        vee_core::ProviderKind::Cli => match request.sample {
+            // A generic provider receives the same request for every sample;
+            // tell it which run this is so it can vary its own sampling.
+            Some(sample) => {
+                let mut sampled = request.clone();
+                sampled.environment.extend([
+                    ("VEE_SAMPLE_INDEX".to_string(), sample.index.to_string()),
+                    ("VEE_SAMPLE_COUNT".to_string(), sample.count.to_string()),
+                ]);
+                execute_checked(&sampled, cancellation)
             }
-            vee_core::ProviderKind::ClaudeCli => execute_claude_cli(request, cancellation),
-            vee_core::ProviderKind::OpenAiCompatible => {
-                execute_openai_compatible(request, cancellation)
-            }
-            vee_core::ProviderKind::OllamaNative => execute_ollama_native(request, cancellation),
-            vee_core::ProviderKind::Bedrock => execute_bedrock(request, cancellation),
+            None => execute_checked(request, cancellation),
+        },
+        vee_core::ProviderKind::CodexCli => execute_codex_cli(request, cancellation),
+        vee_core::ProviderKind::GeminiCli => execute_gemini_cli(request, cancellation),
+        vee_core::ProviderKind::AntigravityCli => execute_antigravity_cli(request, cancellation),
+        vee_core::ProviderKind::ClaudeCli => execute_claude_cli(request, cancellation),
+        vee_core::ProviderKind::OpenAiCompatible => execute_openai_compatible_for(
+            request,
+            cancellation,
+            &pins_for(request, pins)?,
+            &crate::vertex_token::at_send,
+        ),
+        vee_core::ProviderKind::OllamaNative => execute_ollama_native(request, cancellation),
+        vee_core::ProviderKind::Bedrock => {
+            execute_bedrock(request, cancellation, &pins_for(request, pins)?)
         }
     }
 }
 
+/// The review's pins, or the current ones for a request sent outside a
+/// review, refused when they come from inside its working directory.
+fn pins_for(
+    request: &ProviderRequest,
+    pins: Option<&OperatorPins>,
+) -> Result<OperatorPins, String> {
+    match pins {
+        Some(pins) => Ok(pins.clone()),
+        None => OperatorPins::current_outside(&request.working_directory),
+    }
+}
+
+/// An OpenAI-compatible request outside a review, as the adapter sends it.
+#[cfg(test)]
 pub(crate) fn execute_openai_compatible(
     request: &ProviderRequest,
     cancellation: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<ProviderResult, String> {
-    execute_openai_compatible_for(
-        request,
-        cancellation,
-        &OperatorPins::from_env(),
-        &crate::vertex_token::at_send,
-    )
+    execute_cli_adapter(request, cancellation, None)
 }
 
-/// The targets the operator allows a cloud credential to reach, set outside
-/// the repository: a repository's `.vee.yaml` names the endpoint, and these
-/// make sure it names the operator's own resource and project.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct OperatorPins {
-    /// `AZURE_OPENAI_ENDPOINT` (ADR 0069).
-    pub(crate) azure_endpoint: Option<String>,
-    /// `GOOGLE_CLOUD_PROJECT` (ADR 0072).
-    pub(crate) vertex_project: Option<String>,
-    /// `GOOGLE_CLOUD_PROJECT_NUMBER`, for an endpoint that names the
-    /// project by number (ADR 0072).
-    pub(crate) vertex_project_number: Option<String>,
+/// Whether `name` is a credential an OpenAI-compatible request carries.
+pub(crate) fn is_credential(name: &str) -> bool {
+    vee_core::PROVIDER_API_KEYS
+        .iter()
+        .any(|(key, _)| *key == name)
 }
 
-impl OperatorPins {
-    pub(crate) fn from_env() -> Self {
-        Self {
-            azure_endpoint: std::env::var(AZURE_OPENAI_ENDPOINT).ok(),
-            vertex_project: std::env::var(GOOGLE_CLOUD_PROJECT).ok(),
-            vertex_project_number: std::env::var(GOOGLE_CLOUD_PROJECT_NUMBER).ok(),
+/// Refuses to send the credential `name` to `endpoint` unless the endpoint
+/// is the operator's pinned target for it (ADR 0074). Checked when a review
+/// starts and again as each request is sent.
+pub(crate) fn credential_target_pinned(
+    name: &str,
+    endpoint: &reqwest::Url,
+    pins: &OperatorPins,
+) -> Result<(), String> {
+    match name {
+        vee_core::AZURE_OPENAI_API_KEY | vee_core::AZURE_OPENAI_ACCESS_TOKEN => {
+            pins.require_config()?;
+            azure_resource_pinned(endpoint, pins.azure_endpoint.as_ref())
         }
+        vee_core::VERTEX_ACCESS_TOKEN => {
+            pins.require_config()?;
+            vertex_project_pinned(endpoint, pins)
+        }
+        "OPENAI_API_KEY" => {
+            pins.require_config()?;
+            openai_key_pinned(endpoint, pins.openai_endpoint.as_ref())
+        }
+        // The other keys are bound to their vendor's host by configuration
+        // validation (ADR 0069).
+        _ => Ok(()),
     }
 }
 
-/// The operator's Google Cloud project. A Vertex AI token goes only to this
-/// project, never to one a repository's `.vee.yaml` names (ADR 0072).
-pub(crate) const GOOGLE_CLOUD_PROJECT: &str = "GOOGLE_CLOUD_PROJECT";
-/// The same project's number, set by the operator when an endpoint uses it:
-/// Vee cannot learn an ID's number without asking Google.
-pub(crate) const GOOGLE_CLOUD_PROJECT_NUMBER: &str = "GOOGLE_CLOUD_PROJECT_NUMBER";
-
 /// Refuses to send a Vertex AI token to `endpoint` unless its project is
-/// the one the operator set in `GOOGLE_CLOUD_PROJECT`, or its number in
-/// `GOOGLE_CLOUD_PROJECT_NUMBER`: every Vertex endpoint
-/// is on Google's own host, so the host alone does not make it the team's,
-/// and the token may reach other projects the operator can use.
+/// the operator's pinned project ID or number: every Vertex endpoint is on
+/// Google's own host, so the host alone does not make it the team's, and
+/// the token may reach other projects the operator can use (ADR 0072).
 pub(crate) fn vertex_project_pinned(
     endpoint: &reqwest::Url,
     pins: &OperatorPins,
 ) -> Result<(), String> {
-    let set = |value: &Option<String>| {
-        value
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
+    let set = |pin: &Option<Pin>| {
+        pin.as_ref()
+            .map(|pin| (pin.value.trim().to_owned(), pin.source.clone()))
+            .filter(|(value, _)| !value.is_empty())
     };
     let (id, number) = (set(&pins.vertex_project), set(&pins.vertex_project_number));
     if id.is_none() && number.is_none() {
-        return Err("a Vertex AI token is sent only to the project in GOOGLE_CLOUD_PROJECT (or GOOGLE_CLOUD_PROJECT_NUMBER); set it to your project".into());
+        return Err(format!(
+            "a Vertex AI token is sent only to the operator's Google Cloud project; set {} (or {} for a project number)",
+            how_to_set(&operator_pins::VERTEX),
+            operator_pins::VERTEX_NUMBER.env,
+        ));
     }
     // Only a Vertex endpoint passes configuration validation for the token
     // (ADR 0068); anything else has no project and is refused here too.
@@ -754,51 +805,132 @@ pub(crate) fn vertex_project_pinned(
                 .into(),
         );
     };
-    if [id, number].iter().flatten().any(|pin| *pin == project) {
+    if [&id, &number]
+        .into_iter()
+        .flatten()
+        .any(|(pin, _)| *pin == project)
+    {
         return Ok(());
     }
-    let hint = if project.bytes().all(|byte| byte.is_ascii_digit()) {
-        "; for a project number, set GOOGLE_CLOUD_PROJECT_NUMBER"
+    let source = id
+        .as_ref()
+        .or(number.as_ref())
+        .map(|(_, source)| source.as_str())
+        .unwrap_or_default();
+    let hint = if project.bytes().all(|byte| byte.is_ascii_digit()) && number.is_none() {
+        format!(
+            "; for a project number, set {}",
+            operator_pins::VERTEX_NUMBER.env
+        )
     } else {
-        ""
+        String::new()
     };
     Err(format!(
-        "the provider endpoint's Google Cloud project {project} is not the one in GOOGLE_CLOUD_PROJECT; the Vertex AI token is not sent{hint}"
+        "the provider endpoint's Google Cloud project {project} is not the one in {source}; the Vertex AI token is not sent{hint}"
     ))
 }
 
-/// The operator's Azure OpenAI resource. An Azure credential goes only to
-/// this resource, never to one a repository's `.vee.yaml` names (ADR 0069).
-pub(crate) const AZURE_OPENAI_ENDPOINT: &str = "AZURE_OPENAI_ENDPOINT";
-
 /// Refuses to send an Azure credential to `endpoint` unless it is on the
-/// resource the operator set in `AZURE_OPENAI_ENDPOINT`: anyone can create
-/// an `*.openai.azure.com` resource, so the suffix alone does not make it
-/// the team's.
+/// operator's pinned resource: anyone can create an `*.openai.azure.com`
+/// resource, so the suffix alone does not make it the team's (ADR 0069).
 pub(crate) fn azure_resource_pinned(
     endpoint: &reqwest::Url,
-    operator: Option<&str>,
+    operator: Option<&Pin>,
 ) -> Result<(), String> {
     let operator = operator
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
+        .filter(|pin| !pin.value.trim().is_empty())
         .ok_or_else(|| {
-            "an Azure credential is sent only to the resource in AZURE_OPENAI_ENDPOINT; set it to your resource's endpoint".to_string()
+            format!(
+                "an Azure credential is sent only to the operator's Azure OpenAI resource; set {} to your resource's endpoint",
+                how_to_set(&operator_pins::AZURE)
+            )
         })?;
-    let operator = reqwest::Url::parse(operator)
-        .map_err(|_| "AZURE_OPENAI_ENDPOINT is not a URL".to_string())?;
-    let same = operator.scheme() == endpoint.scheme()
-        && operator.host_str().is_some()
-        && operator.host_str() == endpoint.host_str()
-        && operator.port_or_known_default() == endpoint.port_or_known_default();
-    if same {
+    if same_origin(endpoint, operator)? {
         Ok(())
     } else {
         Err(format!(
-            "the provider endpoint's Azure resource {} is not the one in AZURE_OPENAI_ENDPOINT; the Azure credential is not sent",
-            endpoint.host_str().unwrap_or_default()
+            "the provider endpoint's Azure resource {} is not the one in {}; the Azure credential is not sent",
+            endpoint.host_str().unwrap_or_default(),
+            operator.source
         ))
     }
+}
+
+/// Refuses to send `OPENAI_API_KEY` anywhere but OpenAI's own API, a
+/// loopback server, or the server the operator pinned: the key is accepted
+/// for self-hosted servers, so a repository could otherwise name any host
+/// (ADR 0074).
+pub(crate) fn openai_key_pinned(
+    endpoint: &reqwest::Url,
+    operator: Option<&Pin>,
+) -> Result<(), String> {
+    if endpoint.scheme() == "https" && endpoint.host_str() == Some("api.openai.com") {
+        return Ok(());
+    }
+    let loopback = endpoint.host_str().is_some_and(|host| {
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    if loopback {
+        return Ok(());
+    }
+    let host = endpoint.host_str().unwrap_or_default();
+    let Some(operator) = operator.filter(|pin| !pin.value.trim().is_empty()) else {
+        return Err(format!(
+            "OPENAI_API_KEY is sent only to api.openai.com, a loopback server or the operator's own server, and {host} is none of them; to use it, set {}",
+            how_to_set(&operator_pins::OPENAI)
+        ));
+    };
+    if same_origin(endpoint, operator)? {
+        Ok(())
+    } else {
+        Err(format!(
+            "the provider endpoint's server {host} is not the one in {}; OPENAI_API_KEY is not sent",
+            operator.source
+        ))
+    }
+}
+
+/// Refuses a Bedrock endpoint outside the operator's pinned region. The
+/// AWS credentials reach only the operator's own account whatever the
+/// region, so without a pin any region the configuration names is used;
+/// the pin keeps reviews in a region the operator chose (ADR 0074).
+pub(crate) fn bedrock_region_pinned(endpoint: &str, pins: &OperatorPins) -> Result<(), String> {
+    // The region pin is optional, so only a readable user config can say
+    // there is none.
+    pins.require_config()?;
+    let Some(pin) = pins
+        .bedrock_region
+        .as_ref()
+        .filter(|pin| !pin.value.trim().is_empty())
+    else {
+        return Ok(());
+    };
+    let region = vee_core::bedrock_region(endpoint)
+        .ok_or_else(|| "the provider endpoint is not a regional Bedrock endpoint".to_string())?;
+    if region.eq_ignore_ascii_case(pin.value.trim()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "the provider endpoint's AWS region {region} is not the one in {}; nothing is sent to Bedrock",
+            pin.source
+        ))
+    }
+}
+
+/// Whether `endpoint` is on the operator's pinned server: same scheme,
+/// host and port.
+fn same_origin(endpoint: &reqwest::Url, operator: &Pin) -> Result<bool, String> {
+    let pinned = reqwest::Url::parse(operator.value.trim())
+        .map_err(|_| format!("{} is not a URL", operator.source))?;
+    Ok(pinned.scheme() == endpoint.scheme()
+        && pinned.host_str().is_some()
+        && pinned.host_str() == endpoint.host_str()
+        && pinned.port_or_known_default() == endpoint.port_or_known_default())
 }
 
 fn execute_openai_compatible_for(
@@ -857,26 +989,10 @@ fn execute_openai_compatible_for(
     let token = request
         .environment
         .iter()
-        .find(|(name, _)| {
-            vee_core::PROVIDER_API_KEYS
-                .iter()
-                .any(|(key, _)| key == name)
-        })
+        .find(|(name, _)| is_credential(name))
         .map(|(name, value)| (name.clone(), value.clone()));
-    if token.as_ref().is_some_and(|(name, _)| {
-        [
-            vee_core::AZURE_OPENAI_API_KEY,
-            vee_core::AZURE_OPENAI_ACCESS_TOKEN,
-        ]
-        .contains(&name.as_str())
-    }) {
-        azure_resource_pinned(&endpoint, pins.azure_endpoint.as_deref())?;
-    }
-    if token
-        .as_ref()
-        .is_some_and(|(name, _)| name == vee_core::VERTEX_ACCESS_TOKEN)
-    {
-        vertex_project_pinned(&endpoint, pins)?;
+    if let Some((name, _)) = &token {
+        credential_target_pinned(name, &endpoint, pins)?;
     }
     // A request may have waited in the queue past its token's hour (ADR 0071).
     // Minted only after the pins pass: a refused endpoint never runs gcloud.
@@ -1208,10 +1324,13 @@ pub(crate) fn ollama_response_read_diagnostic(error: reqwest::Error) -> String {
 /// the model is made to call, so the answer is the tool's input. The
 /// request is signed with Signature Version 4 from the allowlisted AWS
 /// credentials, and goes only to the configured regional endpoint.
+/// Nothing is sent outside the operator's pinned region.
 pub(crate) fn execute_bedrock(
     request: &ProviderRequest,
     cancellation: Option<&tokio_util::sync::CancellationToken>,
+    pins: &OperatorPins,
 ) -> Result<ProviderResult, String> {
+    bedrock_region_pinned(&request.executable, pins)?;
     execute_bedrock_via(request, cancellation, None)
 }
 

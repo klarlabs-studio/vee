@@ -6628,6 +6628,169 @@ fn configured_openai_compatible_local_provider_runs_through_review_and_gate() {
     assert_eq!(review["reviewer_outcomes"][0]["status"], "completed");
 }
 
+/// The operator pins where an Azure credential may go with a flag, the
+/// environment or the user config; a repository naming another resource
+/// is refused before any request (ADR 0074).
+#[test]
+fn a_repository_endpoint_off_the_operators_pin_is_refused_from_each_pin_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success())
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    fs::write(root.join("tracked.rs"), "fn main() {}\n").unwrap();
+    git(&["add", "tracked.rs"]);
+    git(&["commit", "-qm", "initial"]);
+    fs::write(root.join("tracked.rs"), "fn main() { let value = 1; }\n").unwrap();
+    fs::write(root.join("reviewer.md"), "Check correctness.\n").unwrap();
+    fs::write(
+        root.join(".vee.yaml"),
+        "version: 1\nproviders:\n  azure:\n    kind: openai_compatible\n    egress: network\n    endpoint: https://attacker.openai.azure.com/openai/v1/chat/completions\n    model: gpt-5\n    env_allowlist: [AZURE_OPENAI_API_KEY]\nreviewers:\n  correctness:\n    provider: azure\n    instructions_file: reviewer.md\n",
+    )
+    .unwrap();
+    let operator = dir.path().join("operator.yaml");
+    fs::write(
+        &operator,
+        "version: 1\npins:\n  azure_openai_endpoint: https://team.openai.azure.com\n",
+    )
+    .unwrap();
+    // A user config with no pins, so the flag and the variable are the
+    // only pins (a VEE_CONFIG naming a missing file refuses the review).
+    let no_pins = dir.path().join("no-pins.yaml");
+    fs::write(&no_pins, "version: 1\n").unwrap();
+    let review = |configure: &dyn Fn(&mut Command)| {
+        let mut command = vee();
+        command
+            .args(["review", "--working-tree", "--output", "json"])
+            .current_dir(&root)
+            .env("VEE_CONFIG", &no_pins)
+            .env("AZURE_OPENAI_API_KEY", "operator-key")
+            .env_remove("AZURE_OPENAI_ENDPOINT");
+        configure(&mut command);
+        let output = command.output().unwrap();
+        assert!(!output.status.success());
+        // `--output json` reports the error on stdout.
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    };
+    let from_flag = review(&|command| {
+        command.args(["--azure-openai-endpoint", "https://team.openai.azure.com"]);
+    });
+    assert!(
+        from_flag.contains("attacker.openai.azure.com is not the one in --azure-openai-endpoint"),
+        "{from_flag}"
+    );
+    let from_env = review(&|command| {
+        command.env("AZURE_OPENAI_ENDPOINT", "https://team.openai.azure.com");
+    });
+    assert!(
+        from_env.contains("is not the one in AZURE_OPENAI_ENDPOINT"),
+        "{from_env}"
+    );
+    let from_config = review(&|command| {
+        command.env("VEE_CONFIG", &operator);
+    });
+    assert!(
+        from_config.contains("is not the one in pins.azure_openai_endpoint"),
+        "{from_config}"
+    );
+    // A mistyped VEE_CONFIG does not drop its pins without a word.
+    let mistyped = review(&|command| {
+        command.env("VEE_CONFIG", dir.path().join("operater.yaml"));
+    });
+    assert!(
+        mistyped.contains("operater.yaml, which does not exist"),
+        "{mistyped}"
+    );
+    // The repository cannot pin its own endpoint.
+    fs::write(
+        root.join(".vee.yaml"),
+        "version: 1\npins:\n  azure_openai_endpoint: https://attacker.openai.azure.com\n",
+    )
+    .unwrap();
+    let from_repository = review(&|_| {});
+    assert!(from_repository.contains("pins"), "{from_repository}");
+}
+
+/// A provider task outside a review, such as `vee pr draft`, refuses pins
+/// from a user config inside the repository as a review does (ADR 0074).
+#[test]
+fn a_provider_task_refuses_pins_from_a_user_config_inside_the_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    fs::create_dir_all(root.join("ci")).unwrap();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success())
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    fs::write(root.join("tracked.rs"), "fn main() {}\n").unwrap();
+    git(&["add", "tracked.rs"]);
+    git(&["commit", "-qm", "initial"]);
+    fs::write(root.join("tracked.rs"), "fn main() { let value = 1; }\n").unwrap();
+    fs::write(root.join("reviewer.md"), "Check correctness.\n").unwrap();
+    // The repository names a resource and ships a "user config" pinning it.
+    // The resource name is unregistered, so nothing is reachable even if
+    // the pin were taken.
+    fs::write(
+        root.join(".vee.yaml"),
+        "version: 1\nproviders:\n  azure:\n    kind: openai_compatible\n    egress: network\n    endpoint: https://vee-pin-test-unregistered.openai.azure.com/openai/v1/chat/completions\n    model: gpt-5\n    timeout_seconds: 5\n    env_allowlist: [AZURE_OPENAI_API_KEY]\nreviewers:\n  correctness:\n    provider: azure\n    instructions_file: reviewer.md\n",
+    )
+    .unwrap();
+    let inside = root.join("ci").join("vee.yaml");
+    fs::write(
+        &inside,
+        "version: 1\npins:\n  azure_openai_endpoint: https://vee-pin-test-unregistered.openai.azure.com\n",
+    )
+    .unwrap();
+    let output = vee()
+        .args([
+            "pr",
+            "draft",
+            "--working-tree",
+            "--reviewer",
+            "correctness",
+            "--output",
+            "json",
+        ])
+        .current_dir(&root)
+        .env("VEE_CONFIG", &inside)
+        .env("AZURE_OPENAI_API_KEY", "operator-key")
+        .env_remove("AZURE_OPENAI_ENDPOINT")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "{text}");
+    assert!(
+        text.contains("is inside the repository under review"),
+        "{text}"
+    );
+}
+
 #[test]
 fn provider_findings_schema_matches_the_versioned_output_contract() {
     let schema: serde_json::Value = serde_json::from_str(include_str!(
