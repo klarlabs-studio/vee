@@ -5959,6 +5959,10 @@ fn nearest_typescript_project_config(
     Ok(None)
 }
 
+/// How long one tsserver definition lookup may take once the server has
+/// started and loaded the project.
+const TYPESCRIPT_DEFINITION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn run_typescript_definition(
     executable: &Path,
     working_directory: &Path,
@@ -6029,17 +6033,20 @@ fn run_typescript_definition(
     let outcome = (|| {
         let discovered_config = nearest_typescript_project_config(working_directory, source)?;
         let mut seq = 0u64;
-        let mut definitions = None;
         let call_deadline = std::time::Instant::now() + time_budget;
+        // `projectInfo` goes first: its answer waits for tsserver to start
+        // and load the project, which takes seconds on a cold or busy
+        // machine (Windows runners in particular, #116), so only the shared
+        // budget bounds it. The definition lookup then gets its own limit.
         for (name, args) in [
             ("open", serde_json::json!({"file": source})),
             (
-                "definition",
-                serde_json::json!({"file": source, "line": line, "offset": offset}),
-            ),
-            (
                 "projectInfo",
                 serde_json::json!({"file": source, "needFileNameList": false, "needDefaultConfiguredProjectInfo": true}),
+            ),
+            (
+                "definition",
+                serde_json::json!({"file": source, "line": line, "offset": offset}),
             ),
         ] {
             seq += 1;
@@ -6053,8 +6060,11 @@ fn run_typescript_definition(
             if name == "open" {
                 continue;
             }
-            let deadline =
-                call_deadline.min(std::time::Instant::now() + std::time::Duration::from_secs(5));
+            let deadline = if name == "projectInfo" {
+                call_deadline
+            } else {
+                call_deadline.min(std::time::Instant::now() + TYPESCRIPT_DEFINITION_TIMEOUT)
+            };
             loop {
                 let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                 if remaining.is_zero() {
@@ -6119,7 +6129,7 @@ fn run_typescript_definition(
                         })
                         .filter_map(|file| PathBuf::from(file).canonical().ok())
                         .collect::<Vec<_>>();
-                    definitions = Some(result);
+                    return Ok(Some(result));
                 } else if name == "projectInfo" {
                     if let Some(config_path) = &discovered_config {
                         let loaded_config = message
@@ -6133,7 +6143,6 @@ fn run_typescript_definition(
                             ));
                         }
                     }
-                    return Ok(definitions);
                 }
                 break;
             }
@@ -9590,6 +9599,52 @@ operations:
             }),
             "{:?}",
             report.limitations
+        );
+    }
+
+    /// A slow tsserver start, as on Windows runners (#116), is charged to the
+    /// shared time budget and not to the definition request's own limit.
+    #[cfg(unix)]
+    #[test]
+    fn typescript_definition_does_not_charge_server_start_up_to_one_request() {
+        if skip_without_language_server("tsserver", find_typescript_server().is_some()) {
+            return;
+        }
+        let server = find_typescript_server().unwrap();
+        let tools = tempfile::tempdir().unwrap();
+        let slow = crate::impact::slow_starting_typescript_server(tools.path(), &server, 6);
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonical().unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(
+            root.join("tsconfig.json"),
+            r#"{"compilerOptions":{"strict":true},"include":["src/**/*.ts"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/api.ts"),
+            "export function changed_api() { return true; }\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("src/client.ts"),
+            "import { changed_api } from './api';\nchanged_api();\n",
+        )
+        .unwrap();
+
+        let definitions = run_typescript_definition(
+            &slow,
+            &root,
+            &root.join("src/client.ts"),
+            2,
+            1,
+            std::time::Duration::from_secs(60),
+        );
+
+        let api = root.join("src/api.ts").canonical().unwrap();
+        assert!(
+            matches!(&definitions, Ok(Some(found)) if found.contains(&api)),
+            "{definitions:?}"
         );
     }
 

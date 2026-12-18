@@ -30,6 +30,38 @@
           "description": "Apply an approved patch without a person confirming it at a terminal. Off by default, so an agent that may only propose patches cannot apply them."
         }
       }
+    },
+    "pins": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The targets this machine's cloud credentials may reach (ADR 0074). A CLI flag or environment variable for the same pin takes precedence. A repository's .vee.yaml cannot set pins.",
+      "properties": {
+        "azure_openai_endpoint": {
+          "type": "string",
+          "format": "uri",
+          "description": "The Azure OpenAI resource an Azure credential goes to, such as https://team.openai.azure.com. Also AZURE_OPENAI_ENDPOINT or --azure-openai-endpoint."
+        },
+        "vertex_project": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The Google Cloud project ID a Vertex AI token goes to. Also GOOGLE_CLOUD_PROJECT or --vertex-project."
+        },
+        "vertex_project_number": {
+          "type": "string",
+          "pattern": "^[0-9]+$",
+          "description": "The same project's number, for an endpoint that names it by number. Also GOOGLE_CLOUD_PROJECT_NUMBER or --vertex-project-number."
+        },
+        "bedrock_region": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The only AWS region Bedrock requests go to. Also VEE_BEDROCK_REGION or --bedrock-region. Unset, any region the configuration names is used."
+        },
+        "openai_endpoint": {
+          "type": "string",
+          "format": "uri",
+          "description": "The server OPENAI_API_KEY may go to besides https://api.openai.com and loopback. Also VEE_OPENAI_ENDPOINT or --openai-endpoint."
+        }
+      }
     }
   },
   "$defs": {
