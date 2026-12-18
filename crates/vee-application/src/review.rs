@@ -2105,31 +2105,39 @@ pub(crate) fn attach_source_evidence(
                 }
             }
         }
-        let location_is_changed = finding
+        let anchor = finding
             .line
             .zip(changed_lines.as_ref())
-            .is_some_and(|(line, changed)| changed.contains(&(line as u64)));
-        let evidence_id = format!(
-            "ev_{}",
-            digest(
-                &serde_json::to_vec(&(
-                    change_set.digest.as_str(),
-                    path,
-                    finding.line,
-                    &file_digest
-                ))
-                .map_err(|error| error.to_string())?,
-            )
-        );
+            .and_then(|(line, changed)| changed_line_anchor(changed, line));
+        // A finding anchored to a nearby changed line keeps its own line;
+        // its evidence spans both, which records that the anchor moved.
+        let identity = match anchor {
+            Some(anchor) if Some(anchor) != finding.line => serde_json::to_vec(&(
+                change_set.digest.as_str(),
+                path,
+                finding.line,
+                &file_digest,
+                anchor,
+            )),
+            _ => {
+                serde_json::to_vec(&(change_set.digest.as_str(), path, finding.line, &file_digest))
+            }
+        }
+        .map_err(|error| error.to_string())?;
+        let evidence_id = format!("ev_{}", digest(&identity));
+        let (start_line, end_line) = match (finding.line, anchor) {
+            (Some(line), Some(anchor)) => (Some(line.min(anchor)), Some(line.max(anchor))),
+            (line, _) => (line, line),
+        };
         let evidence = Evidence {
             id: evidence_id.clone(),
             kind: EvidenceKind::Source,
             provenance: "source_snapshot".into(),
             source_path: path.into(),
-            start_line: finding.line,
-            end_line: finding.line,
+            start_line,
+            end_line,
             content_digest: file_digest,
-            classification: if location_is_changed {
+            classification: if anchor.is_some() {
                 EvidenceClassification::Observed
             } else {
                 EvidenceClassification::Unknown
@@ -2143,6 +2151,38 @@ pub(crate) fn attach_source_evidence(
         evidence: evidence_by_id.into_values().collect(),
         invalid_locations,
     })
+}
+
+// How far a finding's line may be from a changed line and still be anchored
+// to it: the context lines a unified diff shows around a change, so the
+// finding is in the changed line's hunk (ADR 0075). It lives in vee-core
+// because the gate reads no wider evidence span, so the two cannot drift.
+use vee_core::CHANGED_LINE_ANCHOR_WINDOW;
+
+/// The changed line a finding on `line` anchors to: `line` itself when it
+/// changed, otherwise the nearest changed line at most
+/// [`CHANGED_LINE_ANCHOR_WINDOW`] lines away, the later one on a tie.
+/// Reviewers often cite the line next to the one they describe.
+pub(crate) fn changed_line_anchor(
+    changed: &std::collections::BTreeSet<u64>,
+    line: u32,
+) -> Option<u32> {
+    let line = u64::from(line);
+    let window = u64::from(CHANGED_LINE_ANCHOR_WINDOW);
+    let before = changed
+        .range(line.saturating_sub(window)..=line)
+        .next_back()
+        .copied();
+    let after = changed
+        .range(line.saturating_add(1)..=line.saturating_add(window))
+        .next()
+        .copied();
+    let nearest = match (before, after) {
+        (Some(before), Some(after)) if line - before < after - line => Some(before),
+        (_, Some(after)) => Some(after),
+        (before, None) => before,
+    };
+    nearest.and_then(|anchor| u32::try_from(anchor).ok())
 }
 
 pub(crate) fn deduplicate_findings(findings: Vec<vee_core::Finding>) -> Vec<vee_core::Finding> {

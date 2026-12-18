@@ -564,6 +564,11 @@ pub enum EvidenceVerification {
     Inconclusive,
 }
 
+/// How many lines a finding may sit from the changed line its source
+/// evidence anchors to (ADR 0075). The gate reads no source evidence span
+/// wider than this as evidence of a finding's line.
+pub const CHANGED_LINE_ANCHOR_WINDOW: u32 = 3;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Evidence {
     pub id: String,
@@ -1155,7 +1160,12 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
                                     && item.kind == EvidenceKind::Source
                                     && item.classification == EvidenceClassification::Observed
                                     && item.source_path == *path
-                                    && item.start_line == Some(line)
+                                    && item.start_line.is_some_and(|start| {
+                                        let end = item.end_line.unwrap_or(start);
+                                        start <= line
+                                            && line <= end
+                                            && end - start <= CHANGED_LINE_ANCHOR_WINDOW
+                                    })
                             })
                         })
                     })
@@ -1982,10 +1992,96 @@ mod tests {
             classification: EvidenceClassification::Observed,
             ..evidence
         };
-        let blocked = evaluate(&[observed]);
+        let blocked = evaluate(std::slice::from_ref(&observed));
         assert_eq!(blocked.status, GateStatus::Block);
         assert_eq!(blocked.blocking_findings, ["changed-line"]);
         assert_eq!(blocked.replay_inputs.unwrap().evidence.len(), 1);
+
+        // Evidence anchored to a nearby changed line spans the finding's
+        // line and that line (ADR 0075); a span that misses it does not count.
+        let spanning = Evidence {
+            start_line: Some(1),
+            end_line: Some(2),
+            ..observed.clone()
+        };
+        assert_eq!(evaluate(&[spanning]).status, GateStatus::Block);
+        let elsewhere = Evidence {
+            start_line: Some(2),
+            end_line: Some(3),
+            ..observed
+        };
+        let missed = evaluate(&[elsewhere]);
+        assert_eq!(missed.status, GateStatus::Incomplete);
+        assert!(missed.reasons[0].contains("changed line"));
+    }
+
+    /// A finding below the changed line it anchors to has evidence that
+    /// starts above the finding's line (ADR 0075). The gate reads the whole
+    /// span, but no wider than the anchor window.
+    #[test]
+    fn evidence_bound_gate_reads_a_span_that_starts_before_the_finding_line() {
+        let policy = Policy {
+            block_severities: vec![Severity::High],
+            minimum_confidence: 80,
+            required_review_complete: true,
+            required_verifications: vec![],
+            analyzer_block_levels: Default::default(),
+            severity_floors: Vec::new(),
+        };
+        let mut below = finding("below-changed-line", Severity::High, Some(95));
+        below.line = Some(13);
+        below.evidence_ids = vec!["source-evidence".into()];
+        let reviewer_policies = std::collections::BTreeMap::new();
+        let evaluate = |start_line: u32, end_line: u32| {
+            let evidence = Evidence {
+                id: "source-evidence".into(),
+                kind: EvidenceKind::Source,
+                provenance: "source_snapshot".into(),
+                source_path: "src/lib.rs".into(),
+                start_line: Some(start_line),
+                end_line: Some(end_line),
+                content_digest: "sha256:file".into(),
+                classification: EvidenceClassification::Observed,
+                verification: EvidenceVerification::Unverified,
+            };
+            evaluate_gate_with_waivers_and_reviewer_policies(
+                "snapshot",
+                GateDigests {
+                    effective_config_digest: "config",
+                    policy_digest: "policy",
+                },
+                std::slice::from_ref(&below),
+                &policy,
+                true,
+                GateEvidence {
+                    verification_runs: &[],
+                    source_evidence: std::slice::from_ref(&evidence),
+                    analyzer_reports: &[],
+                },
+                GateEvaluationOptions {
+                    waiver_evaluation: WaiverEvaluation {
+                        records: &[],
+                        evaluation_time_unix: 0,
+                    },
+                    reviewer_policies: &reviewer_policies,
+                },
+            )
+            .status
+        };
+        // Anchored one line up, and at the edge of the window.
+        assert_eq!(evaluate(12, 13), GateStatus::Block);
+        assert_eq!(
+            evaluate(13 - CHANGED_LINE_ANCHOR_WINDOW, 13),
+            GateStatus::Block
+        );
+        // Ends before the finding's line.
+        assert_eq!(evaluate(10, 12), GateStatus::Incomplete);
+        // Wider than any anchor could make it: not evidence of this line.
+        assert_eq!(
+            evaluate(12 - CHANGED_LINE_ANCHOR_WINDOW, 13),
+            GateStatus::Incomplete
+        );
+        assert_eq!(evaluate(1, 100), GateStatus::Incomplete);
     }
 
     #[test]
