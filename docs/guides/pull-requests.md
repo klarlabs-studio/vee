@@ -375,6 +375,21 @@ so Vee takes only the comment's IDs from the payload and reads the comment,
 its author and its text back from the API before acting. `@vee fix` pushes
 to the merge request's branch with `GL_TOKEN`.
 
+### Quick actions in text Vee posts
+
+GitLab runs a quick action such as `/merge` or `/approve` written on its
+own line, as the note's author, which here is `GL_TOKEN`'s user. Vee posts
+text it did not write: finding rationales, answers, fix summaries,
+reasons people gave, the drafted description. So Vee puts a zero-width
+space before every `/` that starts a line and is followed by a letter,
+in any note, edit, reply or description it writes on GitLab, and the line
+shows as text. This applies after list and quote markers, after any line
+break, and in code blocks too. A suggested change is posted exactly as
+written, or left out when GitLab could run one of its lines. The guard
+also covers lines in your description that start with `/`, because Vee
+saves the description as its own user
+([ADR 0077](../adr/0077-text-vee-posts-runs-no-quick-action.md)).
+
 ## What `vee ci run` does
 
 1. Reads the pull request from the CI environment.
@@ -467,7 +482,9 @@ It is opt-in: `vee init --ci` does not turn it on. `--describe` alone, or
   - `@` mentions notify nobody;
   - closing keywords (`Fixes #12`, `Closes group/project#3`) close nothing
     on merge;
-  - a line starting with `/` is not a GitLab quick action.
+  - a line starting with `/`, also after list or quote markers, is not a
+    GitLab quick action
+    ([ADR 0077](../adr/0077-text-vee-posts-runs-no-quick-action.md)).
 
   These hold however the text spells them with HTML character references,
   such as `&#99;loses #12` or `&commat;user`. To get there, Vee decodes

@@ -203,17 +203,7 @@ pub(crate) fn sanitize(text: &str) -> String {
     let text = decode_references(text)
         .replace("<!-- vee:", "&lt;!-- vee:")
         .replace('@', "@\u{200b}");
-    let text: String = split_closing_keywords(&text)
-        .split_inclusive('\n')
-        .map(|line| {
-            let indent = line.len() - line.trim_start().len();
-            if line[indent..].starts_with('/') {
-                format!("{}{ZERO_WIDTH_SPACE}{}", &line[..indent], &line[indent..])
-            } else {
-                line.to_owned()
-            }
-        })
-        .collect();
+    let text = vee_hosting::inert_quick_actions(&split_closing_keywords(&text));
     inert_references(&text)
 }
 
@@ -792,6 +782,21 @@ mod tests {
             "f&amp;imath;xes #3",
         ] {
             assert_inert(phrase);
+        }
+    }
+
+    /// Issue #127: every spelling of a quick action the comment path guards
+    /// against is inert in the description too.
+    #[test]
+    fn drafted_text_starts_no_quick_action_however_it_is_spelled() {
+        use crate::posted_text::{live_quick_action, QUICK_ACTION_SPELLINGS};
+        for spelling in QUICK_ACTION_SPELLINGS {
+            let merged = merge("", spelling, HEAD).unwrap();
+            assert_eq!(
+                live_quick_action(&merged),
+                None,
+                "{spelling:?} -> {merged:?}"
+            );
         }
     }
 

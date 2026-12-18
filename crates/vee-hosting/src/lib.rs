@@ -19,12 +19,15 @@ pub mod gerrit;
 pub mod gitea;
 pub mod github;
 pub mod gitlab;
+mod quick_actions;
 pub mod trackers;
+
 pub use conversation::{
     Approval, ConversationComment, ConversationKind, OpenPullRequest,
     PullRequestConversationProvider, PullRequestOrigin, PullRequestReview, PullRequestSummary,
     PullRequestText, PullRequestTextUpdate, Reaction, ReplyTarget, RepositoryPermission,
 };
+pub use quick_actions::{could_run_quick_action, disarm_open_blocks, inert_quick_actions};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]

@@ -18,6 +18,8 @@ use std::{
 };
 
 mod conversation;
+#[cfg(test)]
+mod simulation;
 
 const MAX_WORK_ITEM_RESPONSE_BYTES: u64 = 1_048_576;
 const MAX_API_RESPONSE_BYTES: u64 = 5_242_880;
@@ -345,14 +347,7 @@ impl GitLabAdapter {
             )
         });
         let marker = format!("<!-- vee:fingerprint:{} -->", thread.fingerprint);
-        let body = format!(
-            "{}\n\n{}\n<!-- vee:idempotency:{} -->",
-            thread
-                .body_with_suggestion(SuggestionStyle::GitLab)
-                .replace("<!-- vee:fingerprint:", "&lt;!-- vee:fingerprint:"),
-            marker,
-            thread.idempotency_key
-        );
+        let body = review_note_body(thread);
         if body.len() > 65_535 {
             return Err(HostingError::InvalidResponse(
                 "review thread body exceeds GitLab's comment limit".into(),
@@ -400,10 +395,7 @@ impl GitLabAdapter {
                     // the finding went and loses its fingerprint marker, so
                     // later publications no longer match it. It is resolved,
                     // and a new discussion opens at the new line.
-                    let moved_body = format!(
-                        "Vee now reports this finding at `{}` line {}; see the discussion there.\n<!-- vee:moved:{} -->",
-                        thread.path, thread.line, thread.fingerprint
-                    );
+                    let moved_body = moved_note_body(thread);
                     self.put_note(&thread.pull_request, discussion_id, note_id, &moved_body)?;
                     if !resolved {
                         self.set_discussion_resolved(&thread.pull_request, discussion_id, true)?;
@@ -439,9 +431,10 @@ impl GitLabAdapter {
             pull_request,
             &format!("/discussions/{discussion_id}/notes/{note_id}"),
         )?;
+        // GitLab runs quick actions in an edited note too.
         let response = self
             .request_method(Method::PUT, note_url)?
-            .json(&serde_json::json!({"body":body}))
+            .json(&serde_json::json!({"body":crate::inert_quick_actions(body)}))
             .send()
             .map_err(|error| {
                 HostingError::Transport(format!("updating GitLab review note: {error}"))
@@ -492,7 +485,7 @@ impl GitLabAdapter {
         let position = serde_json::json!({"position_type":"text","base_sha":snapshot.base_oid,"start_sha":start_sha,"head_sha":snapshot.head_oid,"old_path":file.previous_path.as_deref().unwrap_or(&file.path),"new_path":file.path,"old_line":if thread.side == DiffSide::Old {Some(thread.line)} else {None},"new_line":if thread.side == DiffSide::New {Some(thread.line)} else {None}});
         let response = self
             .request_method(Method::POST, url)?
-            .json(&serde_json::json!({"body":body,"position":position}))
+            .json(&serde_json::json!({"body":crate::inert_quick_actions(body),"position":position}))
             .send()
             .map_err(|error| {
                 HostingError::Transport(format!("creating GitLab review discussion: {error}"))
@@ -1163,6 +1156,71 @@ impl WorkItemProvider for GitLabAdapter {
     }
 }
 
+/// The note for an open or resolved finding thread. The adapter makes every
+/// note it sends inert (see `put_note` and `create_discussion`), so this
+/// keeps the parts that guard would otherwise get wrong (ADR 0077):
+/// - a block the thread's text leaves open is disarmed, so the suggestion and
+///   Vee's markers start outside any block;
+/// - a suggestion with a line GitLab could run is left out, since the guard
+///   would alter it and applying it would then commit different code.
+fn review_note_body(thread: &ReviewThread) -> String {
+    let text = crate::disarm_open_blocks(&thread.body);
+    let suggestion = thread
+        .suggestion
+        .as_ref()
+        .map(|suggestion| suggestion.markdown(thread.line, SuggestionStyle::GitLab))
+        .filter(|markdown| !crate::could_run_quick_action(markdown));
+    let text = match suggestion {
+        Some(markdown) => format!("{text}\n\nSuggested change:\n\n{markdown}"),
+        None => text,
+    };
+    format!(
+        "{}\n\n<!-- vee:fingerprint:{} -->\n<!-- vee:idempotency:{} -->",
+        text.replace("<!-- vee:fingerprint:", "&lt;!-- vee:fingerprint:"),
+        thread.fingerprint,
+        thread.idempotency_key
+    )
+}
+
+/// The note left on a discussion whose finding moved to another line.
+fn moved_note_body(thread: &ReviewThread) -> String {
+    format!(
+        "Vee now reports this finding at {} line {}; see the discussion there.\n<!-- vee:moved:{} -->",
+        path_code_span(&thread.path),
+        thread.line,
+        thread.fingerprint
+    )
+}
+
+/// `path` as a one-line code span. The pull request's author names the
+/// files, and Git allows any character but NUL in a name, so control
+/// characters are shown escaped and the fence is longer than any backtick run.
+fn path_code_span(path: &str) -> String {
+    let shown: String = path
+        .chars()
+        .flat_map(|character| {
+            let escaped: Vec<char> = if character.is_control() {
+                character.escape_default().collect()
+            } else {
+                vec![character]
+            };
+            escaped
+        })
+        .collect();
+    let longest = shown
+        .split(|character| character != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let padding = if shown.starts_with('`') || shown.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{padding}{shown}{padding}{fence}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1572,6 +1630,302 @@ mod tests {
         ));
         assert!(requests[6].contains("position_type"));
         assert!(requests[6].contains(&format!("\"start_sha\":\"{}\"", "b".repeat(40))));
+    }
+
+    /// Issue #127: a line of a thread's text that GitLab would run as a quick
+    /// action, as GitLab reads a note: `\r` removed, a `/` starting a line.
+    fn gitlab_runs_a_command(text: &str) -> bool {
+        text.replace('\r', "")
+            .lines()
+            .any(|line| line.starts_with('/'))
+    }
+
+    /// The JSON body of a recorded request.
+    fn request_json(request: &str) -> serde_json::Value {
+        serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn gitlab_thread_text_runs_no_quick_action_and_its_suggestion_stays_exact() {
+        let diff = r#"[{"old_path":"src/lib.rs","new_path":"src/lib.rs","diff":"@@ -1,2 +1,2 @@\n before\n-old\n+new\n","new_file":false,"renamed_file":false,"deleted_file":false}]"#.to_string();
+        let (base, worker) = fixture_sequence(vec![
+            merge_request_json(),
+            "[]".into(),
+            r#"{"id":91}"#.into(),
+            merge_request_json(),
+            diff,
+            "[]".into(),
+            r#"{"id":"discussion-1","notes":[]}"#.into(),
+        ]);
+        let adapter = GitLabAdapter::new(
+            GitLabConfig::new(&base, "secret".into())
+                .unwrap()
+                .with_actor_login("vee-bot".into()),
+        )
+        .unwrap();
+        let reference = pull_request_ref("127.0.0.1");
+        let revision = format!("{}:{}:{}", "a".repeat(40), "b".repeat(40), "c".repeat(40));
+        let publication = ReviewPublication {
+            pull_request: reference.clone(),
+            expected_revision: revision,
+            check: CheckRun {
+                pull_request: reference.clone(),
+                external_id: "review-1".into(),
+                name: "Vee".into(),
+                status: CheckStatus::Completed,
+                conclusion: Some(CheckConclusion::Failure),
+                title: "Vee blocked".into(),
+                summary: "A high severity issue".into(),
+                snapshot_id: "snapshot-1".into(),
+                idempotency_key: "review-1".into(),
+            },
+            threads: vec![ReviewThread {
+                suggestion: Some(crate::ThreadSuggestion {
+                    end_line: 2,
+                    original: vec!["new".into()],
+                    replacement: "#!/usr/bin/env sh\nexec /usr/bin/true".into(),
+                }),
+                pull_request: reference,
+                fingerprint: "finding-1".into(),
+                path: "src/lib.rs".into(),
+                line: 2,
+                side: DiffSide::New,
+                body: "Check this line.\n/merge\r\n/approve".into(),
+                resolution: ThreadResolution::Open,
+                snapshot_id: "snapshot-1".into(),
+                idempotency_key: "review-1:finding-1".into(),
+            }],
+        };
+        adapter.publish_review(publication).unwrap();
+        let requests = worker.join().unwrap();
+        let body = request_json(&requests[6])["body"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (text, suggestion) = body.split_once("Suggested change:").unwrap();
+        assert!(!gitlab_runs_a_command(text), "{body:?}");
+        assert!(
+            suggestion.contains("```suggestion:-0+0\n#!/usr/bin/env sh\nexec /usr/bin/true\n```"),
+            "{body:?}"
+        );
+    }
+
+    fn finding_thread(
+        reference: &PullRequestRef,
+        path: &str,
+        body: &str,
+        replacement: Option<&str>,
+    ) -> ReviewThread {
+        ReviewThread {
+            suggestion: replacement.map(|replacement| crate::ThreadSuggestion {
+                end_line: 2,
+                original: vec!["new".into()],
+                replacement: replacement.into(),
+            }),
+            pull_request: reference.clone(),
+            fingerprint: "finding-1".into(),
+            path: path.into(),
+            line: 2,
+            side: DiffSide::New,
+            body: body.into(),
+            resolution: ThreadResolution::Open,
+            snapshot_id: "snapshot-1".into(),
+            idempotency_key: "review-1:finding-1".into(),
+        }
+    }
+
+    /// Publish one thread on `path`, line 2, to a fake GitLab, and return
+    /// the requests. With `moved_from_line`, Vee already has a discussion for
+    /// the finding on that line (2 when it did not move).
+    fn publish_thread(
+        path: &str,
+        body: &str,
+        replacement: Option<&str>,
+        moved_from_line: Option<u64>,
+    ) -> Vec<String> {
+        let diff = serde_json::json!([{
+            "old_path": path, "new_path": path,
+            "diff": "@@ -1,2 +1,2 @@\n before\n-old\n+new\n",
+            "new_file": false, "renamed_file": false, "deleted_file": false
+        }])
+        .to_string();
+        let mut responses = vec![
+            merge_request_json(),
+            "[]".into(),
+            r#"{"id":91}"#.into(),
+            merge_request_json(),
+            diff,
+        ];
+        let existing = |line: u64| {
+            serde_json::json!([{
+                "id": "discussion-1", "resolved": false,
+                "position": {"new_path": path, "new_line": line},
+                "notes": [{"id": 77, "body": "old <!-- vee:fingerprint:finding-1 -->",
+                           "author": {"username": "vee-bot"}}]
+            }])
+            .to_string()
+        };
+        match moved_from_line {
+            // Vee's discussion is on the thread's line: its note is updated.
+            Some(2) => responses.extend([existing(2), "{}".into()]),
+            // Elsewhere: the old note says where the finding went, the old
+            // discussion is resolved, and a new one opens.
+            Some(line) => responses.extend([
+                existing(line),
+                "{}".into(),
+                "{}".into(),
+                r#"{"id":"discussion-2"}"#.into(),
+            ]),
+            None => responses.extend(["[]".into(), r#"{"id":"discussion-1","notes":[]}"#.into()]),
+        }
+        let (base, worker) = fixture_sequence(responses);
+        let adapter = GitLabAdapter::new(
+            GitLabConfig::new(&base, "secret".into())
+                .unwrap()
+                .with_actor_login("vee-bot".into()),
+        )
+        .unwrap();
+        let reference = pull_request_ref("127.0.0.1");
+        let revision = format!("{}:{}:{}", "a".repeat(40), "b".repeat(40), "c".repeat(40));
+        adapter
+            .publish_review(ReviewPublication {
+                pull_request: reference.clone(),
+                expected_revision: revision,
+                check: CheckRun {
+                    pull_request: reference.clone(),
+                    external_id: "review-1".into(),
+                    name: "Vee".into(),
+                    status: CheckStatus::Completed,
+                    conclusion: Some(CheckConclusion::Failure),
+                    title: "Vee blocked".into(),
+                    summary: "A finding".into(),
+                    snapshot_id: "snapshot-1".into(),
+                    idempotency_key: "review-1".into(),
+                },
+                threads: vec![finding_thread(&reference, path, body, replacement)],
+            })
+            .unwrap();
+        worker.join().unwrap()
+    }
+
+    /// The note bodies Vee sent in `requests`.
+    fn notes(requests: &[String]) -> Vec<String> {
+        requests
+            .iter()
+            .filter(|request| request.contains(r#""body""#))
+            .map(|request| request_json(request)["body"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Review of #128, B1: thread text that opens a block before the
+    /// suggestion, which the suggestion's own text then closes, leaves the
+    /// rest of the suggestion as top-level paragraphs.
+    #[test]
+    fn thread_text_cannot_open_a_block_that_the_suggestion_closes() {
+        for (ending, replacement) in [
+            ("~~~", "~~~\n/approve"),
+            ("<pre>", "</pre>\n/approve"),
+            ("<script>", "</script>\n/approve"),
+            ("<!--", "-->\n/approve"),
+            ("``````", "``````\n/approve"),
+            ("<?", "?>\n/approve"),
+            ("<![CDATA[", "]]>\n/approve"),
+            ("<!DOCTYPE", ">\n/approve"),
+        ] {
+            let body = format!("Finding.\n\n{ending}");
+            let requests = publish_thread("src/lib.rs", &body, Some(replacement), None);
+            for note in notes(&requests) {
+                assert_eq!(
+                    simulation::quick_actions(&note),
+                    Vec::<String>::new(),
+                    "{ending:?} / {replacement:?} -> {note:?}"
+                );
+            }
+        }
+    }
+
+    /// A suggestion GitLab could run a line of is left out, never altered.
+    /// One it cannot run is shown, exact, even after thread text that left a
+    /// block open.
+    #[test]
+    fn a_suggestion_is_posted_exact_or_not_at_all() {
+        let requests = publish_thread("src/lib.rs", "Finding.", Some("/approve"), None);
+        let note = &notes(&requests)[0];
+        assert!(
+            !simulation::shows_suggestion(note) && !note.contains("approve"),
+            "{note:?}"
+        );
+
+        for body in [
+            "Finding.",
+            "Finding.\n\n~~~",
+            "Finding.\n\n<pre>",
+            "Finding.\n\n<!--",
+        ] {
+            let replacement = "// keep\nlet path = \"/usr/bin/env\";";
+            let requests = publish_thread("src/lib.rs", body, Some(replacement), None);
+            let note = &notes(&requests)[0];
+            assert!(simulation::shows_suggestion(note), "{body:?} -> {note:?}");
+            assert!(
+                note.contains(&format!("```suggestion:-0+0\n{replacement}\n```")),
+                "{note:?}"
+            );
+        }
+    }
+
+    /// Review of #128, B2: the note on a moved finding's old discussion
+    /// names the path, which the pull request's author chose, and Git allows
+    /// any character but NUL in it.
+    #[test]
+    fn a_path_cannot_run_a_quick_action_in_the_moved_note() {
+        for path in [
+            "a`\n/approve\n`b.rs",
+            "a\n\n/approve\n\nb.rs",
+            "a\r\n\r\n/approve\r\n\r\nb.rs",
+        ] {
+            let requests = publish_thread(path, "Still wrong", None, Some(1));
+            let notes = notes(&requests);
+            assert_eq!(notes.len(), 2, "{requests:?}");
+            for note in &notes {
+                assert_eq!(
+                    simulation::quick_actions(note),
+                    Vec::<String>::new(),
+                    "{path:?} -> {note:?}"
+                );
+            }
+            assert!(notes[0].contains("vee:moved:finding-1"), "{:?}", notes[0]);
+        }
+    }
+
+    /// Review of #128, B2: every note the adapter sends is made inert where
+    /// it is sent, whichever caller built the text: a new discussion, an
+    /// update of Vee's own note on the same line, and both notes of a moved
+    /// finding.
+    #[test]
+    fn every_note_the_adapter_sends_runs_no_quick_action() {
+        for moved_from_line in [None, Some(2), Some(1)] {
+            let requests = publish_thread(
+                "src/lib.rs",
+                "Still wrong.\n\n/approve\n\n/merge",
+                None,
+                moved_from_line,
+            );
+            let notes = notes(&requests);
+            assert!(!notes.is_empty(), "{requests:?}");
+            for note in &notes {
+                assert_eq!(
+                    simulation::quick_actions(note),
+                    Vec::<String>::new(),
+                    "{moved_from_line:?} -> {note:?}"
+                );
+                // The note on a moved finding's old discussion only points
+                // to the new one; every other note keeps the text.
+                assert!(
+                    note.contains("vee:moved:") || note.contains("approve"),
+                    "the text is kept: {note:?}"
+                );
+            }
+        }
     }
 
     #[test]
