@@ -51,6 +51,12 @@ With `body`, on GitHub and GitLab:
     and their forms) with a zero-width space, so merging closes no issue;
   - puts a zero-width space before a line's leading `/`, so GitLab runs no
     quick action as Vee's account.
+  Hosts decode character references before they look for any of these, so
+  Vee first decodes them too (`&#99;loses`, `&commat;user`, `&sol;merge`,
+  hex, padded, without the semicolon, and nested such as `&amp;#99;`) and
+  checks the text a reader sees. `&lt;` and `&gt;` stay escaped. A
+  reference nested more than eight deep is not decoded; a zero-width space
+  after its `&` keeps any host from decoding it.
   The title gets the same treatment.
 - **A superseded run writes nothing.** After drafting, Vee reads the
   pull request again. If its head is no longer the head Vee reviewed, Vee
