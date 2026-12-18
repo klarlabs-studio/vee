@@ -111,6 +111,16 @@ change configuration and output contracts.
 
 ### Fixed
 
+- Text Vee posts but did not write can no longer run a GitLab quick action
+  (`/merge`, `/approve`, `/assign_reviewer`) as Vee. Before, only the
+  drafted description was guarded. Answers, fix summaries, finding
+  rationales, resolution reasons and the walkthrough's drafted
+  description were not. Vee now puts a zero-width space before every `/`
+  that starts a line, after any line break, list or quote marker, in code
+  blocks, and however the text spells the slash with character
+  references. The GitLab adapter also applies this to every note, reply
+  and description it writes. In threads and the walkthrough, `@`
+  mentions no longer notify anyone either (ADR 0077, #127).
 - A review whose reviewers were `context_limited` is no longer incomplete
   when every changed file reached a reviewer as source or diff. Trimmed
   supplemental or full-file context made large changes end incomplete

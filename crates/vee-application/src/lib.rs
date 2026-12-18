@@ -33,6 +33,7 @@ mod operator_pins;
 pub mod ownership;
 pub mod packs;
 pub mod patch_sandbox;
+mod posted_text;
 pub mod pr_body;
 pub mod pr_commands;
 pub mod pr_description;

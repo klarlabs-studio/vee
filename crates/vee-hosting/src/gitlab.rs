@@ -347,8 +347,14 @@ impl GitLabAdapter {
         let marker = format!("<!-- vee:fingerprint:{} -->", thread.fingerprint);
         let body = format!(
             "{}\n\n{}\n<!-- vee:idempotency:{} -->",
+            // The thread's text must not run a quick action as Vee (ADR
+            // 0077). The suggestion is a code block GitLab never runs, and
+            // applying it must give the exact code.
             thread
-                .body_with_suggestion(SuggestionStyle::GitLab)
+                .with_suggestion(
+                    &crate::inert_quick_actions(&thread.body),
+                    SuggestionStyle::GitLab
+                )
                 .replace("<!-- vee:fingerprint:", "&lt;!-- vee:fingerprint:"),
             marker,
             thread.idempotency_key
@@ -1572,6 +1578,84 @@ mod tests {
         ));
         assert!(requests[6].contains("position_type"));
         assert!(requests[6].contains(&format!("\"start_sha\":\"{}\"", "b".repeat(40))));
+    }
+
+    /// Issue #127: a line of a thread's text that GitLab would run as a quick
+    /// action, as GitLab reads a note: `\r` removed, a `/` starting a line.
+    fn gitlab_runs_a_command(text: &str) -> bool {
+        text.replace('\r', "")
+            .lines()
+            .any(|line| line.starts_with('/'))
+    }
+
+    /// The JSON body of a recorded request.
+    fn request_json(request: &str) -> serde_json::Value {
+        serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn gitlab_thread_text_runs_no_quick_action_and_its_suggestion_stays_exact() {
+        let diff = r#"[{"old_path":"src/lib.rs","new_path":"src/lib.rs","diff":"@@ -1,2 +1,2 @@\n before\n-old\n+new\n","new_file":false,"renamed_file":false,"deleted_file":false}]"#.to_string();
+        let (base, worker) = fixture_sequence(vec![
+            merge_request_json(),
+            "[]".into(),
+            r#"{"id":91}"#.into(),
+            merge_request_json(),
+            diff,
+            "[]".into(),
+            r#"{"id":"discussion-1","notes":[]}"#.into(),
+        ]);
+        let adapter = GitLabAdapter::new(
+            GitLabConfig::new(&base, "secret".into())
+                .unwrap()
+                .with_actor_login("vee-bot".into()),
+        )
+        .unwrap();
+        let reference = pull_request_ref("127.0.0.1");
+        let revision = format!("{}:{}:{}", "a".repeat(40), "b".repeat(40), "c".repeat(40));
+        let publication = ReviewPublication {
+            pull_request: reference.clone(),
+            expected_revision: revision,
+            check: CheckRun {
+                pull_request: reference.clone(),
+                external_id: "review-1".into(),
+                name: "Vee".into(),
+                status: CheckStatus::Completed,
+                conclusion: Some(CheckConclusion::Failure),
+                title: "Vee blocked".into(),
+                summary: "A high severity issue".into(),
+                snapshot_id: "snapshot-1".into(),
+                idempotency_key: "review-1".into(),
+            },
+            threads: vec![ReviewThread {
+                suggestion: Some(crate::ThreadSuggestion {
+                    end_line: 2,
+                    original: vec!["new".into()],
+                    replacement: "#!/usr/bin/env sh\n/usr/bin/true".into(),
+                }),
+                pull_request: reference,
+                fingerprint: "finding-1".into(),
+                path: "src/lib.rs".into(),
+                line: 2,
+                side: DiffSide::New,
+                body: "Check this line.\n/merge\r\n/approve".into(),
+                resolution: ThreadResolution::Open,
+                snapshot_id: "snapshot-1".into(),
+                idempotency_key: "review-1:finding-1".into(),
+            }],
+        };
+        adapter.publish_review(publication).unwrap();
+        let requests = worker.join().unwrap();
+        let body = request_json(&requests[6])["body"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let (text, suggestion) = body.split_once("Suggested change:").unwrap();
+        assert!(!gitlab_runs_a_command(text), "{body:?}");
+        assert!(
+            suggestion.contains("```suggestion:-0+0\n#!/usr/bin/env sh\n/usr/bin/true\n```"),
+            "{body:?}"
+        );
     }
 
     #[test]

@@ -220,7 +220,7 @@ impl GitLabAdapter {
         let created = self.send_json(
             Method::POST,
             self.project_path(pull_request, "/discussions")?,
-            Some(serde_json::json!({ "body": body })),
+            Some(serde_json::json!({ "body": crate::inert_quick_actions(body) })),
             "posting a GitLab comment",
         )?;
         let discussion = text(&created, "/id");
@@ -461,7 +461,7 @@ impl PullRequestConversationProvider for GitLabAdapter {
                 let note = self.send_json(
                     Method::POST,
                     self.project_path(pull_request, &format!("/discussions/{discussion}/notes"))?,
-                    Some(serde_json::json!({ "body": body })),
+                    Some(serde_json::json!({ "body": crate::inert_quick_actions(body) })),
                     "replying in a GitLab discussion",
                 )?;
                 note.get("id")
@@ -724,7 +724,12 @@ impl PullRequestConversationProvider for GitLabAdapter {
         body: &str,
     ) -> Result<(), HostingError> {
         let (discussion, note) = split_comment_id(comment_id)?;
-        self.put_note(pull_request, discussion, note, body)
+        self.put_note(
+            pull_request,
+            discussion,
+            note,
+            &crate::inert_quick_actions(body),
+        )
     }
 
     fn pull_request_text(
@@ -751,12 +756,16 @@ impl PullRequestConversationProvider for GitLabAdapter {
             fields.insert("title".into(), title.clone().into());
         }
         if let Some(body) = &update.body {
+            // GitLab runs quick actions in a description Vee saves as Vee,
+            // including lines the author wrote, which GitLab left in place
+            // when the author could not run them (ADR 0077).
+            let body = crate::inert_quick_actions(body);
             if body.chars().count() > MAX_DESCRIPTION_CHARS {
                 return Err(HostingError::InvalidResponse(
                     "description exceeds GitLab's limit".into(),
                 ));
             }
-            fields.insert("description".into(), body.clone().into());
+            fields.insert("description".into(), body.into());
         }
         if fields.is_empty() {
             return Ok(());
@@ -949,6 +958,79 @@ mod tests {
         let put = requests.iter().find(|r| r.starts_with("PUT")).unwrap();
         assert!(put.contains(r#""description":"Body""#), "{put}");
         assert!(put.contains(r#""title":"Add caching""#), "{put}");
+    }
+
+    /// Issue #127: whatever text Vee hands the adapter, no note, reply,
+    /// approval note or description it writes starts a line with `/`, as
+    /// GitLab reads it (`\r` removed), so none runs a quick action as Vee.
+    #[test]
+    fn nothing_vee_writes_runs_a_quick_action() {
+        let runs = |text: &str| {
+            text.replace('\r', "")
+                .lines()
+                .any(|line| line.starts_with('/'))
+        };
+        let written = |request: &str, field: &str| {
+            let json: Value =
+                serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+            json[field].as_str().unwrap().to_owned()
+        };
+        let text = "Fine.\n/merge\r\n/approve\r/assign_reviewer @mallory\n\n/close";
+        let (adapter, requests) = fake(vec![
+            ("POST", "/merge_requests/7/approve", "{}".into()),
+            ("POST", "/merge_requests/7/unapprove", "{}".into()),
+            (
+                "POST",
+                "/merge_requests/7/discussions",
+                r#"{"id": "d9", "notes": [{"id": 90}]}"#.into(),
+            ),
+            ("POST", "/discussions/d2/notes", r#"{"id": 91}"#.into()),
+            ("PUT", "/discussions/d2/notes/91", "{}".into()),
+            ("PUT", "/merge_requests/7", "{}".into()),
+        ]);
+        let pull_request = merge_request();
+        adapter
+            .reply(&pull_request, &ReplyTarget::Conversation, text)
+            .unwrap();
+        adapter
+            .reply(
+                &pull_request,
+                &ReplyTarget::Thread {
+                    comment_id: "d2:2".into(),
+                },
+                text,
+            )
+            .unwrap();
+        adapter.edit_comment(&pull_request, "d2:91", text).unwrap();
+        adapter.approve(&pull_request, "h2", text).unwrap();
+        adapter
+            .dismiss_approval(&pull_request, "approval", text)
+            .unwrap();
+        adapter
+            .update_pull_request_text(
+                &pull_request,
+                &PullRequestTextUpdate {
+                    title: None,
+                    body: Some(format!("Author text\n{text}")),
+                },
+            )
+            .unwrap();
+        let requests = requests.lock().unwrap();
+        let mut checked = 0;
+        for request in requests.iter() {
+            let field = if request.contains(r#""description""#) {
+                "description"
+            } else if request.contains(r#""body""#) {
+                "body"
+            } else {
+                continue;
+            };
+            let sent = written(request, field);
+            assert!(!runs(&sent), "{field}: {sent:?}");
+            assert!(sent.contains("merge"), "the text is kept: {sent:?}");
+            checked += 1;
+        }
+        assert_eq!(checked, 6, "{requests:?}");
     }
 
     #[test]

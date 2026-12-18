@@ -19,12 +19,15 @@ pub mod gerrit;
 pub mod gitea;
 pub mod github;
 pub mod gitlab;
+mod quick_actions;
 pub mod trackers;
+
 pub use conversation::{
     Approval, ConversationComment, ConversationKind, OpenPullRequest,
     PullRequestConversationProvider, PullRequestOrigin, PullRequestReview, PullRequestSummary,
     PullRequestText, PullRequestTextUpdate, Reaction, ReplyTarget, RepositoryPermission,
 };
+pub use quick_actions::inert_quick_actions;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
@@ -366,13 +369,18 @@ impl ThreadSuggestion {
 impl ReviewThread {
     /// The thread's text followed by its suggestion, if it has one.
     pub fn body_with_suggestion(&self, style: SuggestionStyle) -> String {
+        self.with_suggestion(&self.body, style)
+    }
+
+    /// `text` in place of the thread's text, followed by its suggestion, if
+    /// it has one. The suggestion is Vee's own code block and stays exact.
+    pub fn with_suggestion(&self, text: &str, style: SuggestionStyle) -> String {
         match &self.suggestion {
             Some(suggestion) => format!(
-                "{}\n\nSuggested change:\n\n{}",
-                self.body,
+                "{text}\n\nSuggested change:\n\n{}",
                 suggestion.markdown(self.line, style)
             ),
-            None => self.body.clone(),
+            None => text.to_owned(),
         }
     }
 

@@ -856,15 +856,8 @@ fn outcome(command: Option<&Command>, outcome: &str, message: impl Into<String>)
     }
 }
 
-/// Keep text Vee posts from carrying Vee's markers or notifying people,
-/// however the text spells them with character references.
-fn neutralize(text: &str) -> String {
-    crate::pr_body::inert_references(
-        &crate::pr_body::decode_references(text)
-            .replace("<!-- vee:", "&lt;!-- vee:")
-            .replace('@', "@\u{200b}"),
-    )
-}
+// Text Vee posts but did not write goes through one neutralizer (ADR 0077).
+use crate::posted_text::neutralize;
 
 fn short(oid: &str) -> &str {
     &oid[..oid.len().min(12)]

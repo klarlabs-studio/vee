@@ -169,7 +169,7 @@ pub fn finding_thread(
             finding.severity,
             finding.category,
             finding.confidence.unwrap_or(0),
-            finding.rationale,
+            crate::posted_text::neutralize(&finding.rationale),
             sources_line(&finding.sources),
             finding.id,
             snapshot_id
@@ -265,7 +265,9 @@ pub fn build_resolved_hosting_threads(
                 side: DiffSide::New,
                 body: format!(
                     "**Resolved finding**\n\n{}\n\nVee finding `{}` · previously reviewed snapshot `{}`",
-                    record.status_reason.as_deref().unwrap_or("Marked resolved locally"),
+                    crate::posted_text::neutralize(
+                        record.status_reason.as_deref().unwrap_or("Marked resolved locally")
+                    ),
                     finding.id,
                     snapshot_id
                 ),
@@ -790,6 +792,35 @@ mod tests {
             resolution,
             snapshot_id: "sha256:snapshot".into(),
             idempotency_key: format!("key:{fingerprint}"),
+        }
+    }
+
+    /// Issue #127: a finding's rationale and a resolution's reason are text
+    /// Vee did not write. Posted in a thread, they run no GitLab quick action
+    /// and notify nobody.
+    #[test]
+    fn thread_text_vee_did_not_write_runs_no_quick_action_and_mentions_nobody() {
+        use crate::posted_text::{live_quick_action, QUICK_ACTION_SPELLINGS};
+        for spelling in QUICK_ACTION_SPELLINGS {
+            let mut reported = finding("f", 10, Severity::High);
+            reported.rationale = format!("{spelling}\n@alice");
+            let body = finding_thread(&reported, "src/lib.rs", 10, &pull_request(), "s", "k").body;
+            assert_eq!(live_quick_action(&body), None, "{spelling:?} -> {body:?}");
+            assert!(!body.contains("@alice"), "{body:?}");
+
+            let mut resolved = record("r", FindingStatus::Resolved);
+            resolved.status_reason = Some(format!("{spelling}\n@alice"));
+            let threads = build_resolved_hosting_threads(
+                &[resolved],
+                &BTreeSet::new(),
+                &BTreeSet::from(["sha256:r".to_owned()]),
+                &pull_request(),
+                "review",
+                "s",
+            );
+            let body = &threads[0].body;
+            assert_eq!(live_quick_action(body), None, "{spelling:?} -> {body:?}");
+            assert!(!body.contains("@alice"), "{body:?}");
         }
     }
 
