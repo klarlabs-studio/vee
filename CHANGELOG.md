@@ -6,6 +6,30 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Operator pins for credential targets
+
+- The pins that decide where a cloud credential may go can now come from
+  CLI flags (`--azure-openai-endpoint`, `--vertex-project`,
+  `--vertex-project-number`, `--bedrock-region`, `--openai-endpoint`), the
+  environment, `pins:` in the user config, or the GitHub Action's inputs of
+  the same names. A flag wins over the environment, and the environment
+  over the user config. `.vee.yaml` cannot set them, and a review whose
+  provider names another target fails before any request (ADR 0074).
+- **Breaking:** `OPENAI_API_KEY` goes to a server other than
+  `api.openai.com` or loopback only when the operator pins it with
+  `--openai-endpoint`, `VEE_OPENAI_ENDPOINT` or `pins.openai_endpoint`.
+- `--bedrock-region` (or `VEE_BEDROCK_REGION`, `pins.bedrock_region`)
+  keeps Bedrock reviews in one region.
+- `vee init --provider vertex-api`, `azure-openai` and `bedrock` take the
+  project, resource and region from the same pins, so
+  `vee init --provider vertex-api --vertex-project <id>` or
+  `pins.vertex_project` alone is enough.
+- A review resolves the pins once, as it starts, and sends every request
+  with that checked snapshot.
+- When `VEE_CONFIG` names a missing file, a review that needs the pins
+  (Azure, Vertex, `OPENAI_API_KEY` or Bedrock) is refused instead of
+  running without them; an unreadable user config is an error.
+
 ### Vertex AI reviews longer than an hour
 
 - With `VEE_VERTEX_TOKEN_FROM_GCLOUD=true`, Vee mints
@@ -93,6 +117,13 @@ change configuration and output contracts.
   (`&#99;loses #12`, `&commat;user`, `&amp;#64;user`). Vee decodes numeric,
   hex and named references, nested ones included, before it neutralizes
   the text (#111).
+- TypeScript semantic impact no longer falls back to lexical matches, and
+  marks coverage incomplete, because tsserver started slowly. Starting the
+  server and loading a project took longer than the first query's own time
+  limit on cold or busy machines (Windows CI runners in particular), so
+  that query timed out. Vee now waits for the project to load, bounded by
+  the total time limit, before it times a reference or definition query
+  (#116).
 - A commit or commit-range review of a change that adds, moves or removes a
   submodule pointer is no longer incomplete. The commit capture recorded the
   pointer as a deleted file, so no reviewer received it and the default

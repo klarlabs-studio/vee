@@ -38,6 +38,11 @@ pub fn user_config_location() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("VEE_CONFIG") {
         return Some(PathBuf::from(path));
     }
+    default_user_config_location()
+}
+
+/// The user config's location when `$VEE_CONFIG` is not set.
+fn default_user_config_location() -> Option<PathBuf> {
     // This crate's own tests never read the developer's configuration.
     if cfg!(test) {
         return None;
@@ -49,6 +54,56 @@ pub fn user_config_location() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
     base.map(|path| path.join("vee").join("config.yaml"))
+}
+
+/// Where the operator's pins come from (ADR 0074).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PinsUserConfig {
+    /// The user config to read.
+    Present(PathBuf),
+    /// No `$VEE_CONFIG` and no user config at the default location.
+    Absent,
+    /// `$VEE_CONFIG` names a file that does not exist. `vee init` may still
+    /// write it, so this is no error by itself; a request that depends on
+    /// the pins refuses it instead of going without them.
+    Missing(PathBuf),
+}
+
+/// The user config the operator's pins come from (ADR 0074).
+pub(crate) fn pins_user_config() -> Result<PinsUserConfig, String> {
+    pins_user_config_from(
+        std::env::var_os("VEE_CONFIG").map(PathBuf::from),
+        default_user_config_location(),
+    )
+}
+
+/// `explicit` (`$VEE_CONFIG`) that does not exist is [`PinsUserConfig::Missing`]:
+/// a mistyped path must not drop its pins without a word. The `default`
+/// location may be absent. A path Vee cannot check, such as one in a
+/// directory it may not read, is an error, never taken for an absent file.
+pub(crate) fn pins_user_config_from(
+    explicit: Option<PathBuf>,
+    default: Option<PathBuf>,
+) -> Result<PinsUserConfig, String> {
+    let exists = |path: &Path| {
+        path.try_exists().map_err(|error| {
+            format!(
+                "cannot check the Vee user config {}: {error}",
+                path.display()
+            )
+        })
+    };
+    if let Some(path) = explicit {
+        return Ok(if exists(&path)? {
+            PinsUserConfig::Present(path)
+        } else {
+            PinsUserConfig::Missing(path)
+        });
+    }
+    match default {
+        Some(path) if exists(&path)? => Ok(PinsUserConfig::Present(path)),
+        _ => Ok(PinsUserConfig::Absent),
+    }
 }
 
 pub(crate) fn user_config_path() -> Option<PathBuf> {

@@ -224,7 +224,8 @@ itself. The pin covers the HTTP endpoint; a `cli` provider or MCP server
 that lists the token in its `env_allowlist` receives it from the
 repository's configuration, which is why fork mode refuses those. On a machine, run
 `export GOOGLE_VERTEX_ACCESS_TOKEN=$(gcloud auth print-access-token)` and
-set `GOOGLE_CLOUD_PROJECT`, then run
+pin the project (`GOOGLE_CLOUD_PROJECT`, `--vertex-project` or
+`pins.vertex_project`), then run
 `vee init --provider vertex-api --model google/gemini-2.5-pro`. The token
 lasts an hour.
 
@@ -281,10 +282,47 @@ because anyone can create such a resource. So set
 To use Microsoft Entra ID instead of a key, set `AZURE_OPENAI_ACCESS_TOKEN`
 to a token for `https://cognitiveservices.azure.com`, for example from
 `az account get-access-token --resource https://cognitiveservices.azure.com --query accessToken -o tsv`.
-Vee sends it as a bearer token. On a machine, set `AZURE_OPENAI_ENDPOINT`
-and one of the two, then run
+Vee sends it as a bearer token. On a machine, pin the resource
+(`AZURE_OPENAI_ENDPOINT`, `--azure-openai-endpoint` or
+`pins.azure_openai_endpoint`), set one of the two, then run
 `vee init --provider azure-openai --model <deployment-name>`. The model
 deployment must support structured outputs.
+
+### Pinning where credentials go
+
+A repository's `.vee.yaml` names each provider's endpoint, and a pull
+request can change it. So the operator, not the repository, pins where a
+credential may go
+([ADR 0074](../adr/0074-operator-pins-for-credential-bound-targets.md)):
+
+| Pin | Flag | Variable | User config | Action input |
+|---|---|---|---|---|
+| Azure OpenAI resource | `--azure-openai-endpoint` | `AZURE_OPENAI_ENDPOINT` | `pins.azure_openai_endpoint` | `azure-openai-endpoint` |
+| Vertex AI project | `--vertex-project` | `GOOGLE_CLOUD_PROJECT` | `pins.vertex_project` | `vertex-project` |
+| Vertex AI project number | `--vertex-project-number` | `GOOGLE_CLOUD_PROJECT_NUMBER` | `pins.vertex_project_number` | `vertex-project-number` |
+| Bedrock region | `--bedrock-region` | `VEE_BEDROCK_REGION` | `pins.bedrock_region` | `bedrock-region` |
+| `OPENAI_API_KEY` server | `--openai-endpoint` | `VEE_OPENAI_ENDPOINT` | `pins.openai_endpoint` | `openai-endpoint` |
+
+A flag wins over the variable, and the variable over the user config.
+An Action input sets the variable for the review. The Azure and Vertex
+pins are required for their credentials. `OPENAI_API_KEY` goes to
+`api.openai.com` and to loopback servers without a pin; any other server
+needs the pin. The Bedrock pin is optional and keeps reviews in one region.
+
+`.vee.yaml` cannot set pins. A review whose provider names another target
+than the pin fails before any request, and says where the pin came from.
+In the user config:
+
+```yaml
+version: 1
+pins:
+  azure_openai_endpoint: https://team.openai.azure.com
+  vertex_project: team-prod
+  bedrock_region: eu-central-1
+```
+
+Keep that file outside the repository: pins from a user config inside the
+repository under review are refused.
 
 The workflow `vee init --ci github` writes also answers commands in pull
 request comments; see [Commands in comments](#commands-in-comments).
