@@ -724,12 +724,8 @@ impl PullRequestConversationProvider for GitLabAdapter {
         body: &str,
     ) -> Result<(), HostingError> {
         let (discussion, note) = split_comment_id(comment_id)?;
-        self.put_note(
-            pull_request,
-            discussion,
-            note,
-            &crate::inert_quick_actions(body),
-        )
+        // `put_note` makes the note inert, as every note Vee sends.
+        self.put_note(pull_request, discussion, note, body)
     }
 
     fn pull_request_text(

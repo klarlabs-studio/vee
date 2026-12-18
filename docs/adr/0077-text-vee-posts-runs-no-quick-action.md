@@ -36,17 +36,24 @@ How GitLab reads a note, from its source
   command name case-insensitive.
 - A character reference (`&#47;merge`) never runs, because the match is on
   the raw text. It shows as `/merge`, though.
-- On a description, GitLab removes the commands it ran from the text and
-  leaves the rest. A command the author could not run stays in the text.
-  It runs when Vee saves the description.
+- On a description or a note, GitLab removes the commands it ran from the
+  text and leaves the rest. A command the author could not run stays in
+  the text. When someone saves the text again, current GitLab runs only
+  commands that were not already in the earlier text
+  (`execute_with_original_text`), so an author's leftover line does not
+  run when Vee saves the description. Older versions ran it again, as the
+  saving user.
+- An edited note runs the quick actions that the edit added.
 
 Older GitLab versions searched every line, not only paragraphs.
 
 ## Decision
 
 1. One guard, `vee_hosting::inert_quick_actions`, puts a zero-width space
-   before every `/` that starts a line. It reads lines more broadly than
-   GitLab does:
+   before every `/` that starts a line and is followed by a letter. Every
+   command name starts with one, so `//`, `/*` and `/1` stay as written,
+   and code samples copy as they are. The guard reads lines more broadly
+   than GitLab does:
    - after `\n`, `\r`, NEL, LINE SEPARATOR or PARAGRAPH SEPARATOR;
    - after leading whitespace, Unicode whitespace included;
    - after block-quote, list, task-list and ordered-list markers.
@@ -61,30 +68,61 @@ Older GitLab versions searched every line, not only paragraphs.
    - the walkthrough's drafted title and body.
 
    The description sanitizer uses the same guard.
-3. **GitLab adapter, a backstop.** Every note, discussion reply, note edit,
-   approval note and description the GitLab adapter writes goes through
-   the guard. This covers text that reaches the adapter by a path not
-   listed above, such as a file path with a newline in it. In a
-   description it also covers the author's own lines. Vee saves the
-   description as Vee, so they would otherwise run with Vee's rights.
+3. **GitLab adapter, every body it sends.** The guard runs inside the
+   adapter's transports: `post_note` (replies, the summary, approval
+   notes), discussion replies, `put_note` (edits, thread updates, the note
+   on a moved finding's old discussion), `create_discussion` and the
+   description update. Text cannot reach GitLab without passing it,
+   whichever caller built the text. A file path, which the pull request's
+   author chooses and which Git lets hold newlines, is one example. The
+   note on a moved finding also shows the path with control characters
+   escaped, in a code span no backtick in the name can close. Vee does not
+   reject such a path: that would let anyone stop Vee from publishing a
+   review by adding one file. In a description the guard also covers the
+   author's own lines. Current GitLab would not run them again, but older
+   versions would, as Vee.
 4. **Code blocks are neutralized too.** GitLab skips them, but where a
    block ends depends on parsing that hostile text can make Vee and GitLab
    disagree on: an unclosed fence, a `~~~` fence, indentation, or a fence
    inside a list. A zero-width space inside a model's code sample costs
    little: it is invisible, and only a line starting with `/` gets one.
-5. **Vee's suggestion blocks are not touched.** A suggestion is code that
-   a person applies, so it must stay exact. Vee writes its fence, longer
-   than any backtick run inside, so the block cannot be closed early, and
-   GitLab never searches it. The adapter guards only the thread's text
-   before the suggestion.
+5. **A suggestion is posted exact or not at all.** A suggestion is code
+   that a person applies, so the guard must not change it. When the guard
+   would change a line of it, the adapter leaves the suggestion out and
+   posts the thread without it. Otherwise the guard leaves it as it is.
+   Nothing in a note is exempt from the guard. An earlier version of this
+   decision exempted the suggestion block, on the grounds that its fence
+   cannot be closed early. That holds for the suggestion alone, but the
+   thread's text before it could open a block (`~~~`, `<pre>`, `<!--`, a
+   longer fence) that swallowed the suggestion's opening fence. Then the
+   suggestion's own text closed that block, and its remaining lines were
+   read as top-level paragraphs.
+6. **The thread's text leaves no block open.** Before the suggestion and
+   Vee's markers are appended, `disarm_open_blocks` puts a zero-width space
+   before any fence, `>>>` quote or HTML block (`<pre>`, `<script>`,
+   `<style>`, `<textarea>`, `<!--`, `<?`, `<!X`, `<![CDATA[`) that is still
+   open where the text ends. The suggestion then renders as a suggestion,
+   and the markers stay hidden. This is for rendering only. Decision 5
+   does not depend on it.
 
 ## Consequences
 
+- Tests model GitLab: comrak parses the note as GitLab Flavored Markdown,
+  only top-level paragraphs whose text starts with `/` are searched, and
+  GitLab's line pattern is applied to their raw lines. The model checks
+  every note the adapter sends, including the review's shapes that ran
+  `/approve` before this change.
+
 - No text Vee posts on GitLab can merge, approve, close, assign or label
   as Vee, however the text spells the line.
-- A model's code sample with a line starting with `/` (a path, a regular
-  expression) carries an invisible zero-width space. Copied, that line
-  has one extra character.
+- A model's code sample with a line that starts with `/` and a letter (a
+  path such as `/usr/bin`) carries an invisible zero-width space, which a
+  copy keeps. A suggestion with such a line is left out on GitLab.
+- Vee decodes character references in the text it did not write before
+  it neutralizes it, inside code spans and blocks too. A model's
+  `` `&amp;` `` then shows as `` `&` ``, and `@` in code (`@Override`,
+  `@app.route`) carries a zero-width space after it. The text reads the
+  same, but a copy of such code holds the extra character.
 - An author's description line that starts with `/` and survived GitLab's
   own pass gets a zero-width space when Vee rewrites the description. It
   reads the same.

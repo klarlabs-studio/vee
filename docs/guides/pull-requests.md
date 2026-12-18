@@ -381,12 +381,14 @@ GitLab runs a quick action such as `/merge` or `/approve` written on its
 own line, as the note's author, which here is `GL_TOKEN`'s user. Vee posts
 text it did not write: finding rationales, answers, fix summaries,
 reasons people gave, the drafted description. So Vee puts a zero-width
-space before every `/` that starts a line in any note, reply or
-description it writes on GitLab, and the line shows as text. This applies
-after list and quote markers, after any line break, and in code blocks
-too. Vee's own suggestion blocks stay exact. The guard also covers lines
-in your description that start with `/`, because Vee saves the
-description as its own user ([ADR 0077](../adr/0077-text-vee-posts-runs-no-quick-action.md)).
+space before every `/` that starts a line and is followed by a letter,
+in any note, edit, reply or description it writes on GitLab, and the line
+shows as text. This applies after list and quote markers, after any line
+break, and in code blocks too. A suggested change is posted exactly as
+written, or left out when GitLab could run one of its lines. The guard
+also covers lines in your description that start with `/`, because Vee
+saves the description as its own user
+([ADR 0077](../adr/0077-text-vee-posts-runs-no-quick-action.md)).
 
 ## What `vee ci run` does
 

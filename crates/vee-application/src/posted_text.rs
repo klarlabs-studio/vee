@@ -56,10 +56,11 @@ pub(crate) const QUICK_ACTION_SPELLINGS: &[&str] = &[
     "    /merge",
 ];
 
-/// The first line of `text` that could start a quick action as a reader sees
-/// it: after its character references are decoded, at the start of a line
-/// broken by any line break, after whitespace and Markdown list, task and
-/// block-quote markers, inside a code block or not. Broader than GitLab, by
+/// The first line of `text` that could start a quick action (a `/` and a
+/// letter) as a reader sees it: after its character references are
+/// decoded, at the start of a line broken by any line break, after
+/// whitespace and Markdown list, task and block-quote markers, inside a
+/// code block or not. Broader than GitLab, by
 /// design (ADR 0077).
 #[cfg(test)]
 pub(crate) fn live_quick_action(text: &str) -> Option<String> {
@@ -90,7 +91,8 @@ pub(crate) fn live_quick_action(text: &str) -> Option<String> {
                     break;
                 }
             }
-            rest.starts_with('/')
+            rest.strip_prefix('/')
+                .is_some_and(|name| name.starts_with(|c: char| c.is_ascii_alphabetic()))
         })
         .map(str::to_owned)
 }
@@ -116,14 +118,26 @@ mod tests {
         for spelling in QUICK_ACTION_SPELLINGS {
             assert!(live_quick_action(spelling).is_some(), "{spelling:?}");
         }
-        for harmless in ["path /a/b", "a/b", "Looks fine.", "x \u{200b}/merge"] {
+        for harmless in [
+            "path /a/b",
+            "a/b",
+            "Looks fine.",
+            "x \u{200b}/merge",
+            "// a comment",
+            "/* a comment */",
+        ] {
             assert_eq!(live_quick_action(harmless), None, "{harmless:?}");
         }
     }
 
     #[test]
     fn neutralizing_changes_only_what_it_must() {
-        let text = "See src/lib.rs and a/b.\n\nThe `@` sign.";
+        let text = "See src/lib.rs and a/b.\n\n```\n// keep\n/* this */\n```\n\nThe `@` sign.";
+        assert!(
+            !neutralize(text).contains("\u{200b}/"),
+            "{}",
+            neutralize(text)
+        );
         let posted = neutralize(text);
         assert_eq!(posted.replace('\u{200b}', ""), text);
     }

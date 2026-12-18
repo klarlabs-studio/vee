@@ -27,7 +27,7 @@ pub use conversation::{
     PullRequestConversationProvider, PullRequestOrigin, PullRequestReview, PullRequestSummary,
     PullRequestText, PullRequestTextUpdate, Reaction, ReplyTarget, RepositoryPermission,
 };
-pub use quick_actions::inert_quick_actions;
+pub use quick_actions::{could_run_quick_action, disarm_open_blocks, inert_quick_actions};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(deny_unknown_fields)]
@@ -369,18 +369,13 @@ impl ThreadSuggestion {
 impl ReviewThread {
     /// The thread's text followed by its suggestion, if it has one.
     pub fn body_with_suggestion(&self, style: SuggestionStyle) -> String {
-        self.with_suggestion(&self.body, style)
-    }
-
-    /// `text` in place of the thread's text, followed by its suggestion, if
-    /// it has one. The suggestion is Vee's own code block and stays exact.
-    pub fn with_suggestion(&self, text: &str, style: SuggestionStyle) -> String {
         match &self.suggestion {
             Some(suggestion) => format!(
-                "{text}\n\nSuggested change:\n\n{}",
+                "{}\n\nSuggested change:\n\n{}",
+                self.body,
                 suggestion.markdown(self.line, style)
             ),
-            None => text.to_owned(),
+            None => self.body.clone(),
         }
     }
 

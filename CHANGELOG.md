@@ -118,9 +118,15 @@ change configuration and output contracts.
   description were not. Vee now puts a zero-width space before every `/`
   that starts a line, after any line break, list or quote marker, in code
   blocks, and however the text spells the slash with character
-  references. The GitLab adapter also applies this to every note, reply
-  and description it writes. In threads and the walkthrough, `@`
-  mentions no longer notify anyone either (ADR 0077, #127).
+  references. Only a `/` followed by a letter is changed, so `//` and
+  `/*` in code stay as they are. The GitLab adapter applies the same
+  guard to every note, edit, reply and description it sends. A thread's
+  suggestion is posted exactly as written, or left out when GitLab could
+  run a line of it. A block the thread's text leaves open is closed off
+  before the suggestion. In threads and the walkthrough, `@` mentions no
+  longer notify anyone either. Character references in such text are
+  decoded, inside code too, so `@` in code carries an invisible
+  zero-width space (ADR 0077, #127).
 - A review whose reviewers were `context_limited` is no longer incomplete
   when every changed file reached a reviewer as source or diff. Trimmed
   supplemental or full-file context made large changes end incomplete
