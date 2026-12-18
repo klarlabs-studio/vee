@@ -743,10 +743,14 @@ pub fn run_review_with_provider_and_selection_context(
                     serde_json::json!({"path":path,"base_content":null,"content":null,"changed_line_ranges":changed_line_ranges,"diff":diff,"note":"bounded unified diff with 40 lines of surrounding context; unchanged file content omitted","truncated":false,"classification":"untrusted_repository_source"})
                 }
                 crate::context_budget::ContextChoice::Omit => {
-                    // A file whose diff alone is over the per-file limit
-                    // could never fit; otherwise the total ran out.
+                    // Both the file and its bounded diff (whose own cap is
+                    // the same per-file limit) were over the per-file limit,
+                    // so it could never fit; otherwise the total ran out.
                     omissions.changed(if cost.diff.is_none() && cost.full.is_none() {
-                        file_bytes_limit(&config.review)
+                        format!(
+                            "{}, file and bounded diff",
+                            file_bytes_limit(&config.review)
+                        )
                     } else {
                         total_bytes_limit(&config.review)
                     });

@@ -40,12 +40,24 @@ lists the ones that did not in `unreviewed_paths`, and lets
 3. A `context_limited` reviewer outcome carries a `detail` that says how
    many changed and supplemental files were left out, and which limits or
    causes did it. For example: `omitted 1 changed file and 1 supplemental
-   context file: max_context_file_bytes (1024 bytes)`.
+   context file: max_context_file_bytes (1024 bytes), file and bounded
+   diff`.
 
 ## Consequences
 
 - A large change whose every changed hunk was sent is a complete review.
   Its findings decide the gate.
+- Coverage is judged across all reviewers together, not per reviewer.
+  `unreviewed_paths` lists the changed files that reached no reviewer, so
+  a required reviewer that did not receive file X no longer makes the
+  review incomplete when another reviewer received X. Before, that
+  reviewer's `context_limited` made the review incomplete. A team that
+  needs every required reviewer to read every changed file cannot express
+  that today. It would need a per-reviewer coverage rule.
+- This does not by itself complete a change too large for the budgets:
+  changed files that went out neither whole nor as a diff still leave the
+  review `incomplete` under the default `on_unreviewed: block`. Splitting
+  such a change across requests is the open part of issue #120.
 - A review that did leave changed files unread is still `incomplete` by
   default, and now says exactly which files.
 - Findings are kept either way, and `blocking_findings` lists those that

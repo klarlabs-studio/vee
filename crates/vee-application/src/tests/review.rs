@@ -863,6 +863,12 @@ fn an_incomplete_review_names_the_changed_files_no_reviewer_received() {
         detail.contains("1 changed file") && detail.contains("1 supplemental context file"),
         "{detail:?}"
     );
+    // src/big.rs went out neither whole nor as a diff: both were over the
+    // per-file limit, and the detail says so.
+    assert!(
+        detail.contains("max_context_file_bytes (1024 bytes), file and bounded diff"),
+        "{detail:?}"
+    );
     assert!(!review.analysis_complete);
     assert_eq!(review.unreviewed_paths, ["src/big.rs"]);
     assert_eq!(review.gate.status, GateStatus::Incomplete);
