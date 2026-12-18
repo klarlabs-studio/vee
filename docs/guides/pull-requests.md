@@ -470,7 +470,11 @@ It is opt-in: `vee init --ci` does not turn it on. `--describe` alone, or
   - a line starting with `/` is not a GitLab quick action.
 
   These hold however the text spells them with HTML character references,
-  such as `&#99;loses #12` or `&commat;user`.
+  such as `&#99;loses #12` or `&commat;user`. To get there, Vee decodes
+  the drafted text's character references, inside code spans too, so a
+  model's `` `&amp;` `` shows as `` `&` ``. Like HTML, it decodes the legacy
+  names `amp`, `lt`, `gt` and `quot` without a semicolon, a little more
+  often than CommonMark does (`&amplifier` shows as `&lifier`).
 - If the pull request gets a new head while Vee drafts, Vee leaves the
   description to the run for the new head.
 

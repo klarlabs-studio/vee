@@ -221,10 +221,13 @@ pub(crate) fn sanitize(text: &str) -> String {
 /// what is left is made inert instead (see [`inert_references`]).
 const MAX_REFERENCE_DEPTH: usize = 8;
 
-/// Named character references whose value is ASCII: the only names that can
-/// spell a closing keyword, a mention, a marker or a quick action once a host
-/// decodes them. Every other HTML name decodes to a character outside ASCII.
-const ASCII_NAMED_REFERENCES: &[(&str, &str)] = &[
+/// Named character references whose value is significant (see
+/// [`significant`]): the only names that can spell a closing keyword, a
+/// mention, a marker or a quick action once a host decodes them. These are
+/// the names with an ASCII value, and the dotless and dotted I, which some
+/// matchers fold to `i`. Every other HTML name decodes to a character that
+/// is not significant.
+const SIGNIFICANT_NAMED_REFERENCES: &[(&str, &str)] = &[
     ("Tab", "\t"),
     ("NewLine", "\n"),
     ("excl", "!"),
@@ -271,6 +274,9 @@ const ASCII_NAMED_REFERENCES: &[(&str, &str)] = &[
     ("rcub", "}"),
     ("rbrace", "}"),
     ("fjlig", "fj"),
+    ("imath", "\u{131}"),
+    ("inodot", "\u{131}"),
+    ("Idot", "\u{130}"),
 ];
 
 /// Names HTML also decodes without the closing semicolon (its legacy
@@ -336,7 +342,7 @@ fn reference(text: &str) -> Option<(usize, &str, String)> {
         .unwrap_or(body.len());
     let name = &body[..name_length];
     if body[name_length..].starts_with(';') {
-        if let Some((_, value)) = ASCII_NAMED_REFERENCES
+        if let Some((_, value)) = SIGNIFICANT_NAMED_REFERENCES
             .iter()
             .find(|(known, _)| *known == name)
         {
@@ -350,7 +356,7 @@ fn reference(text: &str) -> Option<(usize, &str, String)> {
         .filter(|legacy| name.starts_with(*legacy))
         .max_by_key(|legacy| legacy.len())
         .and_then(|legacy| {
-            ASCII_NAMED_REFERENCES
+            SIGNIFICANT_NAMED_REFERENCES
                 .iter()
                 .find(|(known, _)| known == legacy)
                 .map(|(_, value)| {
@@ -582,6 +588,9 @@ mod tests {
             ("lt", "<"),
             ("gt", ">"),
             ("excl", "!"),
+            ("imath", "\u{131}"),
+            ("inodot", "\u{131}"),
+            ("Idot", "\u{130}"),
         ];
         let mut current = text.to_owned();
         for _ in 0..64 {
@@ -777,6 +786,10 @@ mod tests {
             "\u{130}mplements #2",
             "\u{131}mplements #2",
             "&#304;mplements #2",
+            "&imath;mplements #2",
+            "&inodot;mplements #2",
+            "&Idot;mplements #2",
+            "f&amp;imath;xes #3",
         ] {
             assert_inert(phrase);
         }
