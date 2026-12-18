@@ -446,6 +446,8 @@ pub(crate) struct PreparedReviewer {
     pub(crate) model: Option<String>,
     pub(crate) provider_version: Option<String>,
     pub(crate) context_limited: bool,
+    /// What the request left out, for the reviewer outcome.
+    pub(crate) context_omissions: Option<String>,
     pub(crate) cache_key: Option<String>,
     pub(crate) cache_hit: bool,
     pub(crate) request: ProviderRequest,

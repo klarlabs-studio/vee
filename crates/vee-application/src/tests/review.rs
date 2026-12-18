@@ -905,6 +905,142 @@ fn reviewer_receives_go_shared_dependency_context_from_the_snapshot() {
         .any(|analyzer| analyzer["id"] == "local-go-imports" && analyzer["status"] == "used"));
 }
 
+/// A provider that reports one blocking finding on `src/lib.rs:1`.
+struct OneFindingProvider;
+impl ReviewProvider for OneFindingProvider {
+    fn execute(
+        &self,
+        _request: &ProviderRequest,
+        _cancellation: Option<&tokio_util::sync::CancellationToken>,
+    ) -> Result<ProviderResult, String> {
+        Ok(ProviderResult {
+            stdout: br#"{"schema_version":1,"findings":[{"category":"correctness","severity":"high","confidence":95,"rationale":"The changed call drops the result.","path":"src/lib.rs","line":1}]}"#.to_vec(),
+            stderr: Vec::new(),
+            exit_code: Some(0),
+            usage: None,
+        })
+    }
+}
+
+/// A repository whose working tree changes `src/lib.rs` and, with
+/// `large_change`, adds `src/big.rs`, too large to send even as a diff.
+fn context_budget_repository(large_change: bool) -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "pub fn changed() { old(); }\n").unwrap();
+    std::fs::write(root.join("reviewer.md"), "Review changed behavior.\n").unwrap();
+    // Supplemental context over the per-file budget.
+    std::fs::write(root.join("support.md"), "background\n".repeat(200)).unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+    std::fs::write(root.join("src/lib.rs"), "pub fn changed() { new(); }\n").unwrap();
+    if large_change {
+        std::fs::write(root.join("src/big.rs"), "pub fn line() {}\n".repeat(200)).unwrap();
+    }
+    std::fs::write(
+        root.join(".vee.yaml"),
+        "version: 1\nreview:\n  max_context_file_bytes: 1024\nproviders:\n  p: { kind: cli, executable: unused }\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    context_files: [support.md]\npolicy:\n  block_severities: [high]\n  minimum_confidence: 80\n  on_incomplete: block\n",
+    )
+    .unwrap();
+    directory
+}
+
+fn review_of(root: &Path) -> ReviewResult {
+    let config = RepositoryConfig::load(&root.join(".vee.yaml")).unwrap();
+    let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
+    std::fs::create_dir_all(root.join(".vee")).unwrap();
+    let mut store = ReviewStore::open(&root.join(".vee/vee.sqlite")).unwrap();
+    run_review_with_provider(
+        root,
+        snapshot,
+        &config,
+        &mut store,
+        &OneFindingProvider,
+        None,
+    )
+    .unwrap()
+}
+
+/// Issue #120: trimmed context is not an unfinished review. Every changed
+/// file was sent, so the review is complete and its finding blocks.
+#[test]
+fn a_context_limited_reviewer_that_received_every_changed_file_completes_the_review() {
+    let directory = context_budget_repository(false);
+    let review = review_of(directory.path());
+
+    assert!(review.unreviewed_paths.is_empty());
+    assert!(review.analysis_complete, "{:?}", review.reasons);
+    assert_eq!(
+        review.gate.status,
+        GateStatus::Block,
+        "{:?}",
+        review.reasons
+    );
+    let outcome = &review.reviewer_outcomes[0];
+    assert_eq!(outcome.status, "context_limited");
+    let detail = outcome.detail.as_deref().unwrap_or_default();
+    assert!(
+        detail.contains("1 supplemental context file") && detail.contains("max_context_file_bytes"),
+        "the outcome says what was left out and which budget did it: {detail:?}"
+    );
+    assert_eq!(review.findings.len(), 1);
+    assert_eq!(
+        review.gate.blocking_findings,
+        [review.findings[0].id.clone()]
+    );
+}
+
+/// Issue #120: when a changed file did not reach any reviewer, the review is
+/// incomplete and says exactly which file, and its findings are kept.
+#[test]
+fn an_incomplete_review_names_the_changed_files_no_reviewer_received() {
+    let directory = context_budget_repository(true);
+    let review = review_of(directory.path());
+
+    let outcome = &review.reviewer_outcomes[0];
+    assert_eq!(outcome.status, "context_limited");
+    let detail = outcome.detail.as_deref().unwrap_or_default();
+    assert!(
+        detail.contains("1 changed file") && detail.contains("1 supplemental context file"),
+        "{detail:?}"
+    );
+    // src/big.rs went out neither whole nor as a diff: both were over the
+    // per-file limit, and the detail says so.
+    assert!(
+        detail.contains("max_context_file_bytes (1024 bytes), file and bounded diff"),
+        "{detail:?}"
+    );
+    assert!(!review.analysis_complete);
+    assert_eq!(review.unreviewed_paths, ["src/big.rs"]);
+    assert_eq!(review.gate.status, GateStatus::Incomplete);
+    assert!(
+        review
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("src/big.rs") && !reason.contains("src/lib.rs")),
+        "{:?}",
+        review.reasons
+    );
+    assert_eq!(review.findings.len(), 1, "findings produced are kept");
+    assert_eq!(
+        review.gate.blocking_findings,
+        [review.findings[0].id.clone()]
+    );
+}
+
 #[test]
 fn review_application_uses_provider_port_and_preserves_domain_decisions() {
     struct TestProvider;

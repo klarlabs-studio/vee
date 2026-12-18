@@ -148,7 +148,8 @@ pub struct ReviewerOutcome {
     /// provider did not report them; Vee does not estimate usage or cost.
     #[serde(default)]
     pub usage: Option<vee_core::ProviderUsage>,
-    /// Why the reviewer did not return findings, shortened, when it failed.
+    /// Why the reviewer did not return findings, shortened, when it failed;
+    /// for `context_limited`, what its request left out and which limits did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
@@ -512,8 +513,7 @@ pub fn run_review_with_provider_and_selection_context(
         }
         let mut context_files = Vec::new();
         let mut context_bytes = 0usize;
-        let mut context_limited = false;
-        let mut omitted_context_files = 0usize;
+        let mut omissions = ContextOmissions::default();
         let impact_context_status = match &impact_context {
             Ok(impact) if impact.snapshot_id != snapshot => "stale",
             Ok(impact) if impact.coverage_complete => "complete",
@@ -525,18 +525,18 @@ pub fn run_review_with_provider_and_selection_context(
                 continue;
             }
             if context_files.len() >= config.review.max_context_files {
-                context_limited = true;
-                omitted_context_files += 1;
+                omissions.supplemental(files_limit(&config.review));
                 continue;
             }
             let bytes = read_repository_file(root, Path::new(path))?;
             let text = String::from_utf8(bytes.clone())
                 .map_err(|_| format!("reviewer context file {path} is not UTF-8"))?;
-            if bytes.len() > config.review.max_context_file_bytes
-                || context_bytes.saturating_add(bytes.len()) > config.review.max_context_bytes
-            {
-                context_limited = true;
-                omitted_context_files += 1;
+            if bytes.len() > config.review.max_context_file_bytes {
+                omissions.supplemental(file_bytes_limit(&config.review));
+                continue;
+            }
+            if context_bytes.saturating_add(bytes.len()) > config.review.max_context_bytes {
+                omissions.supplemental(total_bytes_limit(&config.review));
                 continue;
             }
             context_bytes += bytes.len();
@@ -573,8 +573,7 @@ pub fn run_review_with_provider_and_selection_context(
                 continue;
             }
             if context_files.len() + changed.len() >= config.review.max_context_files {
-                context_limited = true;
-                omitted_context_files += 1;
+                omissions.changed(files_limit(&config.review));
                 continue;
             }
             let relative = Path::new(&file.path);
@@ -609,8 +608,11 @@ pub fn run_review_with_provider_and_selection_context(
                 // Only the textual side, if any, is sent, so only it is charged.
                 let sent = base_text.as_ref().map_or(0, String::len)
                     + source_text.as_ref().map_or(0, String::len);
-                context_limited = true;
-                omitted_context_files += 1;
+                omissions.changed(if lfs {
+                    "Git LFS content not fetched".to_owned()
+                } else {
+                    "binary or non-UTF-8 content".to_owned()
+                });
                 let note = if lfs {
                     "Git LFS pointer captured; object contents were not fetched"
                 } else {
@@ -628,8 +630,7 @@ pub fn run_review_with_provider_and_selection_context(
                 continue;
             }
             if source_text.is_none() && base_text.is_none() {
-                context_limited = true;
-                omitted_context_files += 1;
+                omissions.changed("source bytes unavailable".to_owned());
                 changed.push(ChangedContext::Settled(serde_json::json!({"path":file.path,"base_content":null,"content":null,"changed_line_ranges":changed_line_ranges,"note":"baseline and source bytes are unavailable","truncated":false,"classification":"untrusted_repository_source"})));
                 continue;
             }
@@ -742,8 +743,17 @@ pub fn run_review_with_provider_and_selection_context(
                     serde_json::json!({"path":path,"base_content":null,"content":null,"changed_line_ranges":changed_line_ranges,"diff":diff,"note":"bounded unified diff with 40 lines of surrounding context; unchanged file content omitted","truncated":false,"classification":"untrusted_repository_source"})
                 }
                 crate::context_budget::ContextChoice::Omit => {
-                    context_limited = true;
-                    omitted_context_files += 1;
+                    // Both the file and its bounded diff (whose own cap is
+                    // the same per-file limit) were over the per-file limit,
+                    // so it could never fit; otherwise the total ran out.
+                    omissions.changed(if cost.diff.is_none() && cost.full.is_none() {
+                        format!(
+                            "{}, file and bounded diff",
+                            file_bytes_limit(&config.review)
+                        )
+                    } else {
+                        total_bytes_limit(&config.review)
+                    });
                     serde_json::json!({"path":path,"base_content":null,"content":null,"changed_line_ranges":changed_line_ranges,"note":"full contents and bounded diff omitted because the context size limit was reached","truncated":true,"classification":"untrusted_repository_source"})
                 }
             };
@@ -760,6 +770,8 @@ pub fn run_review_with_provider_and_selection_context(
             };
             context_files.push(context);
         }
+        let context_limited = omissions.any();
+        let omitted_context_files = omissions.count();
         let mut impact_context_count = 0usize;
         let mut omitted_impact_context_count = 0usize;
         let reviewer_changed_paths = change_set
@@ -1175,6 +1187,7 @@ pub fn run_review_with_provider_and_selection_context(
             model: provider.model.clone(),
             provider_version,
             context_limited,
+            context_omissions: omissions.detail(),
             cache_key: None,
             cache_hit: false,
             request: ProviderRequest {
@@ -1321,17 +1334,17 @@ pub fn run_review_with_provider_and_selection_context(
                                 )?;
                             }
                         }
+                        // Trimmed context alone does not leave the review
+                        // incomplete: whether every changed file reached a
+                        // reviewer is settled by `unreviewed_paths` below.
                         sample_findings[reviewer.index].push(normalized);
-                        if reviewer.context_limited {
-                            complete = false;
-                        }
                         if reviewer_outcomes[reviewer.index].is_some() {
                             // An earlier sample of this reviewer already set
                             // the outcome; a failure there must stand.
                             continue;
                         }
                         reviewer_outcomes[reviewer.index] = Some(ReviewerOutcome {
-                            detail: None,
+                            detail: reviewer.context_omissions.as_deref().map(outcome_detail),
                             reviewer_id: reviewer.reviewer_id.clone(),
                             provider_id: reviewer.provider_id.clone(),
                             provider_kind: reviewer.provider_kind,
@@ -1633,8 +1646,10 @@ pub fn run_review_with_provider_and_selection_context(
         }
     }
     let unreviewed_paths = unreviewed_paths(&change_set, &config.review, &reviewer_context);
+    let mut coverage_reasons = Vec::new();
     if !unreviewed_paths.is_empty() && config.policy.on_unreviewed == "block" {
         complete = false;
+        coverage_reasons.push(unreviewed_reason(&unreviewed_paths));
     }
     let verification_runs = store.verifications_for_snapshot(&snapshot)?;
     let gate_verification_runs =
@@ -1704,7 +1719,12 @@ pub fn run_review_with_provider_and_selection_context(
         reviewer_outcomes,
         reviewer_arbitration,
         analysis_complete: complete,
-        reasons: decision.reasons.clone(),
+        reasons: decision
+            .reasons
+            .iter()
+            .cloned()
+            .chain(coverage_reasons)
+            .collect(),
         gate: decision.clone(),
         change_set,
         effective_config_digest: config_digest.clone(),
@@ -1808,6 +1828,99 @@ fn keep_snapshot_sources_of_findings(
             let _ = crate::verification::persist_artifact(root, &bytes, &entry.content_digest);
         }
     }
+}
+
+/// What a reviewer's request left out of its context, and why. Trimmed
+/// context does not by itself leave a review incomplete; changed files that
+/// reached no reviewer do (`unreviewed_paths`, ADR 0010).
+#[derive(Default)]
+struct ContextOmissions {
+    changed: usize,
+    supplemental: usize,
+    causes: std::collections::BTreeSet<String>,
+}
+
+impl ContextOmissions {
+    fn changed(&mut self, cause: String) {
+        self.changed += 1;
+        self.causes.insert(cause);
+    }
+
+    fn supplemental(&mut self, cause: String) {
+        self.supplemental += 1;
+        self.causes.insert(cause);
+    }
+
+    fn any(&self) -> bool {
+        self.count() > 0
+    }
+
+    fn count(&self) -> usize {
+        self.changed + self.supplemental
+    }
+
+    /// For the reviewer outcome, for example "omitted 2 changed files and 1
+    /// supplemental context file: max_context_bytes (524288 bytes)".
+    fn detail(&self) -> Option<String> {
+        let counted = |count: usize, what: &str| {
+            (count > 0).then(|| format!("{count} {what}{}", if count == 1 { "" } else { "s" }))
+        };
+        let omitted = [
+            counted(self.changed, "changed file"),
+            counted(self.supplemental, "supplemental context file"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        (!omitted.is_empty()).then(|| {
+            format!(
+                "omitted {}: {}",
+                omitted.join(" and "),
+                self.causes.iter().cloned().collect::<Vec<_>>().join("; ")
+            )
+        })
+    }
+}
+
+fn files_limit(review: &vee_core::ReviewConfig) -> String {
+    format!("max_context_files ({})", review.max_context_files)
+}
+
+fn file_bytes_limit(review: &vee_core::ReviewConfig) -> String {
+    format!(
+        "max_context_file_bytes ({} bytes)",
+        review.max_context_file_bytes
+    )
+}
+
+fn total_bytes_limit(review: &vee_core::ReviewConfig) -> String {
+    format!("max_context_bytes ({} bytes)", review.max_context_bytes)
+}
+
+/// How many unreviewed paths a review's reason names; `unreviewed_paths`
+/// always lists them all.
+const MAX_UNREVIEWED_PATHS_IN_REASON: usize = 20;
+
+/// The review's reason when changed files reached no reviewer: exactly what
+/// was not covered.
+fn unreviewed_reason(paths: &[String]) -> String {
+    let named = paths
+        .iter()
+        .take(MAX_UNREVIEWED_PATHS_IN_REASON)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let more = paths.len().saturating_sub(MAX_UNREVIEWED_PATHS_IN_REASON);
+    let more = if more > 0 {
+        format!(" and {more} more (see unreviewed_paths)")
+    } else {
+        String::new()
+    };
+    format!(
+        "{} changed file{} reached no reviewer as source or diff (context budget, binary content or reviewer filters): {named}{more}",
+        paths.len(),
+        if paths.len() == 1 { "" } else { "s" },
+    )
 }
 
 /// A changed file an earlier review of the same change covered.

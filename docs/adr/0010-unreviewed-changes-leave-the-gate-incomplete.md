@@ -38,7 +38,8 @@ new directory, a file added after the reviewers were split.
 - Repositories that split reviewers by path must cover every in-scope path,
   or narrow `review.include` to what they mean to review.
 - A file whose context was dropped by the context budget counts as
-  unreviewed, which is accurate: no reviewer read it.
+  unreviewed, which is accurate: no reviewer read it. Context trimmed
+  otherwise does not make a review incomplete (ADR 0076).
 - Saved gate decisions replay unchanged: completeness is recorded on the
   review, and earlier reviews have no `unreviewed_paths`.
 

@@ -111,6 +111,13 @@ change configuration and output contracts.
 
 ### Fixed
 
+- A review whose reviewers were `context_limited` is no longer incomplete
+  when every changed file reached a reviewer as source or diff. Trimmed
+  supplemental or full-file context made large changes end incomplete
+  though findings were produced. Completeness now follows
+  `unreviewed_paths`: changed files that reached no reviewer are named in
+  the review's reasons. A `context_limited` outcome's `detail` says how
+  many files were left out and which limits did it (ADR 0076, #120).
 - A review whose blocking finding cites a line next to a changed line is no
   longer `incomplete` when its analysis completed. The finding's source
   evidence is anchored to the nearest changed line at most three lines
