@@ -117,6 +117,12 @@ change configuration and output contracts.
   away, spans both lines, and counts as observed, so the gate blocks on the
   finding. Findings further from any change still leave the gate
   incomplete (ADR 0075, #117).
+- The drafted pull request description, and text Vee posts in pull request
+  comments, can no longer mention someone, close an issue or run a GitLab
+  quick action by spelling it with HTML character references
+  (`&#99;loses #12`, `&commat;user`, `&amp;#64;user`). Vee decodes numeric,
+  hex and named references, nested ones included, before it neutralizes
+  the text (#111).
 - TypeScript semantic impact no longer falls back to lexical matches, and
   marks coverage incomplete, because tsserver started slowly. Starting the
   server and loading a project took longer than the first query's own time
