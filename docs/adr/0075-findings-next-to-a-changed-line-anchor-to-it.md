@@ -30,8 +30,12 @@ on gate status, and the benchmark harness.
    records that the anchor moved. The evidence identity includes the
    anchor, so it never collides with evidence for the exact line.
 3. The gate accepts observed source evidence whose span covers the
-   finding's line. Evidence that Vee wrote before this change covers a
-   single line, so saved decisions replay unchanged.
+   finding's line and ends at most three lines after it starts, the
+   widest an anchor can make it. A wider span is not evidence of the finding's line, so
+   evidence written by hand or by a faulty adapter cannot reach a finding
+   far from any change. The window is one constant in `vee-core`, which
+   the evidence builder uses too. Evidence that Vee wrote before this
+   change covers a single line, so saved decisions replay unchanged.
 4. A blocking finding further than three lines from any changed line still
    leaves the gate `incomplete`, as before.
 

@@ -2040,10 +2040,11 @@ pub(crate) fn attach_source_evidence(
     })
 }
 
-/// How far a finding's line may be from a changed line and still be
-/// anchored to it: the context lines a unified diff shows around a change,
-/// so the finding is in the changed line's hunk (ADR 0075).
-pub(crate) const CHANGED_LINE_ANCHOR_WINDOW: u32 = 3;
+// How far a finding's line may be from a changed line and still be anchored
+// to it: the context lines a unified diff shows around a change, so the
+// finding is in the changed line's hunk (ADR 0075). It lives in vee-core
+// because the gate reads no wider evidence span, so the two cannot drift.
+use vee_core::CHANGED_LINE_ANCHOR_WINDOW;
 
 /// The changed line a finding on `line` anchors to: `line` itself when it
 /// changed, otherwise the nearest changed line at most

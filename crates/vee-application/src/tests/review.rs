@@ -288,12 +288,33 @@ fn a_finding_next_to_a_changed_line_is_anchored_to_it_and_blocks() {
             },
         )
     };
-    let decision = gate(&findings[..1]);
+    for anchored in &findings[..4] {
+        let decision = gate(std::slice::from_ref(anchored));
+        assert_eq!(decision.status, vee_core::GateStatus::Block, "{decision:?}");
+        assert_eq!(decision.blocking_findings, [anchored.id.as_str()]);
+    }
+    let decision = gate(&findings[..4]);
     assert_eq!(decision.status, vee_core::GateStatus::Block, "{decision:?}");
-    assert_eq!(decision.blocking_findings, ["above"]);
+    assert_eq!(decision.blocking_findings, ["above", "below", "edge", "on"]);
     let decision = gate(&findings[4..]);
     assert_eq!(decision.status, vee_core::GateStatus::Incomplete);
     assert!(decision.reasons[0].contains("changed line"));
+}
+
+/// Between two changed lines, a finding anchors to the nearer one, and to
+/// the later one when both are as near.
+#[test]
+fn a_finding_between_two_changed_lines_anchors_to_the_nearer_then_the_later() {
+    use crate::review::changed_line_anchor;
+    let changed = std::collections::BTreeSet::from([10, 14]);
+    assert_eq!(changed_line_anchor(&changed, 11), Some(10));
+    assert_eq!(changed_line_anchor(&changed, 12), Some(14));
+    assert_eq!(changed_line_anchor(&changed, 13), Some(14));
+    assert_eq!(changed_line_anchor(&changed, 14), Some(14));
+    assert_eq!(changed_line_anchor(&changed, 17), Some(14));
+    assert_eq!(changed_line_anchor(&changed, 18), None);
+    assert_eq!(changed_line_anchor(&changed, 6), None);
+    assert_eq!(changed_line_anchor(&changed, 7), Some(10));
 }
 
 #[test]
