@@ -76,14 +76,16 @@ fn source_evidence_marks_unchanged_finding_lines_as_unknown() {
     git(&["init", "-q"]);
     git(&["config", "user.email", "vee@example.invalid"]);
     git(&["config", "user.name", "Vee test"]);
+    // The unchanged line lies outside the changed line's hunk context, so
+    // no anchoring reaches it.
     std::fs::write(
         root.join("source.rs"),
-        "fn before() {}\nfn unchanged() {}\n",
+        "fn before() {}\n\n\n\nfn unchanged() {}\n",
     )
     .unwrap();
     git(&["add", "source.rs"]);
     git(&["commit", "-qm", "baseline"]);
-    let current = b"fn changed() {}\nfn unchanged() {}\n";
+    let current = b"fn changed() {}\n\n\n\nfn unchanged() {}\n";
     std::fs::write(root.join("source.rs"), current).unwrap();
     let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
     let mut findings = vec![
@@ -116,7 +118,7 @@ fn source_evidence_marks_unchanged_finding_lines_as_unknown() {
             confidence: Some(90),
             rationale: "unchanged line finding".into(),
             path: Some("source.rs".into()),
-            line: Some(2),
+            line: Some(5),
             provenance: "model_inference".into(),
             reviewer_ids: Vec::new(),
             evidence_ids: Vec::new(),
@@ -137,7 +139,7 @@ fn source_evidence_marks_unchanged_finding_lines_as_unknown() {
         .map(|item| (item.start_line.unwrap(), item.classification))
         .collect();
     assert_eq!(classification_by_line[&1], EvidenceClassification::Observed);
-    assert_eq!(classification_by_line[&2], EvidenceClassification::Unknown);
+    assert_eq!(classification_by_line[&5], EvidenceClassification::Unknown);
     let policy = vee_core::Policy {
         block_severities: vec![Severity::High],
         minimum_confidence: 80,
@@ -161,6 +163,158 @@ fn source_evidence_marks_unchanged_finding_lines_as_unknown() {
     );
     assert_eq!(decision.status, vee_core::GateStatus::Incomplete);
     assert!(decision.reasons[0].contains("changed line"));
+}
+
+fn finding_at(id: &str, line: u32) -> vee_core::Finding {
+    vee_core::Finding {
+        restated_fingerprints: Vec::new(),
+        suggestion: None,
+        id: id.into(),
+        fingerprint: id.into(),
+        category: "correctness".into(),
+        severity: Severity::Critical,
+        confidence: Some(92),
+        rationale: format!("finding at line {line}"),
+        path: Some("source.rs".into()),
+        line: Some(line),
+        provenance: "model_inference".into(),
+        reviewer_ids: Vec::new(),
+        evidence_ids: Vec::new(),
+        rule_attributions: Vec::new(),
+        sample_agreement: None,
+        advisory: false,
+        sources: Vec::new(),
+    }
+}
+
+/// A one-line slip next to a changed line (issue #117): the finding stays
+/// where the reviewer put it, its evidence spans the changed line, and the
+/// gate blocks on it instead of calling the complete review incomplete.
+#[test]
+fn a_finding_next_to_a_changed_line_is_anchored_to_it_and_blocks() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    let lines = |changed: &str| {
+        (1..=20)
+            .map(|line| {
+                if line == 10 {
+                    format!("{changed}\n")
+                } else {
+                    format!("let line_{line} = {line};\n")
+                }
+            })
+            .collect::<String>()
+    };
+    std::fs::write(
+        root.join("source.rs"),
+        lines("let key = parse(credentials);"),
+    )
+    .unwrap();
+    git(&["add", "source.rs"]);
+    git(&["commit", "-qm", "baseline"]);
+    std::fs::write(
+        root.join("source.rs"),
+        lines("let key = parse_refresh(credentials, schema);"),
+    )
+    .unwrap();
+    let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
+    let mut findings = vec![
+        finding_at("above", 9),
+        finding_at("on", 10),
+        finding_at("below", 11),
+        finding_at("edge", 13),
+        finding_at("far", 14),
+    ];
+
+    let evidence = attach_source_evidence(root, &snapshot, &mut findings)
+        .unwrap()
+        .evidence;
+
+    let span = |id: &str| {
+        let finding = findings.iter().find(|finding| finding.id == id).unwrap();
+        let item = evidence
+            .iter()
+            .find(|item| finding.evidence_ids.contains(&item.id))
+            .unwrap();
+        (item.start_line, item.end_line, item.classification)
+    };
+    use EvidenceClassification::{Observed, Unknown};
+    assert_eq!(span("above"), (Some(9), Some(10), Observed));
+    assert_eq!(span("on"), (Some(10), Some(10), Observed));
+    assert_eq!(span("below"), (Some(10), Some(11), Observed));
+    assert_eq!(span("edge"), (Some(10), Some(13), Observed));
+    assert_eq!(span("far"), (Some(14), Some(14), Unknown));
+    assert_eq!(
+        findings
+            .iter()
+            .map(|finding| finding.line)
+            .collect::<Vec<_>>(),
+        [9, 10, 11, 13, 14].map(Some),
+        "findings keep the line their reviewer gave"
+    );
+
+    let policy = vee_core::Policy {
+        block_severities: vec![Severity::Critical, Severity::High],
+        minimum_confidence: 80,
+        required_review_complete: true,
+        required_verifications: vec![],
+        analyzer_block_levels: Default::default(),
+        severity_floors: Vec::new(),
+    };
+    let gate = |findings: &[vee_core::Finding]| {
+        vee_core::evaluate_gate(
+            "snapshot",
+            "config",
+            "policy",
+            findings,
+            &policy,
+            true,
+            vee_core::GateEvidence {
+                verification_runs: &[],
+                source_evidence: &evidence,
+                analyzer_reports: &[],
+            },
+        )
+    };
+    for anchored in &findings[..4] {
+        let decision = gate(std::slice::from_ref(anchored));
+        assert_eq!(decision.status, vee_core::GateStatus::Block, "{decision:?}");
+        assert_eq!(decision.blocking_findings, [anchored.id.as_str()]);
+    }
+    let decision = gate(&findings[..4]);
+    assert_eq!(decision.status, vee_core::GateStatus::Block, "{decision:?}");
+    assert_eq!(decision.blocking_findings, ["above", "below", "edge", "on"]);
+    let decision = gate(&findings[4..]);
+    assert_eq!(decision.status, vee_core::GateStatus::Incomplete);
+    assert!(decision.reasons[0].contains("changed line"));
+}
+
+/// Between two changed lines, a finding anchors to the nearer one, and to
+/// the later one when both are as near.
+#[test]
+fn a_finding_between_two_changed_lines_anchors_to_the_nearer_then_the_later() {
+    use crate::review::changed_line_anchor;
+    let changed = std::collections::BTreeSet::from([10, 14]);
+    assert_eq!(changed_line_anchor(&changed, 11), Some(10));
+    assert_eq!(changed_line_anchor(&changed, 12), Some(14));
+    assert_eq!(changed_line_anchor(&changed, 13), Some(14));
+    assert_eq!(changed_line_anchor(&changed, 14), Some(14));
+    assert_eq!(changed_line_anchor(&changed, 17), Some(14));
+    assert_eq!(changed_line_anchor(&changed, 18), None);
+    assert_eq!(changed_line_anchor(&changed, 6), None);
+    assert_eq!(changed_line_anchor(&changed, 7), Some(10));
 }
 
 #[test]

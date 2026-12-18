@@ -111,6 +111,12 @@ change configuration and output contracts.
 
 ### Fixed
 
+- A review whose blocking finding cites a line next to a changed line is no
+  longer `incomplete` when its analysis completed. The finding's source
+  evidence is anchored to the nearest changed line at most three lines
+  away, spans both lines, and counts as observed, so the gate blocks on the
+  finding. Findings further from any change still leave the gate
+  incomplete (ADR 0075, #117).
 - The drafted pull request description, and text Vee posts in pull request
   comments, can no longer mention someone, close an issue or run a GitLab
   quick action by spelling it with HTML character references
