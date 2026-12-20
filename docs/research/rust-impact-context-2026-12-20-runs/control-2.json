@@ -1,0 +1,112 @@
+{
+  "duration_api_ms": 5963,
+  "stop_reason": "tool_use",
+  "session_id": "a0800914-f59c-41c9-8c29-a17c3933c0ad",
+  "total_cost_usd": 0.0229592,
+  "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 1096,
+    "cache_read_input_tokens": 4816,
+    "output_tokens": 661,
+    "output_tokens_details": {
+      "thinking_tokens": 281
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 1096,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 661,
+        "cache_read_input_tokens": 4816,
+        "cache_creation_input_tokens": 1096,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 1096
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-opus-5-5": {
+      "inputTokens": 2,
+      "outputTokens": 661,
+      "cacheReadInputTokens": 4816,
+      "cacheCreationInputTokens": 1096,
+      "webSearchRequests": 0,
+      "costUSD": 0.0229592,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 281,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 1096,
+      "canonicalModel": "claude-opus-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 2,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "{\"schema_version\":1,\"findings\":[{\"category\":\"impact\",\"severity\":\"info\",\"path\":\"src/ledger.rs\",\"rationale\":\"No caller of `tally` (src/ledger.rs) can be found in the source provided, so I can't tell whether other functions in the crate reach it. The context has only src/ledger.rs, and nothing in that file calls `tally`. It is `pub`, so other modules may call it, but there is no evidence of any specific caller or of any condition under which a call would be compiled or run.\"}]}",
+  "structured_output": {
+    "schema_version": 1,
+    "findings": [
+      {
+        "category": "impact",
+        "severity": "info",
+        "path": "src/ledger.rs",
+        "rationale": "No caller of `tally` (src/ledger.rs) can be found in the source provided, so I can't tell whether other functions in the crate reach it. The context has only src/ledger.rs, and nothing in that file calls `tally`. It is `pub`, so other modules may call it, but there is no evidence of any specific caller or of any condition under which a call would be compiled or run."
+      }
+    ]
+  },
+  "ttft_ms": 3051,
+  "type": "result",
+  "duration_ms": 6264,
+  "uuid": "a0f3c410-33b3-40c2-bd18-9d7917584ed4",
+  "ttft_stream_ms": 755,
+  "time_to_request_ms": 297,
+  "first_content_frame_ms": 755,
+  "queued_turn_count": 0,
+  "result_index": 0
+}

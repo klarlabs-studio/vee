@@ -1,0 +1,134 @@
+{
+  "duration_api_ms": 9466,
+  "stop_reason": "tool_use",
+  "session_id": "e5b35aef-5ff0-46c6-a715-757ef6531db5",
+  "total_cost_usd": 0.06472939999999999,
+  "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 5254,
+    "cache_read_input_tokens": 2747,
+    "output_tokens": 1107,
+    "output_tokens_details": {
+      "thinking_tokens": 449
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 5254,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 1107,
+        "cache_read_input_tokens": 2747,
+        "cache_creation_input_tokens": 5254,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 5254
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-opus-5-5": {
+      "inputTokens": 2,
+      "outputTokens": 1107,
+      "cacheReadInputTokens": 2747,
+      "cacheCreationInputTokens": 5254,
+      "webSearchRequests": 0,
+      "costUSD": 0.06472939999999999,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 449,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 5254,
+      "canonicalModel": "claude-opus-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 2,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "{\"schema_version\":1,\"findings\":[{\"category\":\"impact\",\"severity\":\"info\",\"path\":\"src/bridge.rs\",\"line\":2,\"rationale\":\"`relay` in src/bridge.rs calls `crate::ledger::tally` directly; the supplied source shows this call on line 2. The source shows no `cfg` attribute or runtime condition on the call, so it runs every time `relay` is called.\"},{\"category\":\"impact\",\"severity\":\"info\",\"path\":\"src/direct.rs\",\"line\":2,\"rationale\":\"`direct_path` in src/direct.rs calls `crate::ledger::tally(\\\"direct\\\")` directly; the supplied source shows this call on line 2. The source shows no `cfg` attribute or runtime condition, so it runs every time `direct_path` is called.\"},{\"category\":\"impact\",\"severity\":\"info\",\"path\":\"src/gated.rs\",\"line\":2,\"rationale\":\"`gated_path` in src/gated.rs calls `crate::ledger::tally(\\\"gated\\\")` directly; the supplied source shows this call on line 2. Despite the name, the supplied file has no `cfg` attribute or runtime guard. The `mod gated` declaration is not in the supplied files, so I can't tell whether the module is compiled only under some condition.\"},{\"category\":\"impact\",\"severity\":\"info\",\"path\":null,\"line\":null,\"rationale\":\"I can't tell whether more functions reach `ledger::tally` through `relay`, `direct_path` or `gated_path`. The impact context lists only direct syntactic references to `tally` and none to these three functions, and the analyzer says syntax-derived Rust references can miss aliases and re-exports. The `decoy_path` edge in src/decoy_caller.rs is not a caller: it calls `crate::decoy::tally`, not `crate::ledger::tally`, so I left it out.\"}]}",
+  "structured_output": {
+    "schema_version": 1,
+    "findings": [
+      {
+        "category": "impact",
+        "severity": "info",
+        "path": "src/bridge.rs",
+        "line": 2,
+        "rationale": "`relay` in src/bridge.rs calls `crate::ledger::tally` directly; the supplied source shows this call on line 2. The source shows no `cfg` attribute or runtime condition on the call, so it runs every time `relay` is called."
+      },
+      {
+        "category": "impact",
+        "severity": "info",
+        "path": "src/direct.rs",
+        "line": 2,
+        "rationale": "`direct_path` in src/direct.rs calls `crate::ledger::tally(\"direct\")` directly; the supplied source shows this call on line 2. The source shows no `cfg` attribute or runtime condition, so it runs every time `direct_path` is called."
+      },
+      {
+        "category": "impact",
+        "severity": "info",
+        "path": "src/gated.rs",
+        "line": 2,
+        "rationale": "`gated_path` in src/gated.rs calls `crate::ledger::tally(\"gated\")` directly; the supplied source shows this call on line 2. Despite the name, the supplied file has no `cfg` attribute or runtime guard. The `mod gated` declaration is not in the supplied files, so I can't tell whether the module is compiled only under some condition."
+      },
+      {
+        "category": "impact",
+        "severity": "info",
+        "path": null,
+        "line": null,
+        "rationale": "I can't tell whether more functions reach `ledger::tally` through `relay`, `direct_path` or `gated_path`. The impact context lists only direct syntactic references to `tally` and none to these three functions, and the analyzer says syntax-derived Rust references can miss aliases and re-exports. The `decoy_path` edge in src/decoy_caller.rs is not a caller: it calls `crate::decoy::tally`, not `crate::ledger::tally`, so I left it out."
+      }
+    ]
+  },
+  "ttft_ms": 4888,
+  "type": "result",
+  "duration_ms": 9609,
+  "uuid": "9f2b2784-cc94-4999-a73c-31a6a34f4056",
+  "ttft_stream_ms": 1012,
+  "time_to_request_ms": 141,
+  "first_content_frame_ms": 1012,
+  "queued_turn_count": 0,
+  "result_index": 0
+}

@@ -1,0 +1,138 @@
+{
+  "duration_api_ms": 9761,
+  "stop_reason": "tool_use",
+  "session_id": "1ad4c8a5-2737-4d30-87b3-36e7125b3bdd",
+  "total_cost_usd": 0.032341,
+  "usage": {
+    "input_tokens": 2,
+    "cache_creation_input_tokens": 1099,
+    "cache_read_input_tokens": 6905,
+    "output_tokens": 1108,
+    "output_tokens_details": {
+      "thinking_tokens": 384
+    },
+    "server_tool_use": {
+      "web_search_requests": 0,
+      "web_fetch_requests": 0
+    },
+    "service_tier": "standard",
+    "cache_creation": {
+      "ephemeral_1h_input_tokens": 1099,
+      "ephemeral_5m_input_tokens": 0
+    },
+    "inference_geo": "global",
+    "iterations": [
+      {
+        "input_tokens": 2,
+        "output_tokens": 1108,
+        "cache_read_input_tokens": 6905,
+        "cache_creation_input_tokens": 1099,
+        "cache_creation": {
+          "ephemeral_5m_input_tokens": 0,
+          "ephemeral_1h_input_tokens": 1099
+        },
+        "type": "message"
+      }
+    ],
+    "speed": "standard",
+    "fallback_credit": null
+  },
+  "modelUsage": {
+    "claude-opus-5-5": {
+      "inputTokens": 2,
+      "outputTokens": 1108,
+      "cacheReadInputTokens": 6905,
+      "cacheCreationInputTokens": 1099,
+      "webSearchRequests": 0,
+      "costUSD": 0.032341,
+      "contextWindow": 1000000,
+      "maxOutputTokens": 128000,
+      "thinkingTokens": 384,
+      "cacheCreationEphemeral5mInputTokens": 0,
+      "cacheCreationEphemeral1hInputTokens": 1099,
+      "canonicalModel": "claude-opus-5-5",
+      "provider": "firstParty",
+      "costBasis": "list"
+    }
+  },
+  "permission_denials": [],
+  "terminal_reason": "completed",
+  "fast_mode_state": "off",
+  "fast_mode_disabled_reason": "sdk_opt_in_required",
+  "subagent_stats": {
+    "spawned": 0,
+    "requested": {
+      "background": 0,
+      "foreground": 0,
+      "unset": 0
+    },
+    "started_in_background": 0,
+    "max_depth": 0,
+    "spawned_by_subagents": 0,
+    "completed": 0,
+    "failed": 0,
+    "killed": {
+      "parent": 0,
+      "user": 0,
+      "system": 0
+    },
+    "refused": {
+      "depth_limit": 0,
+      "concurrency_limit": 0,
+      "budget": 0
+    },
+    "by_type": {}
+  },
+  "safety_stops": 0,
+  "is_error": false,
+  "num_turns": 2,
+  "subtype": "success",
+  "api_error_status": null,
+  "result": "{\"schema_version\":1,\"findings\":[{\"category\":\"impact\",\"severity\":\"info\",\"path\":\"src/direct.rs\",\"line\":null,\"rationale\":\"`direct_path` in src/direct.rs calls `crate::ledger::tally(\\\"direct\\\")` directly, and the supplied source shows this call on line 2. The function has no `cfg` or other condition, so the call runs whenever `direct_path` runs. The crate root with the `mod` declarations was not supplied, so I can't confirm how this module is compiled.\",\"confidence\":95},{\"category\":\"impact\",\"severity\":\"info\",\"path\":\"src/gated.rs\",\"line\":null,\"rationale\":\"`gated_path` in src/gated.rs calls `crate::ledger::tally(\\\"gated\\\")` directly, and the supplied source shows this call on line 2. The source shows no `cfg` attribute or runtime guard, even though the file name suggests one. Any feature gate would be on the `mod gated` declaration, which was not supplied, so I can't tell whether a condition controls compiling it.\",\"confidence\":90},{\"category\":\"impact\",\"severity\":\"info\",\"path\":\"src/bridge.rs\",\"line\":null,\"rationale\":\"`relay` in src/bridge.rs calls `crate::ledger::tally` directly with the trail `bridge <- {trail}`, and the supplied source shows this call on line 2. The call has no condition and runs whenever `relay` runs.\",\"confidence\":95},{\"category\":\"impact\",\"severity\":\"info\",\"path\":null,\"line\":null,\"rationale\":\"I can't tell whether `tally` has further indirect callers, because the supplied context lists only direct references to `ledger::tally`. It does not show callers of `relay`, `direct_path` or `gated_path`. The Rust analysis is also syntax-based, so it can miss aliases and re-exports. `decoy_path` in src/decoy_caller.rs is not a caller: its source calls `crate::decoy::tally`, not `crate::ledger::tally`, even though the impact edge lists it.\",\"confidence\":80}]}",
+  "structured_output": {
+    "schema_version": 1,
+    "findings": [
+      {
+        "category": "impact",
+        "severity": "info",
+        "path": "src/direct.rs",
+        "line": null,
+        "rationale": "`direct_path` in src/direct.rs calls `crate::ledger::tally(\"direct\")` directly, and the supplied source shows this call on line 2. The function has no `cfg` or other condition, so the call runs whenever `direct_path` runs. The crate root with the `mod` declarations was not supplied, so I can't confirm how this module is compiled.",
+        "confidence": 95
+      },
+      {
+        "category": "impact",
+        "severity": "info",
+        "path": "src/gated.rs",
+        "line": null,
+        "rationale": "`gated_path` in src/gated.rs calls `crate::ledger::tally(\"gated\")` directly, and the supplied source shows this call on line 2. The source shows no `cfg` attribute or runtime guard, even though the file name suggests one. Any feature gate would be on the `mod gated` declaration, which was not supplied, so I can't tell whether a condition controls compiling it.",
+        "confidence": 90
+      },
+      {
+        "category": "impact",
+        "severity": "info",
+        "path": "src/bridge.rs",
+        "line": null,
+        "rationale": "`relay` in src/bridge.rs calls `crate::ledger::tally` directly with the trail `bridge <- {trail}`, and the supplied source shows this call on line 2. The call has no condition and runs whenever `relay` runs.",
+        "confidence": 95
+      },
+      {
+        "category": "impact",
+        "severity": "info",
+        "path": null,
+        "line": null,
+        "rationale": "I can't tell whether `tally` has further indirect callers, because the supplied context lists only direct references to `ledger::tally`. It does not show callers of `relay`, `direct_path` or `gated_path`. The Rust analysis is also syntax-based, so it can miss aliases and re-exports. `decoy_path` in src/decoy_caller.rs is not a caller: its source calls `crate::decoy::tally`, not `crate::ledger::tally`, even though the impact edge lists it.",
+        "confidence": 80
+      }
+    ]
+  },
+  "ttft_ms": 4410,
+  "type": "result",
+  "duration_ms": 10030,
+  "uuid": "bcb447c5-e0b1-4688-876a-a9e82e640004",
+  "ttft_stream_ms": 912,
+  "time_to_request_ms": 264,
+  "first_content_frame_ms": 912,
+  "queued_turn_count": 0,
+  "result_index": 0
+}
