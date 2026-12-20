@@ -174,15 +174,28 @@ claude-opus-5-5`, `provider: firstParty`).
 
 | | |
 |---|---|
-| Snapshot | `sha256:e00e33fb5be1e1005e66973647ec7c13fe195eeca7a8ec5d6ddce4402068e241`. This differs from the offline test's snapshot only because the committed `reviewer.md` holds the live instructions. |
+| Snapshot | `sha256:e00e33fb5be1e1005e66973647ec7c13fe195eeca7a8ec5d6ddce4402068e241`, for this run only. Do not expect this id on a rerun: it changes on every run. |
 | Evidence prompt | `sha256:c43f66979aade5aaa2d5847e86c8f43228057af780265df0f0fd8bd55346c872` (10,431 bytes) |
 | Control prompt | `sha256:8ad1bb0ea6e6b5159cd143037f4dc92e812b246c03e9ca7959d65183561725ae` (5,385 bytes) |
 | CLI arguments | identical in both arms: `--restricted --no-session-persistence --settings {"disableAllHooks":true} --permission-mode plan --print --output-format json --json-schema <findings schema> --model claude-opus-5-5 --tools ""` |
 
 Both prompts, the manifest and every raw CLI output are in
 [`rust-impact-context-2026-12-20-runs/`](rust-impact-context-2026-12-20-runs/).
-One field was removed from each output before committing it:
-`credential_expires_at`, the expiry time of the local login.
+Three fields were removed from each output before committing it:
+
+- `credential_expires_at`: the expiry time of the local login.
+- `session_id` and `uuid`: identifiers that could tie a run back to provider logs.
+
+Nothing else was changed.
+
+**Rerunning gives different ids.** The harness builds a new temporary Git
+repository for each run, and its commit differs each time, so the snapshot id
+changes with every run. Both prompts embed that id, as `snapshot_id` and
+`impact_snapshot_id`, so their digests change too. Ids and digests from a
+rerun will not match the ones above, and they do not need to. What carries
+over is the shape: the same context files, edges and instructions, and a
+control prompt that differs from the evidence prompt only in the impact
+evidence. `rust_impact_probe_arms` checks that shape on every run.
 
 Token use and cost, as each output's `modelUsage` reports them. The cost is
 the CLI's `total_cost_usd`, at list prices.

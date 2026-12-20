@@ -1,7 +1,6 @@
 {
   "duration_api_ms": 10050,
   "stop_reason": "tool_use",
-  "session_id": "195f25bd-eb2c-4e4b-b284-ab67e5d4feeb",
   "total_cost_usd": 0.5433600000000001,
   "usage": {
     "input_tokens": 2,
@@ -127,7 +126,6 @@
   "ttft_ms": 4903,
   "type": "result",
   "duration_ms": 10130,
-  "uuid": "ee1ae639-70a1-430c-930a-42e53589fd73",
   "ttft_stream_ms": 926,
   "time_to_request_ms": 70,
   "first_content_frame_ms": 927,
