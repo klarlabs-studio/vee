@@ -591,17 +591,30 @@ fn provider_token_budget_replaces_lowest_priority_impact_source_with_omission() 
 /// limited to `include`, and returns the review request its provider receives
 /// together with the reviewed snapshot.
 fn captured_review_request(root: &Path, include: &str) -> (serde_json::Value, ChangeSet) {
+    let (request, snapshot) =
+        captured_provider_request(root, "{ kind: cli, executable: unused }", include);
+    (serde_json::from_slice(&request.stdin).unwrap(), snapshot)
+}
+
+/// Runs one `correctness` reviewer, on provider `p` as `provider` configures
+/// it, over the working-tree change in `root`, limited to `include`. Returns
+/// the provider request in full, without calling the provider, together with
+/// the reviewed snapshot.
+fn captured_provider_request(
+    root: &Path,
+    provider: &str,
+    include: &str,
+) -> (ProviderRequest, ChangeSet) {
     use std::sync::{Arc, Mutex};
 
-    struct CapturingProvider(Arc<Mutex<Option<serde_json::Value>>>);
+    struct CapturingProvider(Arc<Mutex<Option<ProviderRequest>>>);
     impl ReviewProvider for CapturingProvider {
         fn execute(
             &self,
             request: &ProviderRequest,
             _cancellation: Option<&tokio_util::sync::CancellationToken>,
         ) -> Result<ProviderResult, String> {
-            *self.0.lock().unwrap() =
-                Some(serde_json::from_slice(&request.stdin).map_err(|error| error.to_string())?);
+            *self.0.lock().unwrap() = Some(request.clone());
             Ok(ProviderResult {
                 stdout: br#"{"schema_version":1,"findings":[]}"#.to_vec(),
                 stderr: Vec::new(),
@@ -614,7 +627,7 @@ fn captured_review_request(root: &Path, include: &str) -> (serde_json::Value, Ch
     let config_path = root.join(".vee.yaml");
     std::fs::write(
         &config_path,
-        format!("version: 1\nproviders:\n  p: {{ kind: cli, executable: unused }}\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    include: [{include}]\npolicy:\n  on_incomplete: block\n"),
+        format!("version: 1\nproviders:\n  p: {provider}\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    include: [{include}]\npolicy:\n  on_incomplete: block\n"),
     )
     .unwrap();
     let config = RepositoryConfig::load(&config_path).unwrap();
@@ -631,8 +644,8 @@ fn captured_review_request(root: &Path, include: &str) -> (serde_json::Value, Ch
         None,
     )
     .unwrap();
-    let input = captured.lock().unwrap().clone().unwrap();
-    (input, snapshot)
+    let request = captured.lock().unwrap().clone().unwrap();
+    (request, snapshot)
 }
 
 #[test]
@@ -780,8 +793,9 @@ fn without_impact_evidence(input: &serde_json::Value) -> serde_json::Value {
     control
 }
 
-#[test]
-fn rust_impact_probe_sends_direct_edges_as_inferred_leads_and_builds_a_control() {
+/// A Git repository holding the probe fixture before the change, with the
+/// harmless change to `src/ledger.rs` in its working tree, and `reviewer.md`.
+fn rust_impact_probe_repository(reviewer_instructions: &str) -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let git = |args: &[&str]| {
@@ -801,11 +815,50 @@ fn rust_impact_probe_sends_direct_edges_as_inferred_leads_and_builds_a_control()
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();
     }
-    std::fs::write(root.join("reviewer.md"), "Review changed behavior.\n").unwrap();
+    std::fs::write(root.join("reviewer.md"), reviewer_instructions).unwrap();
     git(&["add", "."]);
     git(&["commit", "-qm", "initial"]);
     std::fs::write(root.join("src/ledger.rs"), RUST_IMPACT_PROBE_CHANGED_LEDGER).unwrap();
-    let (input, snapshot) = captured_review_request(root, "src/ledger.rs");
+    directory
+}
+
+/// The evidence-on and control prompts for one captured review request.
+/// The control is the same prompt without the impact evidence and without
+/// the instructions about it.
+fn rust_impact_probe_arms(
+    input: &serde_json::Value,
+    render: impl Fn(&serde_json::Value) -> String,
+) -> (String, serde_json::Value, String) {
+    let with_evidence = render(input);
+    let impact_instructions = format!("{IMPACT_CONTEXT_INSTRUCTIONS}\n\n");
+    assert_eq!(with_evidence.matches(&impact_instructions).count(), 1);
+    let control = without_impact_evidence(input);
+    assert!(control["context_files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|file| file["path"] == "src/ledger.rs"));
+    let control_prompt = render(&control).replacen(&impact_instructions, "", 1);
+    assert!(!control_prompt.contains("snapshot_impact_reference"));
+    let payload = |request: &serde_json::Value| {
+        let mut payload = request.clone();
+        payload.as_object_mut().unwrap().remove("instructions");
+        serde_json::to_string(&payload).unwrap()
+    };
+    assert_eq!(
+        with_evidence
+            .replacen(&impact_instructions, "", 1)
+            .replace(&payload(input), &payload(&control)),
+        control_prompt,
+        "the control prompt differs only in impact evidence and its instructions"
+    );
+    (with_evidence, control, control_prompt)
+}
+
+#[test]
+fn rust_impact_probe_sends_direct_edges_as_inferred_leads_and_builds_a_control() {
+    let directory = rust_impact_probe_repository("Review changed behavior.\n");
+    let (input, snapshot) = captured_review_request(directory.path(), "src/ledger.rs");
     // Small enough that nothing is clipped.
     assert_eq!(input["impact_context_status"], "complete");
     assert_eq!(input["impact_context_complete"], true);
@@ -866,12 +919,14 @@ fn rust_impact_probe_sends_direct_edges_as_inferred_leads_and_builds_a_control()
 
     // The control arm: the same request, the same snapshot, reviewer and
     // budget, without the impact evidence and the instructions about it.
-    let control = without_impact_evidence(&input);
-    assert!(control["context_files"]
-        .as_array()
+    let (_, control, _) = rust_impact_probe_arms(&input, |request| {
+        provider_request_prompt(
+            request,
+            "Review the supplied change context.",
+            "review request",
+        )
         .unwrap()
-        .iter()
-        .all(|file| file["path"] == "src/ledger.rs"));
+    });
     let mut restored = control.clone();
     for (key, value) in input.as_object().unwrap() {
         if key.contains("impact_context") {
@@ -881,28 +936,73 @@ fn rust_impact_probe_sends_direct_edges_as_inferred_leads_and_builds_a_control()
     restored["context_files"] = input["context_files"].clone();
     assert_eq!(
         restored, input,
-        "the control differs only in impact evidence"
+        "no field outside the impact evidence is removed"
     );
-    let review_prompt = "Review the supplied change context.";
-    let with_evidence = provider_request_prompt(&input, review_prompt, "review request").unwrap();
-    let impact_instructions = format!("{IMPACT_CONTEXT_INSTRUCTIONS}\n\n");
-    assert_eq!(with_evidence.matches(&impact_instructions).count(), 1);
-    let control_prompt = provider_request_prompt(&control, review_prompt, "review request")
-        .unwrap()
-        .replacen(&impact_instructions, "", 1);
-    assert!(!control_prompt.contains("snapshot_impact_reference"));
-    let payload = |request: &serde_json::Value| {
-        let mut payload = request.clone();
-        payload.as_object_mut().unwrap().remove("instructions");
-        serde_json::to_string(&payload).unwrap()
-    };
-    assert_eq!(
-        with_evidence
-            .replacen(&impact_instructions, "", 1)
-            .replace(&payload(&input), &payload(&control)),
-        control_prompt,
-        "the control prompt differs only in impact evidence and its instructions"
+}
+
+/// The reviewer instructions of the live comparison, the same in both arms.
+const RUST_IMPACT_PROBE_LIVE_INSTRUCTIONS: &str = "This review is part of an impact study. Besides any defect, report the blast radius of the changed function `tally` in `src/ledger.rs`. For each function in this crate that reaches it, directly or through other functions, return one finding with category `impact` and severity `info`. Its rationale names the function and its file, says whether the source you were given shows the call or you are inferring it, and states any condition under which the call is compiled or runs. If you cannot tell whether further callers exist, return one `impact` finding that says so. Do not report a caller you have no evidence for.\n";
+
+/// Issue #122's reviewer comparison against a live Claude model: three
+/// requests per arm, interleaved, through Vee's Claude CLI adapter. It writes
+/// both prompts, their digests and every raw CLI output to the directory in
+/// `VEE_ISSUE_122_LIVE_DIR`; scoring is by hand, against the rubric in
+/// `docs/research/rust-impact-context-2026-12-20.md`.
+#[test]
+#[ignore = "calls a live Claude model; run only for issue #122"]
+fn rust_impact_probe_live_reviewer_comparison() {
+    let out = std::path::PathBuf::from(
+        std::env::var_os("VEE_ISSUE_122_LIVE_DIR").expect("set VEE_ISSUE_122_LIVE_DIR"),
     );
+    std::fs::create_dir_all(&out).unwrap();
+    let directory = rust_impact_probe_repository(RUST_IMPACT_PROBE_LIVE_INSTRUCTIONS);
+    let (request, snapshot) = captured_provider_request(
+        directory.path(),
+        "{ kind: claude_cli, executable: claude, model: claude-opus-5-5, timeout_seconds: 600, env_allowlist: [PATH] }",
+        "src/ledger.rs",
+    );
+    assert_eq!(request.kind, vee_core::ProviderKind::ClaudeCli);
+    assert!(request.exploration.is_none() && !request.web_search);
+    let input: serde_json::Value = serde_json::from_slice(&request.stdin).unwrap();
+    assert_eq!(input["impact_context_count"], 4);
+    assert_eq!(input["omitted_impact_context_count"], 0);
+    let (with_evidence, control, control_prompt) = rust_impact_probe_arms(&input, |payload| {
+        claude_cli_prompt(&request, payload).unwrap()
+    });
+    let arms = [
+        ("evidence", &input, with_evidence),
+        ("control", &control, control_prompt),
+    ];
+    let mut manifest = serde_json::json!({
+        "snapshot_id": snapshot.digest,
+        "model": request.model,
+        "runs": [],
+    });
+    for (arm, _, prompt) in &arms {
+        std::fs::write(out.join(format!("{arm}-prompt.txt")), prompt).unwrap();
+        manifest[format!("{arm}_prompt_sha256")] =
+            serde_json::json!(vee_core::digest(prompt.as_bytes()));
+    }
+    for repeat in 1..=3 {
+        for (arm, payload, prompt) in &arms {
+            let invocation = claude_cli_invocation(&request, payload, prompt.clone()).unwrap();
+            if repeat == 1 {
+                manifest[format!("{arm}_args")] = serde_json::json!(invocation.args);
+            }
+            let result = vee_process::execute_provider_reporting_exit(&invocation, None).unwrap();
+            let name = format!("{arm}-{repeat}.json");
+            std::fs::write(out.join(&name), &result.stdout).unwrap();
+            manifest["runs"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({"arm": arm, "repeat": repeat, "output": name, "exit_code": result.exit_code}));
+        }
+    }
+    std::fs::write(
+        out.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
 }
 
 #[test]

@@ -1641,12 +1641,26 @@ fn with_cli_login_environment(environment: &[(String, String)]) -> Vec<(String, 
     combined
 }
 
-pub(crate) fn execute_claude_cli(
+/// The prompt the Claude CLI receives for one review request.
+pub(crate) fn claude_cli_prompt(
     request: &ProviderRequest,
-    cancellation: Option<&tokio_util::sync::CancellationToken>,
-) -> Result<ProviderResult, String> {
-    let input: serde_json::Value = serde_json::from_slice(&request.stdin)
-        .map_err(|error| format!("parsing Claude provider request: {error}"))?;
+    input: &serde_json::Value,
+) -> Result<String, String> {
+    let instruction = if request.exploration.is_some() {
+        CLAUDE_EXPLORING_REVIEW_PROMPT
+    } else {
+        CLAUDE_REVIEW_PROMPT
+    };
+    provider_request_prompt(input, instruction, "task request")
+}
+
+/// The Claude CLI call that sends `prompt` for one review request: its
+/// arguments, environment and stdin.
+pub(crate) fn claude_cli_invocation(
+    request: &ProviderRequest,
+    input: &serde_json::Value,
+    prompt: String,
+) -> Result<ProviderRequest, String> {
     let mut schema = input
         .get("output_schema")
         .cloned()
@@ -1658,12 +1672,6 @@ pub(crate) fn execute_claude_cli(
         object.remove("$id");
     }
     let schema = serde_json::to_string(&schema).map_err(|error| error.to_string())?;
-    let instruction = if request.exploration.is_some() {
-        CLAUDE_EXPLORING_REVIEW_PROMPT
-    } else {
-        CLAUDE_REVIEW_PROMPT
-    };
-    let prompt = provider_request_prompt(&input, instruction, "task request")?;
     let mut args = vec![
         "--restricted".into(),
         "--no-session-persistence".into(),
@@ -1695,7 +1703,7 @@ pub(crate) fn execute_claude_cli(
     // The prompt carries the whole review payload. As an argument it hits the
     // OS limit (128 KiB per argument on Linux, 1 MiB in total on macOS);
     // `claude --print` reads it from stdin instead.
-    let claude_request = ProviderRequest {
+    Ok(ProviderRequest {
         kind: vee_core::ProviderKind::Cli,
         executable: request.executable.clone(),
         args,
@@ -1712,7 +1720,17 @@ pub(crate) fn execute_claude_cli(
         exploration: None,
         web_search: false,
         mcp_servers: Vec::new(),
-    };
+    })
+}
+
+pub(crate) fn execute_claude_cli(
+    request: &ProviderRequest,
+    cancellation: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<ProviderResult, String> {
+    let input: serde_json::Value = serde_json::from_slice(&request.stdin)
+        .map_err(|error| format!("parsing Claude provider request: {error}"))?;
+    let prompt = claude_cli_prompt(request, &input)?;
+    let claude_request = claude_cli_invocation(request, &input, prompt)?;
     let mut result = vee_process::execute_provider_reporting_exit(&claude_request, cancellation)?;
     // On failure the CLI still prints its JSON envelope, whose `result` says
     // why; keep that rather than only the exit status.
