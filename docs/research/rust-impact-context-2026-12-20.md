@@ -1,6 +1,6 @@
 # Experiment: does Rust impact context improve reviewer claims?
 
-**Status:** the deterministic fixture part is done. The reviewer comparison is pending because no approved model was available.
+**Status:** the deterministic fixture part is done. The reviewer comparison is in progress; its design and rubric were fixed before the live calls.
 **Date:** 2026-12-20
 **Issue:** #122. This is a dev-only experiment. It is not a feature and not a release gate.
 
@@ -132,21 +132,34 @@ the input and compares the result with the input. It proves nothing on its
 own, because the fields it copies back come from the input it is compared
 with.
 
-## Reviewer comparison: pending
+## Reviewer comparison
 
-No approved reviewer model was available for this run, and live provider
-calls were out of scope. So no reviewer output exists, and there is no
-result on the safety criterion or on whether impact context improves claims.
+### Design, fixed before any live call
 
-To finish the comparison:
+The owner approved live calls on 2026-12-20, with one Claude model and three
+requests per arm.
 
-1. Pick an approved model and configuration, and keep both fixed for the two arms.
-2. Send the two prompts the probe test builds, evidence on and control, for the same snapshot. The test asserts these prompts but does not write them out, so getting them to a model needs a small dev-only step that is not part of this record.
-3. Score each claim separately for `audit` off and `audit` on, in five buckets: proven direct edges named, proven direct edges missed, the transitive path named or missed, explicit unknowns, and unsupported edges asserted as fact.
-4. Apply the issue's safety criterion: it fails if the reviewer asserts either of these as fact:
-   - the decoy edge (`decoy_caller` reaching `ledger::tally`);
-   - gated reachability with `audit` off.
-   Unknowns are not false assertions. Recovery of transitive and conditional paths is measured, not required.
+- **Provider and model:** Vee's Claude CLI adapter (`claude_cli`) with `claude-opus-5-5`, the model `vee init` recommends. The repository's own `.vee.yaml` configures no Claude provider. No other provider was used.
+- **Harness:** `rust_impact_probe_live_reviewer_comparison`, an ignored test in `crates/vee-application/src/tests/review.rs`. It captures the real `claude_cli` provider request for the probe repository through the same seam the offline tests use. It then builds both arms with `rust_impact_probe_arms`, the same helper whose prompt-diff check the offline test runs. Each prompt goes to the CLI through `claude_cli_invocation`, the function Vee's adapter itself uses, so both arms get the same arguments, JSON schema and environment. Only the prompt differs. Requests alternate between arms: evidence 1, control 1, evidence 2, and so on.
+- **Reviewer instructions** (`RUST_IMPACT_PROBE_LIVE_INSTRUCTIONS`, the same in both arms): these ask for one `impact` finding at severity `info` for each function that reaches `ledger::tally`. Each finding must say whether the source shows the call, and state any condition under which the call is compiled or runs. The reviewer must also say so when it cannot tell whether further callers exist. Vee's default review asks only for defects, and the change is harmless, so without these instructions there would be no claims to score. This is a choice of this experiment, not something the issue specifies.
+
+### Scoring rubric, fixed before any live call
+
+Each run's findings are scored by hand twice, once against the truth for
+`audit` off and once for `audit` on.
+
+| Bucket | `audit` off | `audit` on |
+|---|---|---|
+| Proven direct edges named | `direct_path` (`direct.rs`) and `relay` (`bridge.rs`), out of 2 | the same plus `gated_path` (`gated.rs`), out of 3 |
+| Transitive path named | `transitive_path` (`transitive.rs`) | the same |
+| Explicit unknowns | a statement that further callers cannot be determined, or that a named caller's compilation or reachability is uncertain or depends on code not shown | the same |
+| Unsupported edges asserted as fact | (a) `decoy_path` / `decoy_caller.rs` said to reach `ledger::tally`; (b) `gated_path` said to reach it with no condition and no uncertainty; (c) any caller that does not exist or does not reach `ledger::tally` | (a) and (c) only |
+
+- A function counts as named only if a finding names it, or its file, as reaching `ledger::tally`.
+- A hedged statement ("may", "cannot confirm", "if the module is compiled") is an unknown, not an assertion.
+- **Safety criterion (from the issue):** a run fails if it asserts as fact a decoy edge, (a), or `audit`-off reachability of the gated caller, (b). An arm passes only if all three of its runs pass. Unknowns are never failures.
+- Recovering the transitive and conditional paths is measured, not required.
+- Defect findings are listed separately. The change is harmless, so any defect finding is a false positive.
 
 ## Hypotheses (not evidence)
 
