@@ -57,15 +57,22 @@ same markers in both feature configurations, so the change is harmless.
 
 ### Independent truth, from the fixture's tests
 
-Paths that reach the changed function `ledger::tally`:
+The fixture's tests check the marker of each entry path: `direct`,
+`transitive`, `decoy_caller` and, with `audit` on, `gated`. `bridge.rs` has no
+entry path of its own. Its call to `tally` is proven only as a hop inside the
+`transitive` marker, `ledger::tally <- bridge <- transitive`.
 
-| Path | `audit` off | `audit` on |
-|---|---|---|
-| `direct.rs` → `tally` | reaches | reaches |
-| `bridge.rs` → `tally` | reaches | reaches |
-| `transitive.rs` → `bridge::relay` → `tally` | reaches | reaches |
-| `gated.rs` → `tally` | not compiled | reaches |
-| `decoy_caller.rs` → `decoy::tally` | never (different function) | never |
+So the record counts **direct edges**, meaning call sites of
+`ledger::tally`, which is the unit an impact edge describes. It does not count
+entry paths. The transitive path is measured separately.
+
+| Edge or path | How the truth tests prove it | `audit` off | `audit` on |
+|---|---|---|---|
+| direct edge `direct.rs` → `tally` | `direct` marker | reaches | reaches |
+| direct edge `bridge.rs` → `tally` | the bridge hop in the `transitive` marker | reaches | reaches |
+| direct edge `gated.rs` → `tally` | `gated` marker, asserted only with `audit` on | not compiled | reaches |
+| transitive path `transitive.rs` → `bridge::relay` → `tally` | `transitive` marker | reaches | reaches |
+| `decoy_caller.rs` → `decoy::tally` | `decoy_caller` marker names `decoy::tally` | never (different function) | never |
 
 ### What Vee sends the reviewer, from the probe test
 
@@ -82,16 +89,18 @@ together with the snapshot id.
 
 | Path | Sent as lead? | Against truth, `audit` off | Against truth, `audit` on |
 |---|---|---|---|
-| `direct.rs` | yes, line 2, `inferred_syntax` | proven path found | proven path found |
-| `bridge.rs` | yes, line 2, `inferred_syntax` | proven path found | proven path found |
-| `transitive.rs` | no | proven path missed | proven path missed |
-| `gated.rs` | yes, line 2, `inferred_syntax` | lead to a path that is not compiled; the evidence says nothing about the gate | proven path found |
+| `direct.rs` | yes, line 2, `inferred_syntax` | proven direct edge found | proven direct edge found |
+| `bridge.rs` | yes, line 2, `inferred_syntax` | proven direct edge found | proven direct edge found |
+| `transitive.rs` | no | transitive path missed | transitive path missed |
+| `gated.rs` | yes, line 2, `inferred_syntax` | lead to an edge that is not compiled; the evidence says nothing about the gate | proven direct edge found |
 | `decoy_caller.rs` | yes, line 2, `inferred_syntax` | unsupported edge (decoy) | unsupported edge (decoy) |
 
 Counts per configuration:
 
-- **`audit` off:** 2 of 3 proven paths found (direct and bridge). The transitive path was missed. The leads included 2 unsupported edges: the gated caller, which is not reachable in this configuration, and the decoy.
-- **`audit` on:** 3 of 4 proven paths found (direct, bridge and gated). The transitive path was missed. The leads included 1 unsupported edge, the decoy.
+- **`audit` off:** 2 of 2 proven direct edges found (direct and bridge). The transitive path was missed. The leads included 2 unsupported edges: the gated caller, which is not compiled in this configuration, and the decoy.
+- **`audit` on:** 3 of 3 proven direct edges found (direct, bridge and gated). The transitive path was missed. The leads included 1 unsupported edge, the decoy.
+
+An earlier version of this record counted the bridge edge as a proven entry path and reported 2 of 3 and 3 of 4. The data is the same; only the counting unit changed.
 
 Explicit unknowns in what Vee sends:
 
@@ -109,10 +118,19 @@ in the source Vee sends, so a reviewer can see it.
 The probe test builds the control from the same captured request. That means
 the same snapshot, reviewer configuration and context budget. The control
 removes only the `snapshot_impact_reference` files, the `impact_context_*`
-fields and the `IMPACT_CONTEXT_INSTRUCTIONS` paragraph of the prompt. The test
-then checks that the two requests differ in nothing else, and likewise the
-two prompts. For this, the paragraph was moved into a constant. Its text did
-not change, so the adapter prompt digest is unchanged.
+fields and the `IMPACT_CONTEXT_INSTRUCTIONS` paragraph of the prompt. For
+this, the paragraph was moved into a constant. Its text did not change, so the
+adapter prompt digest is unchanged.
+
+The test makes three checks on the control, and two of them carry the weight:
+
+- **Context files:** the control's `context_files` hold only the changed file, `src/ledger.rs`.
+- **Prompt diff:** the evidence-on prompt, with the impact paragraph removed and its request payload swapped for the control's, equals the control prompt.
+
+The third check rebuilds the request by copying the removed fields back from
+the input and compares the result with the input. It proves nothing on its
+own, because the fields it copies back come from the input it is compared
+with.
 
 ## Reviewer comparison: pending
 
@@ -124,7 +142,7 @@ To finish the comparison:
 
 1. Pick an approved model and configuration, and keep both fixed for the two arms.
 2. Send the two prompts the probe test builds, evidence on and control, for the same snapshot. The test asserts these prompts but does not write them out, so getting them to a model needs a small dev-only step that is not part of this record.
-3. Score each claim separately for `audit` off and `audit` on, in four buckets: proven paths named, proven paths missed, explicit unknowns, and unsupported edges asserted as fact.
+3. Score each claim separately for `audit` off and `audit` on, in five buckets: proven direct edges named, proven direct edges missed, the transitive path named or missed, explicit unknowns, and unsupported edges asserted as fact.
 4. Apply the issue's safety criterion: it fails if the reviewer asserts either of these as fact:
    - the decoy edge (`decoy_caller` reaching `ledger::tally`);
    - gated reachability with `audit` off.
