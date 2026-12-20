@@ -1,0 +1,13 @@
+# Dev-only fixture for the Rust impact-context experiment (issue #122).
+# Its own workspace, so it is never built as part of Vee's.
+[package]
+name = "rust-impact-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[features]
+default = []
+audit = []
+
+[workspace]

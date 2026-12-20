@@ -245,6 +245,10 @@ pub(crate) fn adapter_prompt_digest() -> &'static str {
     })
 }
 
+/// How a reviewer may use snapshot impact context: syntax-derived leads, not
+/// proof of a runtime call.
+pub(crate) const IMPACT_CONTEXT_INSTRUCTIONS: &str = "Use files marked `snapshot_impact_reference` as local-analysis leads to inspect possible interactions with the changed code. Each `impact_edges` entry identifies a source path, relationship, symbol, certainty, and evidence line. These relationships may be heuristic or syntax-derived; they are not proof of a runtime call or defect. Confirm any finding against the supplied source text, and do not report a defect based only on an impact edge. If impact context is partial, unavailable, or omitted by the context budget, do not treat missing references as evidence that no impact exists.";
+
 pub(crate) fn provider_request_prompt(
     input: &serde_json::Value,
     review_prompt: &str,
@@ -280,7 +284,7 @@ pub(crate) fn provider_request_prompt(
         ))
     } else {
         Ok(format!(
-            "{review_prompt}\n\nUse files marked `snapshot_impact_reference` as local-analysis leads to inspect possible interactions with the changed code. Each `impact_edges` entry identifies a source path, relationship, symbol, certainty, and evidence line. These relationships may be heuristic or syntax-derived; they are not proof of a runtime call or defect. Confirm any finding against the supplied source text, and do not report a defect based only on an impact edge. If impact context is partial, unavailable, or omitted by the context budget, do not treat missing references as evidence that no impact exists.\n\nFor each finding, use the file's `changed_line_ranges` to anchor its location to the smallest changed line that directly causes the defect. Treat those ranges as exact one-based line numbers in the captured current source. Do not guess from nearby context or report an unchanged line as the finding location. If no changed line can be identified reliably, omit the line number.\n\n{FINDING_WRITING_RULES}\n\nFor review findings, return exactly the keys defined by the findings schema. Do not include an `id` field or other extra keys; Vee assigns finding identities.\n\nVee review request JSON:\n{payload}"
+            "{review_prompt}\n\n{IMPACT_CONTEXT_INSTRUCTIONS}\n\nFor each finding, use the file's `changed_line_ranges` to anchor its location to the smallest changed line that directly causes the defect. Treat those ranges as exact one-based line numbers in the captured current source. Do not guess from nearby context or report an unchanged line as the finding location. If no changed line can be identified reliably, omit the line number.\n\n{FINDING_WRITING_RULES}\n\nFor review findings, return exactly the keys defined by the findings schema. Do not include an `id` field or other extra keys; Vee assigns finding identities.\n\nVee review request JSON:\n{payload}"
         ))
     }
 }
