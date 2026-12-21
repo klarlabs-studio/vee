@@ -6,6 +6,11 @@ change configuration and output contracts.
 
 ## Unreleased
 
+## 0.2.0-alpha.2 — 2026-12-21
+
+A second alpha of 0.2.0. It fixes reviews with `anthropic-api`, which every
+earlier version, 0.1.0 included, fails with HTTP 400.
+
 ### Fixes
 
 - Reviews with `anthropic-api` no longer fail with HTTP 400 (#133). The
