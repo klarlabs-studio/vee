@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-27
+- **Amended by:** [ADR 0078](0078-prereleases-are-not-signed.md) (prereleases are not signed)
 
 ## Context
 

@@ -6,6 +6,11 @@ change configuration and output contracts.
 
 ## Unreleased
 
+## 0.2.0-alpha.2 — 2026-12-21
+
+A second alpha of 0.2.0. It fixes reviews with `anthropic-api`, which every
+earlier version, 0.1.0 included, fails with HTTP 400.
+
 ### Fixes
 
 - Reviews with `anthropic-api` no longer fail with HTTP 400 (#133). The
@@ -13,6 +18,12 @@ change configuration and output contracts.
   in a strict response schema, so Vee leaves them out of the schema it sends
   to `api.anthropic.com` and still checks those limits on the answer. Other
   endpoints get the full schema.
+
+### Releases
+
+- Prereleases are no longer signed or notarized (ADR 0078). Checksums and
+  build provenance attestations still cover them. Final releases still need
+  both signatures.
 
 ### Operator pins for credential targets
 

@@ -112,9 +112,9 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       BUILD_MANIFEST_NAME: target/distrib/${{ join(matrix.targets, '-') }}-dist-manifest.json
-      CODESIGN_CERTIFICATE: ${{ secrets.CODESIGN_CERTIFICATE }}
-      CODESIGN_CERTIFICATE_PASSWORD: ${{ secrets.CODESIGN_CERTIFICATE_PASSWORD }}
-      CODESIGN_IDENTITY: ${{ secrets.CODESIGN_IDENTITY }}
+      CODESIGN_CERTIFICATE: ${{ !fromJson(needs.plan.outputs.val).announcement_is_prerelease && secrets.CODESIGN_CERTIFICATE || '' }}
+      CODESIGN_CERTIFICATE_PASSWORD: ${{ !fromJson(needs.plan.outputs.val).announcement_is_prerelease && secrets.CODESIGN_CERTIFICATE_PASSWORD || '' }}
+      CODESIGN_IDENTITY: ${{ !fromJson(needs.plan.outputs.val).announcement_is_prerelease && secrets.CODESIGN_IDENTITY || '' }}
       CODESIGN_OPTIONS: "runtime"
     permissions:
       "attestations": "write"
@@ -153,7 +153,7 @@ jobs:
           dist build ${{ needs.plan.outputs.tag-flag }} --print=linkage --output-format=json ${{ matrix.dist_args }} > dist-manifest.json
           echo "dist ran successfully"
       - name: Notarize macOS binaries
-        if: ${{ runner.os == 'macOS' && needs.plan.outputs.publishing == 'true' }}
+        if: ${{ runner.os == 'macOS' && needs.plan.outputs.publishing == 'true' && !fromJson(needs.plan.outputs.val).announcement_is_prerelease }}
         env:
           APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}

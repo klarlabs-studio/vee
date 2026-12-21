@@ -4,24 +4,27 @@
 dist 0.34 renders a local post-announce job with the path "$/.github/..." and
 without the permissions the called workflow needs, commits the Homebrew
 formula to the shared tap as its own vendor's bot, and neither enables the
-hardened runtime nor notarizes macOS binaries. Run after `dist generate`;
+hardened runtime nor notarizes macOS binaries. It also signs prereleases,
+which this project ships unsigned (ADR 0078). Run after `dist generate`;
 running it again changes nothing.
 """
 from pathlib import Path
 
 WORKFLOW = Path(__file__).resolve().parent.parent / ".github/workflows/release.yml"
+# A prerelease is not signed or notarized (ADR 0078).
+FINAL = "!fromJson(needs.plan.outputs.val).announcement_is_prerelease"
 PERMISSIONS = """    permissions:
       contents: read
       packages: write
       id-token: write
       attestations: write
 """
-NOTARIZE = """      - name: Notarize macOS binaries
-        if: ${{ runner.os == 'macOS' && needs.plan.outputs.publishing == 'true' }}
+NOTARIZE = f"""      - name: Notarize macOS binaries
+        if: ${{{{ runner.os == 'macOS' && needs.plan.outputs.publishing == 'true' && {FINAL} }}}}
         env:
-          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
-          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+          APPLE_NOTARY_KEY: ${{{{ secrets.APPLE_NOTARY_KEY }}}}
+          APPLE_NOTARY_KEY_ID: ${{{{ secrets.APPLE_NOTARY_KEY_ID }}}}
+          APPLE_NOTARY_ISSUER: ${{{{ secrets.APPLE_NOTARY_ISSUER }}}}
         run: python3 scripts/notarize-macos.py --directory target/distrib
 """
 
@@ -49,5 +52,15 @@ if "name: Notarize macOS binaries" not in text:
     if text.count(attest) != 1:
         raise SystemExit("could not find the Attest step of build-local-artifacts")
     text = text.replace(attest, NOTARIZE + attest)
+# dist signs whenever the certificate is present, so a prerelease gets none:
+# without it dist builds the binaries unsigned.
+for name in ("CODESIGN_CERTIFICATE", "CODESIGN_CERTIFICATE_PASSWORD", "CODESIGN_IDENTITY"):
+    signed = f"      {name}: ${{{{ {FINAL} && secrets.{name} || '' }}}}\n"
+    if signed in text:
+        continue
+    always = f"      {name}: ${{{{ secrets.{name} }}}}\n"
+    if text.count(always) != 1:
+        raise SystemExit(f"could not find {name} in build-local-artifacts")
+    text = text.replace(always, signed)
 WORKFLOW.write_text(text)
 print(f"patched {WORKFLOW}")

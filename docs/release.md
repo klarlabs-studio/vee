@@ -25,7 +25,7 @@ Pushing a version tag publishes a release, so tag only a tested commit.
 
 1. **Tag the commit.** Push a `vX.Y.Z` tag that matches the workspace version. A suffix such as `-rc.1` makes it a prerelease. The workflow then:
    - builds `vee` for Linux x86_64 and arm64, macOS arm64 and x86_64, and Windows x86_64, each on a native runner;
-   - signs the macOS binaries with the team's Developer ID and the hardened runtime, and notarizes them with Apple; the release fails if either is missing (see [macOS signing](#macos-signing));
+   - signs the macOS binaries with the team's Developer ID and the hardened runtime, and notarizes them with Apple; the release fails if either is missing (see [macOS signing](#macos-signing)). A prerelease skips both and ships unsigned;
    - writes a checksum for each archive and a combined `sha256.sum`;
    - attests build provenance;
    - creates shell and PowerShell installers and a Homebrew formula;
@@ -37,7 +37,7 @@ Pushing a version tag publishes a release, so tag only a tested commit.
    - pushes `ghcr.io/klarlabs-studio/vee:<tag>` and attests the image.
 
    A prerelease does not move `:latest`.
-3. **Sign the release** on your own machine, with an SSH key listed in `.github/release-signers` ([ADR 0039](adr/0039-releases-signed-with-a-maintainer-key.md)):
+3. **Sign the release**, unless it is a prerelease, on your own machine, with an SSH key listed in `.github/release-signers` ([ADR 0039](adr/0039-releases-signed-with-a-maintainer-key.md)):
 
    ```sh
    python3 scripts/release-signature.py sign --tag vX.Y.Z --key ~/.ssh/id_ed25519
@@ -66,6 +66,8 @@ vee-release namespaces="vee-release" ssh-ed25519 AAAA... maintainer
 
 ### macOS signing
 
+This applies to final releases. A prerelease is built without the certificate and is not notarized ([ADR 0078](adr/0078-prereleases-are-not-signed.md)), so it needs none of these secrets.
+
 dist signs each macOS binary with `codesign` before archiving it ([ADR 0040](adr/0040-signed-and-notarized-macos-binaries.md)). Then `scripts/notarize-macos.py` takes the binary from each macOS archive. It checks for a Developer ID signature, the hardened runtime and a secure timestamp, submits the binary to Apple's notary service, and fails the release unless Apple accepts it. A bare binary cannot hold a stapled ticket, so Gatekeeper looks the ticket up online the first time the binary runs. The workflow reads these repository secrets:
 
 | Secret | Contents |
@@ -86,18 +88,22 @@ The installers check each archive against the checksum built into them. `VEE_DOW
 ## Release boundary
 
 - **Do not advertise a registry package or an installer for Windows** until it is configured and tested.
-- **macOS:** the binaries are signed with a Developer ID and notarized, so Gatekeeper accepts them when they were downloaded in a browser. Windows binaries are not code-signed, so SmartScreen may warn about them.
+- **macOS:** the binaries are signed with a Developer ID and notarized, so Gatekeeper accepts them when they were downloaded in a browser. A prerelease is not signed, so macOS blocks one downloaded in a browser until the user allows it; the installers are not affected. Windows binaries are not code-signed, so SmartScreen may warn about them.
 - **Signatures:** a release is signed with a maintainer key once `sha256.sum.sig` is attached to it. Until a maintainer signs it, its integrity rests on GitHub's provenance attestations and the published checksums. The installers check checksums, not the signature.
 - **Hosted acceptance covers GitHub only.** Hosted CI runs on Linux, macOS and Windows. The GitHub lifecycle acceptance runbook passed against a real repository on 2026-12-02 ([record](acceptance/github-hosted-2026-12-02.md)). The other hosts (GitLab, Bitbucket Cloud and Data Center, Azure DevOps, Gerrit, Gitea and Forgejo) and the documentation, design and work-item connectors are tested against HTTP fixtures only; real-account acceptance for them is still open.
-- **0.2.0-alpha.1 is an alpha.** Its new features are tested against fixtures and fake providers, not yet against real accounts or models; configuration and JSON contracts may still change before 0.2.0.
+- **0.2.0-alpha.2 is an alpha.** Its new features are tested against fixtures and fake providers, not yet against real accounts or models; configuration and JSON contracts may still change before 0.2.0.
 
 ## Latest clean-source acceptance
+
+Release candidate for 0.2.0-alpha.2, checked on 2026-12-21 at `7c22c59` on macOS (arm64). `scripts/verify-clean-build.py` passed from a fresh source copy: `npm ci` found 0 vulnerabilities, the UI rebuilt byte-for-byte, 55 browser tests, formatting and strict Clippy passed, 1,165 locked workspace tests passed, and the installed binary returned `vee 0.2.0-alpha.2`. The installed-workflow, historical-comparison and historical-benchmark-safety acceptance scripts also passed. Only the release workflow and documentation changed after that commit.
+
+`docs/performance-baseline-2026-12-21.json` records local overhead on a busy machine: medians of 1.43 s for 100 files / 5 changed and 3.03 s for 1,000 / 25, against 1.17 s and 3.11 s on 2026-12-12. The 5,000 / 100 figure (13.16 s, samples from 11.4 s to 66.4 s) was taken while the load average rose past 80 on 10 cores, so it says nothing about a regression.
+
+### Earlier acceptance
 
 Release candidate for 0.2.0-alpha.1, checked on 2026-12-12 at `ff81fcc` on macOS (arm64). `scripts/verify-clean-build.py` passed from a fresh source copy: `npm ci` found 0 vulnerabilities, the UI rebuilt byte-for-byte, 55 browser tests, formatting and strict Clippy passed, 1,049 locked workspace tests passed, and the installed binary returned `vee 0.2.0-alpha.1`. The installed-workflow and historical-benchmark-safety acceptance scripts also passed. The script needs `jsonschema`, so run it from a virtualenv with `scripts/acceptance/requirements.txt`. The installed-workflow script no longer reads the maintainer's own `~/.config/vee/config.yaml` (#101).
 
 `docs/performance-baseline-2026-12-12.json` records local overhead. The machine was shared with other work (load average 7–20 on 10 cores), so the medians are noisy: 1.17 s for 100 files / 5 changed, 3.11 s for 1,000 / 25, and 7.60 s for 5,000 / 100, against 0.50 s, 2.72 s and 10.86 s on 2026-11-25. A paired run of the `v0.1.0` and candidate debug binaries, back to back under the same load, showed no regression at 1,000 / 25 (1.70 s against 1.59 s). At 100 / 5 the candidate's fastest runs were about 0.1–0.2 s slower per review than 0.1.0's; that fixed overhead is not yet explained.
-
-### Earlier acceptance
 
 Release candidate for 0.1.0, checked on 2026-11-25 at `99abc11`. On macOS (arm64), `scripts/verify-clean-build.py` passed from a fresh source copy: the UI rebuilt byte-for-byte, the browser tests, formatting, strict Clippy and the locked workspace tests passed, and the installed binary returned `vee 0.1.0`. The installed-workflow, historical-comparison and benchmark-safety acceptance scripts also passed. Every Linux, macOS and Windows job of hosted CI passed for the same commit. `docs/performance-baseline-2026-11-25.json` records local overhead: a 25-file change in a 1,000-file repository took 2.7 s (median), against 3.6 s on 2026-11-21. Real-host acceptance on GitHub remains open.
 
