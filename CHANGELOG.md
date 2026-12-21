@@ -19,6 +19,12 @@ earlier version, 0.1.0 included, fails with HTTP 400.
   to `api.anthropic.com` and still checks those limits on the answer. Other
   endpoints get the full schema.
 
+### Releases
+
+- Prereleases are no longer signed or notarized (ADR 0078). Checksums and
+  build provenance attestations still cover them. Final releases still need
+  both signatures.
+
 ### Operator pins for credential targets
 
 - The pins that decide where a cloud credential may go can now come from
