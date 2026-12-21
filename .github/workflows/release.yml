@@ -112,10 +112,6 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       BUILD_MANIFEST_NAME: target/distrib/${{ join(matrix.targets, '-') }}-dist-manifest.json
-      CODESIGN_CERTIFICATE: ${{ !fromJson(needs.plan.outputs.val).announcement_is_prerelease && secrets.CODESIGN_CERTIFICATE || '' }}
-      CODESIGN_CERTIFICATE_PASSWORD: ${{ !fromJson(needs.plan.outputs.val).announcement_is_prerelease && secrets.CODESIGN_CERTIFICATE_PASSWORD || '' }}
-      CODESIGN_IDENTITY: ${{ !fromJson(needs.plan.outputs.val).announcement_is_prerelease && secrets.CODESIGN_IDENTITY || '' }}
-      CODESIGN_OPTIONS: "runtime"
     permissions:
       "attestations": "write"
       "contents": "read"
@@ -147,6 +143,26 @@ jobs:
       - name: Install dependencies
         run: |
           ${{ matrix.packages_install }}
+      - name: Load the signing certificate
+        if: ${{ runner.os == 'macOS' && needs.plan.outputs.publishing == 'true' && !fromJson(needs.plan.outputs.val).announcement_is_prerelease }}
+        shell: bash
+        env:
+          CERTIFICATE: ${{ secrets.CODESIGN_CERTIFICATE }}
+          PASSWORD: ${{ secrets.CODESIGN_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.CODESIGN_IDENTITY }}
+        run: |
+          # dist signs when these exist, even empty, so an unsigned build must not
+          # have them (ADR 0078). CODESIGN_OPTIONS turns on the hardened runtime.
+          if [ -z "$CERTIFICATE" ] || [ -z "$PASSWORD" ] || [ -z "$IDENTITY" ]; then
+            echo "::error::a final release needs the CODESIGN_* secrets (docs/release.md)"
+            exit 1
+          fi
+          {
+            printf 'CODESIGN_CERTIFICATE<<END_OF_VALUE\n%s\nEND_OF_VALUE\n' "$CERTIFICATE"
+            printf 'CODESIGN_CERTIFICATE_PASSWORD<<END_OF_VALUE\n%s\nEND_OF_VALUE\n' "$PASSWORD"
+            printf 'CODESIGN_IDENTITY<<END_OF_VALUE\n%s\nEND_OF_VALUE\n' "$IDENTITY"
+            echo 'CODESIGN_OPTIONS=runtime'
+          } >> "$GITHUB_ENV"
       - name: Build artifacts
         run: |
           # Actually do builds and make zips and whatnot

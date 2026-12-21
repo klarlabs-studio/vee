@@ -9,6 +9,7 @@ which this project ships unsigned (ADR 0078). Run after `dist generate`;
 running it again changes nothing.
 """
 from pathlib import Path
+import re
 
 WORKFLOW = Path(__file__).resolve().parent.parent / ".github/workflows/release.yml"
 # A prerelease is not signed or notarized (ADR 0078).
@@ -18,6 +19,27 @@ PERMISSIONS = """    permissions:
       packages: write
       id-token: write
       attestations: write
+"""
+CERTIFICATE = f"""      - name: Load the signing certificate
+        if: ${{{{ runner.os == 'macOS' && needs.plan.outputs.publishing == 'true' && {FINAL} }}}}
+        shell: bash
+        env:
+          CERTIFICATE: ${{{{ secrets.CODESIGN_CERTIFICATE }}}}
+          PASSWORD: ${{{{ secrets.CODESIGN_CERTIFICATE_PASSWORD }}}}
+          IDENTITY: ${{{{ secrets.CODESIGN_IDENTITY }}}}
+        run: |
+          # dist signs when these exist, even empty, so an unsigned build must not
+          # have them (ADR 0078). CODESIGN_OPTIONS turns on the hardened runtime.
+          if [ -z "$CERTIFICATE" ] || [ -z "$PASSWORD" ] || [ -z "$IDENTITY" ]; then
+            echo "::error::a final release needs the CODESIGN_* secrets (docs/release.md)"
+            exit 1
+          fi
+          {{
+            printf 'CODESIGN_CERTIFICATE<<END_OF_VALUE\\n%s\\nEND_OF_VALUE\\n' "$CERTIFICATE"
+            printf 'CODESIGN_CERTIFICATE_PASSWORD<<END_OF_VALUE\\n%s\\nEND_OF_VALUE\\n' "$PASSWORD"
+            printf 'CODESIGN_IDENTITY<<END_OF_VALUE\\n%s\\nEND_OF_VALUE\\n' "$IDENTITY"
+            echo 'CODESIGN_OPTIONS=runtime'
+          }} >> "$GITHUB_ENV"
 """
 NOTARIZE = f"""      - name: Notarize macOS binaries
         if: ${{{{ runner.os == 'macOS' && needs.plan.outputs.publishing == 'true' && {FINAL} }}}}
@@ -42,25 +64,27 @@ text = text.replace(
     'GITHUB_EMAIL: "admin+bot@axo.dev"',
     'GITHUB_EMAIL: "41898282+github-actions[bot]@users.noreply.github.com"',
 )
-# Notarization needs the hardened runtime, which dist passes to codesign only
-# through CODESIGN_OPTIONS, and a step dist does not have.
-identity = "      CODESIGN_IDENTITY: ${{ secrets.CODESIGN_IDENTITY }}\n"
-if "CODESIGN_OPTIONS" not in text:
-    text = text.replace(identity, identity + '      CODESIGN_OPTIONS: "runtime"\n', 1)
+# dist does not notarize.
 if "name: Notarize macOS binaries" not in text:
     attest = "      - name: Attest\n        uses: actions/attest@v4\n"
     if text.count(attest) != 1:
         raise SystemExit("could not find the Attest step of build-local-artifacts")
     text = text.replace(attest, NOTARIZE + attest)
-# dist signs whenever the certificate is present, so a prerelease gets none:
-# without it dist builds the binaries unsigned.
-for name in ("CODESIGN_CERTIFICATE", "CODESIGN_CERTIFICATE_PASSWORD", "CODESIGN_IDENTITY"):
-    signed = f"      {name}: ${{{{ {FINAL} && secrets.{name} || '' }}}}\n"
-    if signed in text:
-        continue
-    always = f"      {name}: ${{{{ secrets.{name} }}}}\n"
-    if text.count(always) != 1:
-        raise SystemExit(f"could not find {name} in build-local-artifacts")
-    text = text.replace(always, signed)
+# dist imports whatever CODESIGN_* holds, an empty value included, so for an
+# unsigned build the variables must not exist. Take them out of the job's
+# environment and load them in a step that runs only for a signed build.
+for line in (
+    "      CODESIGN_CERTIFICATE: ${{ secrets.CODESIGN_CERTIFICATE }}\n",
+    "      CODESIGN_CERTIFICATE_PASSWORD: ${{ secrets.CODESIGN_CERTIFICATE_PASSWORD }}\n",
+    "      CODESIGN_IDENTITY: ${{ secrets.CODESIGN_IDENTITY }}\n",
+):
+    text = text.replace(line, "")
+if "name: Load the signing certificate" not in text:
+    build = "      - name: Build artifacts\n        run: |\n          # Actually do builds"
+    if text.count(build) != 1:
+        raise SystemExit("could not find the Build artifacts step of build-local-artifacts")
+    text = text.replace(build, CERTIFICATE + build)
+if re.search(r"^      CODESIGN_", text, re.M):
+    raise SystemExit("a CODESIGN_* variable is still set for the whole job")
 WORKFLOW.write_text(text)
 print(f"patched {WORKFLOW}")
