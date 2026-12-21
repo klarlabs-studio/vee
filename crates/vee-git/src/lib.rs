@@ -868,10 +868,7 @@ pub fn capture(path: &Path, scope: ChangeScope) -> Result<ChangeSet, String> {
                     ],
                 )?,
             )?;
-            add_paths(
-                &mut paths,
-                git(&root, &["ls-files", "--others", "--exclude-standard", "-z"])?,
-            )?;
+            add_untracked_paths(&root, &mut paths)?;
         }
         ChangeScope::BaseAndWorktree { base_oid } => {
             if let Some(base) = base_oid {
@@ -905,20 +902,11 @@ pub fn capture(path: &Path, scope: ChangeScope) -> Result<ChangeSet, String> {
                     ],
                 )?,
             )?;
-            add_paths(
-                &mut paths,
-                git(&root, &["ls-files", "--others", "--exclude-standard", "-z"])?,
-            )?;
+            add_untracked_paths(&root, &mut paths)?;
         }
         ChangeScope::Commit { .. } => unreachable!("commit scopes returned above"),
         ChangeScope::CommitRange { .. } => unreachable!("commit range scopes returned above"),
     }
-    paths.retain(|path| {
-        path.components()
-            .next()
-            .is_none_or(|component| component.as_os_str() != ".vee")
-            && path != Path::new(".vee.yaml")
-    });
     paths.sort();
     paths.dedup();
     let files = if scope.staged() {
@@ -1316,6 +1304,24 @@ fn validate_relative_path(relative: &Path) -> Result<(), String> {
             relative.display()
         ));
     }
+    Ok(())
+}
+
+/// Add the untracked files of `root`, without the ones Vee writes: its store
+/// under `.vee/` and a `.vee.yaml` that `vee init` made and nobody added yet.
+/// Tracked files there are configuration, and a change to them is captured
+/// like any other.
+fn add_untracked_paths(root: &Path, paths: &mut Vec<PathBuf>) -> Result<(), String> {
+    let mut untracked = Vec::new();
+    add_paths(
+        &mut untracked,
+        git(root, &["ls-files", "--others", "--exclude-standard", "-z"])?,
+    )?;
+    paths.extend(
+        untracked
+            .into_iter()
+            .filter(|path| !path.starts_with(".vee") && path != Path::new(".vee.yaml")),
+    );
     Ok(())
 }
 
@@ -1781,6 +1787,48 @@ mod tests {
 
         let paths: Vec<_> = change.files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(paths, vec!["new.rs", "tracked.rs"]);
+    }
+
+    /// Vee's configuration decides what a review checks, so a committed or
+    /// edited change to it is part of the change. Only the files Vee itself
+    /// writes, which are untracked, are not.
+    #[test]
+    fn a_change_to_tracked_vee_configuration_is_captured_like_any_other() {
+        let repo = Repo::new();
+        let head = || {
+            let output = git(repo.path(), &["rev-parse", "HEAD"]).unwrap();
+            String::from_utf8(output).unwrap().trim().to_owned()
+        };
+        let base = head();
+        fs::create_dir_all(repo.path().join(".vee/reviewers")).unwrap();
+        fs::write(repo.path().join(".vee.yaml"), "version: 1\n").unwrap();
+        fs::write(repo.path().join(".vee/reviewers/rust.md"), "Be strict.\n").unwrap();
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-qm", "configure Vee"]);
+        fs::write(repo.path().join(".vee/vee.sqlite"), "state").unwrap();
+
+        let paths = |scope| {
+            let change = capture(repo.path(), scope).unwrap();
+            let paths = change.files.into_iter().map(|file| file.path);
+            paths.collect::<Vec<_>>()
+        };
+        let since_base = || ChangeScope::BaseAndWorktree {
+            base_oid: Some(base.clone()),
+        };
+        let expected = vec![".vee.yaml", ".vee/reviewers/rust.md"];
+        assert_eq!(paths(since_base()), expected);
+        assert_eq!(
+            paths(ChangeScope::CommitRange {
+                from: base.clone(),
+                to: head(),
+            }),
+            expected
+        );
+
+        fs::write(repo.path().join(".vee.yaml"), "version: 1\npolicy: {}\n").unwrap();
+        assert_eq!(paths(ChangeScope::WorkingTree), vec![".vee.yaml"]);
+        repo.git(&["add", ".vee.yaml"]);
+        assert_eq!(paths(ChangeScope::Staged), vec![".vee.yaml"]);
     }
 
     #[test]

@@ -381,6 +381,7 @@ jobs:
     needs:
       - plan
       - announce
+    if: ${{ always() && needs.plan.result == 'success' && needs.announce.result == 'success' }}
     permissions:
       contents: read
       packages: write

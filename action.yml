@@ -255,8 +255,10 @@ runs:
           args+=(--approve)
         fi
         result="$RUNNER_TEMP/vee-ci-run.json"
-        vee "${args[@]}" > "$result"
-        status=$?
+        # The step's shell stops at the first failure, so catch vee's exit
+        # code: a blocked or failed review still has to say why below.
+        status=0
+        vee "${args[@]}" > "$result" || status=$?
         if [ -s "$result" ]; then
           echo "gate=$(jq -r '.gate // .run.gate // empty' "$result")" >> "$GITHUB_OUTPUT"
           echo "review-id=$(jq -r '.review_id // .run.review_id // empty' "$result")" >> "$GITHUB_OUTPUT"
