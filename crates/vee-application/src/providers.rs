@@ -937,6 +937,75 @@ fn same_origin(endpoint: &reqwest::Url, operator: &Pin) -> Result<bool, String> 
         && pinned.port_or_known_default() == endpoint.port_or_known_default())
 }
 
+/// Size, range and identity keywords the Anthropic endpoint refuses in a
+/// strict response schema: it answers HTTP 400 to the whole request (#133).
+const ANTHROPIC_UNSUPPORTED_SCHEMA_KEYWORDS: [&str; 10] = [
+    "$schema",
+    "$id",
+    "minLength",
+    "maxLength",
+    "minimum",
+    "maximum",
+    "minItems",
+    "maxItems",
+    "uniqueItems",
+    "pattern",
+];
+
+/// The response schema as `endpoint` accepts it. The limits left out for
+/// Anthropic only guide the model: Vee checks them again on the answer.
+pub(crate) fn schema_for_endpoint(
+    endpoint: &reqwest::Url,
+    schema: serde_json::Value,
+) -> serde_json::Value {
+    if endpoint.host_str() == Some("api.anthropic.com") {
+        without_unsupported_keywords(schema)
+    } else {
+        schema
+    }
+}
+
+fn without_unsupported_keywords(schema: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match schema {
+        Value::Object(keywords) => Value::Object(
+            keywords
+                .into_iter()
+                .filter(|(keyword, _)| {
+                    !ANTHROPIC_UNSUPPORTED_SCHEMA_KEYWORDS.contains(&keyword.as_str())
+                })
+                .map(|(keyword, value)| {
+                    let value = match (keyword.as_str(), value) {
+                        // These map names to schemas: a property may be called
+                        // `pattern`, so only what is under a name is a schema.
+                        ("properties" | "$defs" | "definitions", Value::Object(named)) => {
+                            Value::Object(
+                                named
+                                    .into_iter()
+                                    .map(|(name, schema)| {
+                                        (name, without_unsupported_keywords(schema))
+                                    })
+                                    .collect(),
+                            )
+                        }
+                        // Data, not schemas.
+                        ("const" | "enum" | "default" | "examples", value) => value,
+                        (_, value) => without_unsupported_keywords(value),
+                    };
+                    (keyword, value)
+                })
+                .collect(),
+        ),
+        Value::Array(schemas) => Value::Array(
+            schemas
+                .into_iter()
+                .map(without_unsupported_keywords)
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
 fn execute_openai_compatible_for(
     request: &ProviderRequest,
     cancellation: Option<&tokio_util::sync::CancellationToken>,
@@ -978,6 +1047,7 @@ fn execute_openai_compatible_for(
         .get("output_schema")
         .cloned()
         .ok_or_else(|| "OpenAI-compatible request is missing output_schema".to_string())?;
+    let schema = schema_for_endpoint(&endpoint, schema);
     let payload = serde_json::json!({
         "model": model,
         "messages": [
@@ -1612,7 +1682,7 @@ pub(crate) fn openai_response_read_diagnostic(error: reqwest::Error) -> String {
 pub(crate) fn openai_http_diagnostic(status: reqwest::StatusCode) -> String {
     let code = status.as_u16();
     let explanation = match code {
-        400 => "request rejected; check endpoint compatibility, request format, and model context limits",
+        400 => "request rejected; check endpoint compatibility, request format, response schema support, account credit, and model context limits",
         401 | 403 => "authentication or permission rejected",
         404 => "endpoint or model route not found",
         408 => "provider timed out processing the request",

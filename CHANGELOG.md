@@ -6,6 +6,14 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Fixes
+
+- Reviews with `anthropic-api` no longer fail with HTTP 400 (#133). The
+  endpoint refuses size and range keywords such as `minLength` and `minimum`
+  in a strict response schema, so Vee leaves them out of the schema it sends
+  to `api.anthropic.com` and still checks those limits on the answer. Other
+  endpoints get the full schema.
+
 ### Operator pins for credential targets
 
 - The pins that decide where a cloud credential may go can now come from
