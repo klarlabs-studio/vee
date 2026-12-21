@@ -79,7 +79,7 @@ dist signs each macOS binary with `codesign` before archiving it ([ADR 0040](adr
 | `APPLE_NOTARY_KEY_ID` | That key's ID |
 | `APPLE_NOTARY_ISSUER` | The issuer ID shown above the team keys |
 
-Without them, dist only warns and builds unsigned binaries, so the notarization step fails the release instead. To check a downloaded binary: `codesign --verify --strict --verbose=2 vee` and `codesign -dv vee 2>&1 | grep Authority`. `python3 scripts/notarize-macos.py --check-only --directory <dir>` runs the same checks on archives without notarizing them.
+The workflow loads them only on the macOS runners of a final release, and fails if one is missing. They cannot be set to an empty value instead: dist would try to import it as a certificate. To check a downloaded binary: `codesign --verify --strict --verbose=2 vee` and `codesign -dv vee 2>&1 | grep Authority`. `python3 scripts/notarize-macos.py --check-only --directory <dir>` runs the same checks on archives without notarizing them.
 
 Pull requests run `dist plan`, which checks the release configuration without building.
 
