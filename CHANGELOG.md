@@ -6,6 +6,18 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Fixes
+
+- A pull request that adds or changes `.vee.yaml` or a committed file under
+  `.vee/` is reviewed with that change, and its review can be published. Vee
+  left those files out of the review without saying so, and `vee ci run` then
+  failed with "captured worktree content differs from the committed PR diff".
+  Untracked files there, which Vee writes, are still left out.
+- The GitHub Action says why a review was blocked or failed. Its step stopped
+  at Vee's exit code, before it printed the gate or the error and before it
+  set the `gate` and `review-id` outputs.
+- A prerelease publishes its container image again (#138).
+
 ## 0.2.0-alpha.2 — 2026-12-21
 
 A second alpha of 0.2.0. It fixes reviews with `anthropic-api`, which every

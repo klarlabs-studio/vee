@@ -484,6 +484,36 @@ mod tests {
         }
     }
 
+    /// A pull request that adds or changes Vee's configuration can be
+    /// published: both captures see those files.
+    #[cfg(unix)]
+    #[test]
+    fn a_committed_change_to_vee_configuration_matches() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let base = repository_with_committed_change(root);
+        std::fs::create_dir_all(root.join(".vee/reviewers")).unwrap();
+        std::fs::write(root.join(".vee.yaml"), "version: 1\n").unwrap();
+        std::fs::write(root.join(".vee/reviewers/rust.md"), "Be strict.\n").unwrap();
+        for args in [&["add", "-A"][..], &["commit", "-q", "-m", "configure Vee"]] {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        std::fs::write(root.join(".vee/vee.sqlite"), "state").unwrap();
+        let review = worktree_review(root, &base);
+        assert!(
+            committed_snapshot_matches_review(root, &review).unwrap(),
+            "{:?}",
+            review.files
+        );
+        assert!(review.files.iter().any(|file| file.path == ".vee.yaml"));
+    }
+
     /// Changing whether a file is executable is a change git records, so it
     /// still makes the reviewed content differ from the commit.
     #[cfg(unix)]

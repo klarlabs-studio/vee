@@ -20,6 +20,9 @@ PERMISSIONS = """    permissions:
       id-token: write
       attestations: write
 """
+# A prerelease skips the Homebrew job, and without a condition GitHub then
+# skips every job after it, although `announce` itself ran (#138).
+CONTAINER_IF = "    if: ${{ always() && needs.plan.result == 'success' && needs.announce.result == 'success' }}\n"
 CERTIFICATE = f"""      - name: Load the signing certificate
         if: ${{{{ runner.os == 'macOS' && needs.plan.outputs.publishing == 'true' && {FINAL} }}}}
         shell: bash
@@ -57,6 +60,8 @@ start = text.index(job)
 uses = text.index("    uses: ./.github/workflows/container.yml", start)
 if "    permissions:" not in text[start:uses]:
     text = text[:uses] + PERMISSIONS + text[uses:]
+if CONTAINER_IF not in text:
+    text = text.replace(PERMISSIONS, CONTAINER_IF + PERMISSIONS, 1)
 # The tap is shared by the organization's projects; commit as the account the
 # token acts for, not as dist's vendor.
 text = text.replace('GITHUB_USER: "axo bot"', 'GITHUB_USER: "github-actions[bot]"')
