@@ -562,6 +562,78 @@ fn claude_cli_adapter_uses_restricted_schema_validated_json_contract() {
 }
 
 #[test]
+fn anthropic_gets_the_findings_schema_without_the_keywords_it_refuses() {
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../schemas/provider-findings-v1.schema.json"
+    ))
+    .unwrap();
+    let anthropic = reqwest::Url::parse("https://api.anthropic.com/v1/chat/completions").unwrap();
+    let sent = schema_for_endpoint(&anthropic, schema.clone());
+    let text = sent.to_string();
+    for keyword in ANTHROPIC_UNSUPPORTED_SCHEMA_KEYWORDS {
+        assert!(
+            !text.contains(&format!("\"{keyword}\":")),
+            "{keyword} is still sent: {text}"
+        );
+    }
+    // The shape the answer is parsed by is untouched.
+    let finding = &sent["properties"]["findings"]["items"];
+    let original = &schema["properties"]["findings"]["items"];
+    assert_eq!(finding["required"], original["required"]);
+    assert_eq!(finding["additionalProperties"], false);
+    assert_eq!(
+        finding["properties"]["severity"],
+        original["properties"]["severity"]
+    );
+    assert_eq!(
+        finding["properties"]["line"],
+        serde_json::json!({"type": ["integer", "null"]})
+    );
+    assert_eq!(
+        finding["properties"].as_object().unwrap().len(),
+        original["properties"].as_object().unwrap().len()
+    );
+
+    for other in [
+        "https://api.openai.com/v1/chat/completions",
+        "http://127.0.0.1:8080/v1/chat/completions",
+        "https://api.anthropic.com.example.net/v1/chat/completions",
+    ] {
+        let endpoint = reqwest::Url::parse(other).unwrap();
+        assert_eq!(schema_for_endpoint(&endpoint, schema.clone()), schema);
+    }
+}
+
+#[test]
+fn anthropic_schema_keeps_properties_and_values_named_like_keywords() {
+    let endpoint = reqwest::Url::parse("https://api.anthropic.com/v1/chat/completions").unwrap();
+    let sent = schema_for_endpoint(
+        &endpoint,
+        serde_json::json!({
+            "type": "object",
+            "required": ["pattern"],
+            "properties": {
+                "pattern": {"type": "string", "pattern": "^a", "minLength": 1},
+                "limit": {"const": {"minimum": 1}},
+                "either": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}]}
+            }
+        }),
+    );
+    assert_eq!(
+        sent,
+        serde_json::json!({
+            "type": "object",
+            "required": ["pattern"],
+            "properties": {
+                "pattern": {"type": "string"},
+                "limit": {"const": {"minimum": 1}},
+                "either": {"anyOf": [{"type": "integer"}, {"type": "null"}]}
+            }
+        })
+    );
+}
+
+#[test]
 fn openai_compatible_adapter_sends_schema_and_extracts_content() {
     use std::io::{Read, Write};
     use std::net::TcpListener;
