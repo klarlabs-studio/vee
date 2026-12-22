@@ -6,6 +6,11 @@ change configuration and output contracts.
 
 ## Unreleased
 
+## 0.2.0-alpha.3 — 2026-12-22
+
+A third alpha of 0.2.0. It fixes `vee ci run` on pull requests that touch
+Vee's own configuration, and makes the GitHub Action say why a review failed.
+
 ### Fixes
 
 - A pull request that adds or changes `.vee.yaml` or a committed file under
