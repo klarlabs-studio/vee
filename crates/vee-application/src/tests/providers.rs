@@ -599,8 +599,12 @@ fn anthropic_gets_the_findings_schema_without_the_keywords_it_refuses() {
         "http://127.0.0.1:8080/v1/chat/completions",
         "https://api.anthropic.com.example.net/v1/chat/completions",
     ] {
+        // Everywhere else the schema is sent strict (#149).
         let endpoint = reqwest::Url::parse(other).unwrap();
-        assert_eq!(schema_for_endpoint(&endpoint, schema.clone()), schema);
+        assert_eq!(
+            schema_for_endpoint(&endpoint, schema.clone()),
+            strict_output_schema(schema.clone())
+        );
     }
 }
 

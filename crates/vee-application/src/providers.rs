@@ -2434,10 +2434,15 @@ pub(crate) fn without_added_nulls(
 /// A provider's answer, as bytes of JSON, without the nulls a strict schema
 /// added. An answer that is not JSON is left for the schema check to refuse.
 fn answer_without_added_nulls(answer: Vec<u8>, schema: &serde_json::Value) -> Vec<u8> {
-    match serde_json::from_slice::<serde_json::Value>(&answer) {
-        Ok(value) => serde_json::to_vec(&without_added_nulls(value, schema)).unwrap_or(answer),
-        Err(_) => answer,
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&answer) else {
+        return answer;
+    };
+    let cleaned = without_added_nulls(value.clone(), schema);
+    // The answer's own bytes, and so its digest, stay unless a null went.
+    if cleaned == value {
+        return answer;
     }
+    serde_json::to_vec(&cleaned).unwrap_or(answer)
 }
 
 /// The output schema as Codex is given it: a strict one (#149).

@@ -6,6 +6,18 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Fixes
+
+- Reviews with a `codex_cli` provider no longer always end incomplete. Codex
+  sends the output schema as a strict one and refused Vee's: an optional
+  property (`suggestion.end_line`) was not in `required`, and `const` and
+  `enum` schemas named no type. Every output schema sent to Codex, and to
+  the OpenAI-compatible endpoints other than Anthropic, which are sent the
+  schema with `strict: true` too, is now made strict: all properties
+  required, the optional ones nullable, every schema with a type. The nulls
+  this allows come off the answer before Vee checks it. A test checks every
+  output schema against the rules of each provider it goes to (#149).
+
 ## 0.2.0-alpha.5 — 2026-12-22
 
 A fifth alpha of 0.2.0. It fixes a review that failed when a push rewrote the
