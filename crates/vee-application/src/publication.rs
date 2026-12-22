@@ -421,11 +421,13 @@ pub struct PublishedReview<'a> {
 pub struct PullRequestThread {
     pub fingerprint: String,
     pub path: String,
+    /// 0 when a push rewrote the lines the thread was on.
     pub line: u64,
 }
 
 /// Vee's threads among a pull request's review comments: comments by
-/// `actor_login` that carry a fingerprint marker.
+/// `actor_login` that carry a fingerprint marker. A marker Vee could not have
+/// written names no finding and is passed over.
 pub fn vee_threads_on_pull_request(
     issues: &[vee_hosting::PullRequestReviewIssue],
     actor_login: &str,
@@ -444,7 +446,7 @@ pub fn vee_threads_on_pull_request(
             let start = issue.body.find(MARKER)? + MARKER.len();
             let end = issue.body[start..].find(" -->")?;
             let fingerprint = issue.body[start..start + end].trim();
-            (!fingerprint.is_empty()).then(|| PullRequestThread {
+            vee_hosting::valid_marker_token(fingerprint).then(|| PullRequestThread {
                 fingerprint: fingerprint.to_owned(),
                 path: issue.path.clone().unwrap_or_default(),
                 line: issue.line.unwrap_or(0),
@@ -668,6 +670,61 @@ mod tests {
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].fingerprint, "sha256:gone");
         assert_eq!(resolved[0].resolution, ThreadResolution::Resolved);
+    }
+
+    /// Vee #145: a push rewrote the lines of a finding, so the host no longer
+    /// places its comment on a line, and no review reports it any more.
+    #[test]
+    fn a_fixed_finding_whose_lines_are_gone_is_resolved_in_a_valid_publication() {
+        let comment = |fingerprint: &str| vee_hosting::PullRequestReviewIssue {
+            external_id: "1".into(),
+            author: Some("vee-bot".into()),
+            body: format!("Finding\n\n<!-- vee:fingerprint:{fingerprint} -->"),
+            path: Some("src/writes.go".into()),
+            line: None,
+            side: Some(DiffSide::New),
+            source_url: None,
+            created_at: None,
+            updated_at: None,
+            classification: "untrusted_external_review".into(),
+        };
+        // The second marker is not one Vee writes: it names no finding, and
+        // must not stop the first thread from being resolved.
+        let threads = vee_threads_on_pull_request(
+            &[comment("sha256:fixed"), comment("not a fingerprint")],
+            "vee-bot",
+        );
+        let review = PublishedReview {
+            review_id: "review",
+            snapshot_id: "snapshot",
+            findings: &[],
+            pull_request_threads: &threads,
+        };
+        let resolved = resolve_unreported_pull_request_threads(&review, &pull_request(), &[]);
+        assert_eq!(
+            resolved
+                .iter()
+                .map(|thread| (thread.fingerprint.as_str(), thread.resolution))
+                .collect::<Vec<_>>(),
+            [("sha256:fixed", ThreadResolution::Resolved)]
+        );
+        let publication = vee_hosting::ReviewPublication {
+            pull_request: pull_request(),
+            expected_revision: "base:head".into(),
+            check: CheckRun {
+                pull_request: pull_request(),
+                external_id: "review".into(),
+                name: "Vee".into(),
+                status: CheckStatus::Completed,
+                conclusion: Some(CheckConclusion::Success),
+                title: "Review passed".into(),
+                summary: "No findings".into(),
+                snapshot_id: "snapshot".into(),
+                idempotency_key: "review".into(),
+            },
+            threads: resolved,
+        };
+        assert_eq!(publication.validate(), Ok(()));
     }
 
     #[test]
