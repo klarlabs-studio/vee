@@ -6,6 +6,11 @@ change configuration and output contracts.
 
 ## Unreleased
 
+## 0.2.0-alpha.4 — 2026-12-22
+
+A fourth alpha of 0.2.0. It fixes `vee ci run` when a pull request's update
+leaves nothing new to review.
+
 ### Fixes
 
 - `vee ci run` no longer ends `incomplete` when there is nothing new to
