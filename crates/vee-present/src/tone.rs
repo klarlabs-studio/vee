@@ -38,7 +38,9 @@ pub fn finding_status(status: FindingStatus) -> Cell {
 /// values get a tone and anything else is shown neutrally as reported.
 pub fn status_text(status: &str) -> Cell {
     let tone = match status {
-        "pass" | "completed" | "cached" | "complete" | "passed" | "owned" | "used" => Tone::Success,
+        "pass" | "completed" | "cached" | "carried" | "complete" | "passed" | "owned" | "used" => {
+            Tone::Success
+        }
         "block"
         | "failed"
         | "invalid_findings"

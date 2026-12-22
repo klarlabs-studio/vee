@@ -172,10 +172,9 @@ pub fn evaluate_gate(
         && reviewed_config_digest == effective_config_digest
     {
         let required_reviewers_complete = config.policy.required_reviewers.iter().all(|required| {
-            reviewer_outcomes.iter().any(|outcome| {
-                outcome.reviewer_id == *required
-                    && matches!(outcome.status.as_str(), "completed" | "cached")
-            })
+            reviewer_outcomes
+                .iter()
+                .any(|outcome| outcome.reviewer_id == *required && outcome.completes_review())
         });
         let policy = Policy {
             block_severities: config
