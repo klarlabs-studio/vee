@@ -91,15 +91,17 @@ The installers check each archive against the checksum built into them. `VEE_DOW
 - **macOS:** the binaries are signed with a Developer ID and notarized, so Gatekeeper accepts them when they were downloaded in a browser. A prerelease is not signed, so macOS blocks one downloaded in a browser until the user allows it; the installers are not affected. Windows binaries are not code-signed, so SmartScreen may warn about them.
 - **Signatures:** a release is signed with a maintainer key once `sha256.sum.sig` is attached to it. Until a maintainer signs it, its integrity rests on GitHub's provenance attestations and the published checksums. The installers check checksums, not the signature.
 - **Hosted acceptance covers GitHub only.** Hosted CI runs on Linux, macOS and Windows. The GitHub lifecycle acceptance runbook passed against a real repository on 2026-12-02 ([record](acceptance/github-hosted-2026-12-02.md)). The other hosts (GitLab, Bitbucket Cloud and Data Center, Azure DevOps, Gerrit, Gitea and Forgejo) and the documentation, design and work-item connectors are tested against HTTP fixtures only; real-account acceptance for them is still open.
-- **0.2.0-alpha.2 is an alpha.** Its new features are tested against fixtures and fake providers, not yet against real accounts or models; configuration and JSON contracts may still change before 0.2.0.
+- **0.2.0-alpha.3 is an alpha.** Its new features are tested against fixtures and fake providers, not yet against real accounts or models; configuration and JSON contracts may still change before 0.2.0.
 
 ## Latest clean-source acceptance
+
+Release candidate for 0.2.0-alpha.3, checked on 2026-12-22 at `d8585ce` on macOS (arm64). `scripts/verify-clean-build.py` passed from a fresh source copy: `npm ci` found 0 vulnerabilities, the UI rebuilt byte-for-byte, 55 browser tests, formatting and strict Clippy passed, 1,167 locked workspace tests passed, and the installed binary returned `vee 0.2.0-alpha.3`. The acceptance scripts it runs also passed. A first run at a load average above 50 on 10 cores failed one browser test (`saved Insights views restore filters and date range across reloads`) on its 30 s timeout; that test then passed 8 of 8 repeats, and the full rerun passed. Only this document changed after that commit. The local-overhead benchmark was not repeated.
+
+### Earlier acceptance
 
 Release candidate for 0.2.0-alpha.2, checked on 2026-12-21 at `7c22c59` on macOS (arm64). `scripts/verify-clean-build.py` passed from a fresh source copy: `npm ci` found 0 vulnerabilities, the UI rebuilt byte-for-byte, 55 browser tests, formatting and strict Clippy passed, 1,165 locked workspace tests passed, and the installed binary returned `vee 0.2.0-alpha.2`. The installed-workflow, historical-comparison and historical-benchmark-safety acceptance scripts also passed. Only the release workflow and documentation changed after that commit.
 
 `docs/performance-baseline-2026-12-21.json` records local overhead on a busy machine: medians of 1.43 s for 100 files / 5 changed and 3.03 s for 1,000 / 25, against 1.17 s and 3.11 s on 2026-12-12. The 5,000 / 100 figure (13.16 s, samples from 11.4 s to 66.4 s) was taken while the load average rose past 80 on 10 cores, so it says nothing about a regression.
-
-### Earlier acceptance
 
 Release candidate for 0.2.0-alpha.1, checked on 2026-12-12 at `ff81fcc` on macOS (arm64). `scripts/verify-clean-build.py` passed from a fresh source copy: `npm ci` found 0 vulnerabilities, the UI rebuilt byte-for-byte, 55 browser tests, formatting and strict Clippy passed, 1,049 locked workspace tests passed, and the installed binary returned `vee 0.2.0-alpha.1`. The installed-workflow and historical-benchmark-safety acceptance scripts also passed. The script needs `jsonschema`, so run it from a virtualenv with `scripts/acceptance/requirements.txt`. The installed-workflow script no longer reads the maintainer's own `~/.config/vee/config.yaml` (#101).
 
