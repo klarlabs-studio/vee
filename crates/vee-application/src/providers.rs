@@ -952,8 +952,9 @@ const ANTHROPIC_UNSUPPORTED_SCHEMA_KEYWORDS: [&str; 10] = [
     "pattern",
 ];
 
-/// The response schema as `endpoint` accepts it. The limits left out for
-/// Anthropic only guide the model: Vee checks them again on the answer.
+/// The response schema as `endpoint` accepts it, sent with `strict: true`.
+/// The limits left out for Anthropic only guide the model: Vee checks them
+/// again on the answer. Elsewhere the schema is made strict (#149).
 pub(crate) fn schema_for_endpoint(
     endpoint: &reqwest::Url,
     schema: serde_json::Value,
@@ -961,7 +962,7 @@ pub(crate) fn schema_for_endpoint(
     if endpoint.host_str() == Some("api.anthropic.com") {
         without_unsupported_keywords(schema)
     } else {
-        schema
+        strict_output_schema(schema)
     }
 }
 
@@ -1047,6 +1048,7 @@ fn execute_openai_compatible_for(
         .get("output_schema")
         .cloned()
         .ok_or_else(|| "OpenAI-compatible request is missing output_schema".to_string())?;
+    let written = schema.clone();
     let schema = schema_for_endpoint(&endpoint, schema);
     let payload = serde_json::json!({
         "model": model,
@@ -1083,7 +1085,7 @@ fn execute_openai_compatible_for(
         .enable_all()
         .build()
         .map_err(|_| "could not initialize API provider runtime".to_string())?;
-    runtime.block_on(async move {
+    let mut result = runtime.block_on(async move {
         // `localhost` is accepted as a local endpoint in repository config.
         // Pin it here so a modified hosts file or resolver cannot redirect a
         // local-only provider request to a non-loopback address.
@@ -1174,7 +1176,9 @@ fn execute_openai_compatible_for(
             exit_code: Some(0),
             usage,
         })
-    })
+    })?;
+    result.stdout = answer_without_added_nulls(result.stdout, &written);
+    Ok(result)
 }
 
 pub(crate) fn execute_ollama_native(
@@ -2205,62 +2209,256 @@ pub(crate) fn sum_optional(current: Option<u64>, value: Option<u64>) -> Option<u
     }
 }
 
+/// `schema` as a strict response schema, the form Codex and OpenAI's
+/// structured outputs accept: every object lists all its properties in
+/// `required` and allows no others, and a property that was optional is
+/// nullable instead (#149). [`without_added_nulls`] takes the nulls this
+/// lets the model give off its answer again.
+pub(crate) fn strict_output_schema(schema: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    let Value::Object(mut keywords) = schema else {
+        return schema;
+    };
+    for keyword in ["items", "additionalItems"] {
+        if let Some(value) = keywords.remove(keyword) {
+            keywords.insert(keyword.into(), strict_output_schema(value));
+        }
+    }
+    for keyword in ["anyOf", "prefixItems"] {
+        if let Some(Value::Array(schemas)) = keywords.remove(keyword) {
+            keywords.insert(
+                keyword.into(),
+                Value::Array(schemas.into_iter().map(strict_output_schema).collect()),
+            );
+        }
+    }
+    for keyword in ["$defs", "definitions"] {
+        if let Some(Value::Object(named)) = keywords.remove(keyword) {
+            keywords.insert(
+                keyword.into(),
+                Value::Object(
+                    named
+                        .into_iter()
+                        .map(|(name, schema)| (name, strict_output_schema(schema)))
+                        .collect(),
+                ),
+            );
+        }
+    }
+    // Codex: "schema must specify a type", also beside `const` and `enum`.
+    if !keywords.contains_key("type")
+        && !keywords.contains_key("anyOf")
+        && !keywords.contains_key("$ref")
+    {
+        if let Some(kind) = value_types(&keywords) {
+            keywords.insert("type".into(), kind);
+        }
+    }
+    if let Some(Value::Object(properties)) = keywords.remove("properties") {
+        let required: Vec<String> = keywords
+            .get("required")
+            .and_then(Value::as_array)
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let names: Vec<Value> = properties
+            .keys()
+            .map(|name| Value::String(name.clone()))
+            .collect();
+        let properties = properties
+            .into_iter()
+            .map(|(name, property)| {
+                let property = strict_output_schema(property);
+                let property = if required.contains(&name) {
+                    property
+                } else {
+                    nullable(property)
+                };
+                (name, property)
+            })
+            .collect();
+        keywords.insert("properties".into(), Value::Object(properties));
+        keywords.insert("required".into(), Value::Array(names));
+        keywords.insert("additionalProperties".into(), Value::Bool(false));
+    }
+    Value::Object(keywords)
+}
+
+/// The JSON types of the values a `const` or `enum` allows: one type as a
+/// string, several as an array. `None` without either.
+fn value_types(keywords: &serde_json::Map<String, serde_json::Value>) -> Option<serde_json::Value> {
+    use serde_json::Value;
+    let values: Vec<&Value> = match (keywords.get("const"), keywords.get("enum")) {
+        (Some(value), _) => vec![value],
+        (None, Some(Value::Array(values))) => values.iter().collect(),
+        _ => return None,
+    };
+    let mut kinds: Vec<&str> = Vec::new();
+    for value in values {
+        let kind = match value {
+            Value::Null => "null",
+            Value::Bool(_) => "boolean",
+            Value::Number(number) if number.is_i64() || number.is_u64() => "integer",
+            Value::Number(_) => "number",
+            Value::String(_) => "string",
+            Value::Array(_) => "array",
+            Value::Object(_) => "object",
+        };
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    match kinds.as_slice() {
+        [] => None,
+        [kind] => Some(Value::from(*kind)),
+        _ => Some(Value::from(kinds)),
+    }
+}
+
+/// `schema`, also accepting null.
+fn nullable(schema: serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    if accepts_null(&schema) {
+        return schema;
+    }
+    let Value::Object(mut keywords) = schema else {
+        return schema;
+    };
+    let mut widened = false;
+    match keywords.get_mut("type") {
+        Some(Value::String(kind)) => {
+            let kind = std::mem::take(kind);
+            keywords.insert("type".into(), serde_json::json!([kind, "null"]));
+            widened = true;
+        }
+        Some(Value::Array(kinds)) => {
+            kinds.push(Value::from("null"));
+            widened = true;
+        }
+        _ => {}
+    }
+    if let Some(Value::Array(values)) = keywords.get_mut("enum") {
+        values.push(Value::Null);
+        widened = true;
+    }
+    if !widened || keywords.contains_key("const") {
+        if let Some(Value::Array(schemas)) = keywords.get_mut("anyOf") {
+            schemas.push(serde_json::json!({"type": "null"}));
+        } else {
+            return serde_json::json!({"anyOf": [Value::Object(keywords), {"type": "null"}]});
+        }
+    }
+    Value::Object(keywords)
+}
+
+/// Whether `schema` lets a value be null.
+fn accepts_null(schema: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    let Some(keywords) = schema.as_object() else {
+        return schema == &Value::Bool(true);
+    };
+    let type_allows = match keywords.get("type") {
+        Some(Value::String(kind)) => kind == "null",
+        Some(Value::Array(kinds)) => kinds.iter().any(|kind| kind == "null"),
+        None => true,
+        _ => false,
+    };
+    let enum_allows = keywords
+        .get("enum")
+        .and_then(Value::as_array)
+        .is_none_or(|values| values.contains(&Value::Null));
+    let const_allows = keywords
+        .get("const")
+        .is_none_or(|value| value == &Value::Null);
+    let any_of_allows = keywords
+        .get("anyOf")
+        .and_then(Value::as_array)
+        .is_none_or(|schemas| schemas.iter().any(accepts_null));
+    type_allows && enum_allows && const_allows && any_of_allows && !keywords.contains_key("$ref")
+}
+
+/// `answer` without the nulls a strict schema let the model give for
+/// properties `schema` leaves optional and does not let be null. Anything
+/// else stays, so the answer is still checked against `schema` as written.
+pub(crate) fn without_added_nulls(
+    answer: serde_json::Value,
+    schema: &serde_json::Value,
+) -> serde_json::Value {
+    use serde_json::Value;
+    match answer {
+        Value::Object(fields) => {
+            let properties = schema.get("properties").and_then(Value::as_object);
+            let required: Vec<&str> = schema
+                .get("required")
+                .and_then(Value::as_array)
+                .map(|names| names.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            Value::Object(
+                fields
+                    .into_iter()
+                    .filter_map(|(name, value)| {
+                        let property = properties.and_then(|properties| properties.get(&name));
+                        match property {
+                            Some(property)
+                                if value.is_null()
+                                    && !required.contains(&name.as_str())
+                                    && !accepts_null(property) =>
+                            {
+                                None
+                            }
+                            Some(property) => Some((name, without_added_nulls(value, property))),
+                            None => Some((name, value)),
+                        }
+                    })
+                    .collect(),
+            )
+        }
+        Value::Array(values) => match schema.get("items") {
+            Some(items) => Value::Array(
+                values
+                    .into_iter()
+                    .map(|value| without_added_nulls(value, items))
+                    .collect(),
+            ),
+            None => Value::Array(values),
+        },
+        other => other,
+    }
+}
+
+/// A provider's answer, as bytes of JSON, without the nulls a strict schema
+/// added. An answer that is not JSON is left for the schema check to refuse.
+fn answer_without_added_nulls(answer: Vec<u8>, schema: &serde_json::Value) -> Vec<u8> {
+    match serde_json::from_slice::<serde_json::Value>(&answer) {
+        Ok(value) => serde_json::to_vec(&without_added_nulls(value, schema)).unwrap_or(answer),
+        Err(_) => answer,
+    }
+}
+
+/// The output schema as Codex is given it: a strict one (#149).
+pub(crate) fn codex_output_schema(schema: serde_json::Value) -> Result<serde_json::Value, String> {
+    if !schema.is_object() {
+        return Err("Codex provider request has an invalid output_schema".into());
+    }
+    Ok(strict_output_schema(schema))
+}
+
 pub(crate) fn execute_codex_cli(
     request: &ProviderRequest,
     cancellation: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<ProviderResult, String> {
     let input: serde_json::Value =
         serde_json::from_slice(&request.stdin).map_err(|error| error.to_string())?;
-    let mut schema = input
+    let written = input
         .get("output_schema")
         .cloned()
         .ok_or_else(|| "Codex provider request is missing output_schema".to_string())?;
-    // Codex strict structured output requires every declared property to be
-    // required. Optional v1 metadata is nullable, so requiring those keys does
-    // not make them semantically mandatory to providers or to Vee's parser.
-    let is_review_schema = schema
-        .get("properties")
-        .and_then(serde_json::Value::as_object)
-        .is_some_and(|properties| {
-            properties
-                .get("findings")
-                .and_then(serde_json::Value::as_object)
-                .is_some_and(|findings| {
-                    findings.get("type").and_then(serde_json::Value::as_str) == Some("array")
-                })
-                && properties.contains_key("schema_version")
-                && schema["title"].as_str().is_some_and(|title| {
-                    title == "Vee provider findings" || title == "Vee provider findings v1"
-                })
-        });
-    if is_review_schema {
-        if let Some(findings) = schema
-            .get_mut("properties")
-            .and_then(|properties| properties.get_mut("findings"))
-            .and_then(|findings| findings.get_mut("items"))
-        {
-            let property_names: Vec<String> = findings
-                .get("properties")
-                .and_then(serde_json::Value::as_object)
-                .ok_or_else(|| "Codex findings schema has no item properties".to_string())?
-                .keys()
-                .cloned()
-                .collect();
-            let required = findings
-                .get_mut("required")
-                .and_then(serde_json::Value::as_array_mut)
-                .ok_or_else(|| "Codex findings schema has no required list".to_string())?;
-            for name in property_names {
-                if !required
-                    .iter()
-                    .any(|value| value.as_str() == Some(name.as_str()))
-                {
-                    required.push(serde_json::Value::String(name));
-                }
-            }
-            required.sort_by(|left, right| left.as_str().cmp(&right.as_str()));
-        }
-    }
+    let schema = codex_output_schema(written.clone())?;
     let schema_file = tempfile::NamedTempFile::new()
         .map_err(|error| format!("creating temporary Codex schema: {error}"))?;
     serde_json::to_writer(schema_file.as_file(), &schema)
@@ -2317,6 +2515,7 @@ pub(crate) fn execute_codex_cli(
         );
     }
     (result.stdout, result.usage) = parse_codex_jsonl_output(&result.stdout)?;
+    result.stdout = answer_without_added_nulls(result.stdout, &written);
     Ok(result)
 }
 
