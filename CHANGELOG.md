@@ -6,6 +6,14 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Changes
+
+- `vee doctor --live` sends each configured provider one small real review
+  request (a one-line sample and the reviewer's instructions) and is ready
+  only when the answer is a valid review, so "ready" means a review can
+  run. It is opt-in, because it uses the provider's quota or key, and says
+  so when it starts (#149).
+
 ### Fixes
 
 - A thread GitHub refuses to resolve is no longer silent. Without

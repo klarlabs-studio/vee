@@ -107,7 +107,8 @@
               "string",
               "null"
             ]
-          }
+          },
+          "live": { "type": "string", "description": "What the provider answered to one small real request, with `vee doctor --live`; absent without it." }
         }
       }
     },

@@ -2438,6 +2438,50 @@ pub fn doctor(workspace: &Workspace) -> Result<crate::setup::DoctorReport> {
     ))
 }
 
+/// What `vee doctor --live` sends each provider: a one-line sample to
+/// review, never the repository's changes.
+const LIVE_CHECK_SAMPLE: &str = "pub fn add(a: i32, b: i32) -> i32 {\n    a - b\n}\n";
+
+/// [`doctor`], then one small real review request to each provider an
+/// enabled reviewer uses, so that "ready" means a review can run (#149).
+/// It costs usage and sends the reviewer's instructions and a one-line
+/// sample to the provider, so it runs only when asked for.
+pub fn doctor_live(workspace: &Workspace) -> Result<crate::setup::DoctorReport> {
+    let user_config = user_config_location().ok();
+    let mut report = doctor(workspace)?;
+    if !report.config_valid {
+        return Ok(report);
+    }
+    let root = workspace.root();
+    let config = crate::load_repository_config_with_user_config(root, user_config.as_deref())
+        .and_then(|mut config| crate::apply_protected_policy(root, &mut config).map(|()| config))
+        .map_err(configuration_failure)?;
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/provider-findings-v1.schema.json"
+    ))?;
+    crate::setup::apply_live_checks(&mut report, &mut |reviewer_id| {
+        let task = crate::run_provider_task(
+            crate::ProviderTaskRequest {
+                root,
+                snapshot_id: "vee-doctor-live-check",
+                config: &config,
+                reviewer_id,
+                task_instructions: "This is a setup check from `vee doctor --live`, not a review of this repository. Review only the sample file in the context and answer with findings in the requested schema; an empty list is a valid answer.",
+                context: serde_json::json!({
+                    "files": [{"path": "sample.rs", "content": LIVE_CHECK_SAMPLE}]
+                }),
+                output_schema: schema.clone(),
+            },
+            &crate::CliReviewProvider,
+        )?;
+        let findings = task.output["findings"].as_array().map_or(0, Vec::len);
+        Ok(format!(
+            "answered with a valid review ({findings} finding(s))"
+        ))
+    });
+    Ok(report)
+}
+
 /// Create a reviewer setup from the detected backends, or configure this machine
 /// for a repository that already has one.
 /// This machine's configured provider and review effort, for guided setup.
