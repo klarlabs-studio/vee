@@ -95,6 +95,8 @@ The installers check each archive against the checksum built into them. `VEE_DOW
 
 ## Latest clean-source acceptance
 
+Release candidate for 0.2.0-alpha.5, checked on 2026-12-22 at `3403262` on macOS (arm64). `scripts/verify-clean-build.py` passed from a fresh source copy: `npm ci` found 0 vulnerabilities, the UI rebuilt byte-for-byte, 55 browser tests, formatting and strict Clippy passed, 1,172 locked workspace tests passed (1 ignored), and the installed binary returned `vee 0.2.0-alpha.5`. The acceptance scripts it runs also passed. Only this document changed after that commit. The local-overhead benchmark was not repeated.
+
 Release candidate for 0.2.0-alpha.4, checked on 2026-12-22 at `f6192a7` on macOS (arm64). `scripts/verify-clean-build.py` passed from a fresh source copy: `npm ci` found 0 vulnerabilities, the UI rebuilt byte-for-byte, 55 browser tests, formatting and strict Clippy passed, 1,168 locked workspace tests passed, and the installed binary returned `vee 0.2.0-alpha.4`. The acceptance scripts it runs also passed. Only this document changed after that commit. The local-overhead benchmark was not repeated.
 
 ### Earlier acceptance
