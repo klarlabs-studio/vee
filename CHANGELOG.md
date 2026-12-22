@@ -6,6 +6,16 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Fixes
+
+- A push that rewrites the lines of a finding no longer fails the review. The
+  host then reports Vee's comment without a line, and Vee refused to publish
+  anything: the check, the other threads and the summary were lost with
+  "review thread has invalid identity or snapshot binding". The thread of a
+  finding that is fixed is now resolved (#145).
+- A review thread that cannot be published is named in the error, with its
+  path, its line and the condition it failed.
+
 ## 0.2.0-alpha.4 — 2026-12-22
 
 A fourth alpha of 0.2.0. It fixes `vee ci run` when a pull request's update

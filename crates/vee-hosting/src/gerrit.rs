@@ -722,9 +722,12 @@ impl GitHostingProvider for GerritAdapter {
             }
             let mut input = serde_json::json!({
                 "path": thread.path,
-                "line": thread.line,
                 "side": match thread.side { DiffSide::Old => "PARENT", DiffSide::New => "REVISION" },
             });
+            // A resolved thread whose lines are gone is answered without one.
+            if thread.line > 0 {
+                input["line"] = thread.line.into();
+            }
             let message = match (thread.resolution, prior_id) {
                 (ThreadResolution::Resolved, Some(_)) => format!(
                     "Resolved by Vee for snapshot `{}`. {}",

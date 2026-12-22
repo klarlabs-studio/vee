@@ -282,6 +282,8 @@ pub struct ReviewThread {
     /// Vee stable fingerprint; adapters persist its mapping to provider IDs.
     pub fingerprint: String,
     pub path: String,
+    /// 0 when the host no longer places the thread on a line, because a push
+    /// rewrote the lines it was on. Only a resolved thread may have no line.
     pub line: u64,
     pub side: DiffSide,
     pub body: String,
@@ -480,15 +482,13 @@ impl ReviewPublication {
             if thread.pull_request != self.pull_request {
                 return Err("review thread targets a different pull request".into());
             }
-            if thread.fingerprint.trim().is_empty()
-                || !valid_marker_token(&thread.fingerprint)
-                || thread.path.trim().is_empty()
-                || thread.line == 0
-                || thread.snapshot_id != self.check.snapshot_id
-                || thread.idempotency_key.trim().is_empty()
-                || !valid_marker_token(&thread.idempotency_key)
-            {
-                return Err("review thread has invalid identity or snapshot binding".into());
+            if let Some(reason) = self.thread_refusal(thread) {
+                // The path is the pull request's text: escaped, so it stays on
+                // the line it is reported on.
+                return Err(format!(
+                    "review thread {:?} at {:?} line {} cannot be published: {reason}",
+                    thread.fingerprint, thread.path, thread.line
+                ));
             }
             if !fingerprints.insert(&thread.fingerprint) {
                 return Err("publication repeats a finding fingerprint".into());
@@ -496,12 +496,35 @@ impl ReviewPublication {
         }
         Ok(())
     }
+
+    /// Why `thread` cannot be published with this check, if it cannot.
+    fn thread_refusal(&self, thread: &ReviewThread) -> Option<&'static str> {
+        // A thread is resolved where it stands, so only an open one needs a
+        // place in the diff.
+        let open = thread.resolution == ThreadResolution::Open;
+        if !valid_marker_token(&thread.fingerprint) {
+            Some("its fingerprint is not a marker token")
+        } else if open && thread.path.trim().is_empty() {
+            Some("it is open and has no path")
+        } else if open && thread.line == 0 {
+            Some("it is open and has no line")
+        } else if thread.snapshot_id != self.check.snapshot_id {
+            Some("it belongs to another snapshot than the check")
+        } else if !valid_marker_token(&thread.idempotency_key) {
+            Some("its idempotency key is not a marker token")
+        } else {
+            None
+        }
+    }
 }
 
-fn valid_marker_token(value: &str) -> bool {
-    value
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || b":._-".contains(&byte))
+/// Whether `value` can stand in one of Vee's comment markers, as a finding's
+/// fingerprint or an idempotency key.
+pub fn valid_marker_token(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":._-".contains(&byte))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -858,6 +881,118 @@ mod tests {
             ..verified
         };
         assert!(invalid_range.validate().is_err());
+    }
+
+    fn publication_with(thread: ReviewThread) -> ReviewPublication {
+        ReviewPublication {
+            pull_request: pr(),
+            expected_revision: "head:abc".into(),
+            check: CheckRun {
+                pull_request: pr(),
+                external_id: "rev_abc".into(),
+                name: "Vee assurance".into(),
+                status: CheckStatus::Completed,
+                conclusion: Some(CheckConclusion::Success),
+                title: "Review passed".into(),
+                summary: "No findings".into(),
+                snapshot_id: "sha256:abc".into(),
+                idempotency_key: "review:sha256:abc".into(),
+            },
+            threads: vec![thread],
+        }
+    }
+
+    fn open_thread() -> ReviewThread {
+        ReviewThread {
+            pull_request: pr(),
+            fingerprint: "sha256:f1".into(),
+            path: "src/lib.rs".into(),
+            line: 99,
+            side: DiffSide::New,
+            body: "Finding".into(),
+            resolution: ThreadResolution::Open,
+            snapshot_id: "sha256:abc".into(),
+            idempotency_key: "review:sha256:f1".into(),
+            suggestion: None,
+        }
+    }
+
+    #[test]
+    fn only_a_resolved_thread_may_have_no_place_in_the_diff() {
+        let resolved = ReviewThread {
+            path: String::new(),
+            line: 0,
+            resolution: ThreadResolution::Resolved,
+            ..open_thread()
+        };
+        assert_eq!(publication_with(resolved).validate(), Ok(()));
+        let open = ReviewThread {
+            line: 0,
+            ..open_thread()
+        };
+        assert!(publication_with(open).validate().is_err());
+    }
+
+    #[test]
+    fn a_rejected_thread_is_named_with_the_condition_it_failed() {
+        assert_eq!(publication_with(open_thread()).validate(), Ok(()));
+        for (thread, reason) in [
+            (
+                ReviewThread {
+                    fingerprint: "not a token".into(),
+                    ..open_thread()
+                },
+                "its fingerprint is not a marker token",
+            ),
+            (
+                ReviewThread {
+                    path: " ".into(),
+                    ..open_thread()
+                },
+                "it is open and has no path",
+            ),
+            (
+                ReviewThread {
+                    line: 0,
+                    ..open_thread()
+                },
+                "it is open and has no line",
+            ),
+            (
+                ReviewThread {
+                    snapshot_id: "sha256:other".into(),
+                    ..open_thread()
+                },
+                "it belongs to another snapshot than the check",
+            ),
+            (
+                ReviewThread {
+                    idempotency_key: String::new(),
+                    ..open_thread()
+                },
+                "its idempotency key is not a marker token",
+            ),
+        ] {
+            let error = publication_with(thread.clone()).validate().unwrap_err();
+            assert_eq!(
+                error,
+                format!(
+                    "review thread {:?} at {:?} line {} cannot be published: {reason}",
+                    thread.fingerprint, thread.path, thread.line
+                )
+            );
+        }
+        // A path is the pull request's own text: it cannot break out of the
+        // line it is reported on.
+        let hostile = ReviewThread {
+            path: "a\n::error::b".into(),
+            line: 0,
+            ..open_thread()
+        };
+        assert!(!publication_with(hostile)
+            .validate()
+            .unwrap_err()
+            .contains('\n'));
     }
 
     #[test]

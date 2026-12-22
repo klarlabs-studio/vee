@@ -3222,6 +3222,27 @@ mod tests {
 
     #[test]
     fn github_resolves_owned_thread_when_old_inline_location_is_stale() {
+        assert_resolved_without_patching(
+            r#"{"id":501,"path":"src/old.rs","line":17,"original_line":17,"side":"RIGHT","body":"old <!-- vee:fingerprint:sha256:f1 -->","user":{"login":"vee[bot]"}}"#,
+            "src/new.rs",
+            3,
+        );
+    }
+
+    /// A push that rewrites the lines of a finding leaves its comment with no
+    /// current line. The thread is resolved where it is.
+    #[test]
+    fn github_resolves_an_outdated_thread_that_has_no_current_line() {
+        assert_resolved_without_patching(
+            r#"{"id":501,"path":"src/old.rs","line":null,"original_line":17,"side":"RIGHT","body":"old <!-- vee:fingerprint:sha256:f1 -->","user":{"login":"vee[bot]"}}"#,
+            "src/old.rs",
+            0,
+        );
+    }
+
+    /// Publish one resolved thread at `path`:`line`, with `existing` as Vee's
+    /// comment for it: its thread is resolved, and nothing else is written.
+    fn assert_resolved_without_patching(existing: &str, path: &str, line: u64) {
         let (base, server) = fixture_server(vec![
             (
                 200,
@@ -3234,7 +3255,7 @@ mod tests {
             (
                 200,
                 vec![],
-                r#"[{"id":501,"path":"src/old.rs","line":17,"original_line":17,"side":"RIGHT","body":"old <!-- vee:fingerprint:sha256:f1 -->","user":{"login":"vee[bot]"}}]"#.into(),
+                format!("[{existing}]"),
             ),
             (
                 200,
@@ -3282,8 +3303,8 @@ mod tests {
                 suggestion: None,
                 pull_request,
                 fingerprint: "sha256:f1".into(),
-                path: "src/new.rs".into(),
-                line: 3,
+                path: path.into(),
+                line,
                 side: DiffSide::New,
                 body: "Resolved locally".into(),
                 resolution: ThreadResolution::Resolved,

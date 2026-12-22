@@ -737,7 +737,11 @@ impl GitHostingProvider for BitbucketAdapter {
             } else {
                 comments_url.clone()
             };
-            let body = serde_json::json!({"content": {"raw": raw}, "inline": inline});
+            let mut body = serde_json::json!({"content": {"raw": raw}});
+            // A resolved thread whose lines are gone keeps the place it has.
+            if thread.line > 0 && !thread.path.is_empty() {
+                body["inline"] = inline;
+            }
             let method = if prior.is_some() {
                 Method::PUT
             } else {
