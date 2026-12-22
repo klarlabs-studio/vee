@@ -6,6 +6,11 @@ change configuration and output contracts.
 
 ## Unreleased
 
+## 0.2.0-alpha.5 — 2026-12-22
+
+A fifth alpha of 0.2.0. It fixes a review that failed when a push rewrote the
+lines of an earlier finding.
+
 ### Fixes
 
 - A push that rewrites the lines of a finding no longer fails the review. The
