@@ -120,7 +120,9 @@ The job needs `checks: write` and `pull-requests: write` permissions.
 GitHub resolves a review thread only for a token that also has
 `contents: write`. Without it, Vee still marks a fixed finding's comment as
 resolved, leaves the thread open, and lists it under `resolution_refused`
-in its output. The action's outputs are `gate` (`pass`, `block` or `incomplete`) and
+in its output; the job log gets a warning, and the check's summary says how
+many threads stayed open. A repository that requires resolved conversations
+then blocks the pull request until someone resolves them. The action's outputs are `gate` (`pass`, `block` or `incomplete`) and
 `review-id`; it runs on Linux and macOS runners.
 
 ### Amazon Bedrock

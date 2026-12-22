@@ -6,6 +6,19 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Fixes
+
+- A thread GitHub refuses to resolve is no longer silent. Without
+  `contents: write`, GitHub leaves the thread of a fixed finding open, and a
+  repository that requires resolved conversations blocks the pull request;
+  the job log said only `Vee gate: pass`. `vee ci run` now warns in the job
+  log (an annotation on GitHub Actions), and the check's summary starts with
+  how many threads stayed open and the permission that would resolve them
+  (#148).
+- The comment of a fixed finding whose lines a push rewrote now says
+  "Resolved finding", as the comment of a finding fixed in place does. It
+  kept its old text, so it still read as an open finding (#148).
+
 ## 0.2.0-alpha.5 — 2026-12-22
 
 A fifth alpha of 0.2.0. It fixes a review that failed when a push rewrote the
