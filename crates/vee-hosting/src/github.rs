@@ -644,9 +644,6 @@ impl GitHubAdapter {
     }
 }
 
-/// Whether a GraphQL comment author is the configured actor. GitHub's REST
-/// API names an App's bot `app[bot]`, its GraphQL API `app`. Used only with
-/// the comment's own ID, since a person may also be named `app`.
 /// GitHub's limit on a check run's summary, in bytes.
 const MAX_CHECK_SUMMARY_BYTES: usize = 65_535;
 
@@ -700,6 +697,9 @@ fn noted_check_summary(note: &str, summary: &str) -> String {
     noted
 }
 
+/// Whether a GraphQL comment author is the configured actor. GitHub's REST
+/// API names an App's bot `app[bot]`, its GraphQL API `app`. Used only with
+/// the comment's own ID, since a person may also be named `app`.
 fn same_graphql_actor(login: &str, actor_login: &str) -> bool {
     let name = |login: &str| login.trim().trim_end_matches("[bot]").to_ascii_lowercase();
     !actor_login.trim().is_empty() && name(login) == name(actor_login)
@@ -1040,8 +1040,15 @@ impl GitHostingProvider for GitHubAdapter {
                 thread_ids.insert(thread.fingerprint.clone(), synced.thread_id);
             }
         }
+        // The note is an addition: the check and the threads are published,
+        // so a note GitHub refuses is only reported.
+        let mut warnings = Vec::new();
         if let Some(note) = refused_resolution_note(stayed_open, stayed_resolved) {
-            self.note_on_check(&publication, check.id, &note)?;
+            if let Err(error) = self.note_on_check(&publication, check.id, &note) {
+                warnings.push(format!(
+                    "the check run was published, but GitHub refused the note on the threads it would not resolve: {error}"
+                ));
+            }
         }
         let resulting_snapshot =
             GitHostingProvider::get_pull_request(self, &publication.pull_request)?;
@@ -1056,6 +1063,7 @@ impl GitHostingProvider for GitHubAdapter {
             thread_ids,
             resolution_refused,
             resulting_revision: publication.expected_revision,
+            warnings,
         })
     }
 
@@ -3520,8 +3528,11 @@ mod tests {
         assert!(noted.len() > MAX_CHECK_SUMMARY_BYTES - 4);
     }
 
-    #[test]
-    fn a_thread_github_refuses_to_resolve_is_reported_and_publication_completes() {
+    /// Publish a fixed finding whose thread GitHub refuses to resolve, with
+    /// `note_response` as GitHub's answer to the note on the check.
+    fn publish_with_refused_resolution(
+        note_response: FixtureResponse,
+    ) -> (PublicationReceipt, Vec<String>) {
         let (base, server) = fixture_server(vec![
             (
                 200,
@@ -3552,7 +3563,7 @@ mod tests {
                 vec![],
                 r#"{"data":{"resolveReviewThread":null},"errors":[{"type":"FORBIDDEN","path":["resolveReviewThread"],"message":"Resource not accessible by integration"}]}"#.into(),
             ),
-            (200, vec![], r#"{"id":321}"#.into()),
+            note_response,
             (
                 200,
                 vec![("ETag".into(), "\"rev-1\"".into())],
@@ -3594,12 +3605,19 @@ mod tests {
             }],
         };
         let receipt = adapter.publish_review(publication).unwrap();
+        (receipt, server.join().unwrap())
+    }
+
+    #[test]
+    fn a_thread_github_refuses_to_resolve_is_reported_and_publication_completes() {
+        let (receipt, requests) =
+            publish_with_refused_resolution((200, vec![], r#"{"id":321}"#.into()));
         assert_eq!(receipt.thread_ids.get("sha256:f1").unwrap(), "PRRT_node_1");
         assert_eq!(
             receipt.resolution_refused.get("sha256:f1").unwrap(),
             "PRRT_node_1"
         );
-        let requests = server.join().unwrap();
+        assert!(receipt.warnings.is_empty());
         assert_eq!(requests.len(), 11);
         // The check says what the refusal costs, above what it said before
         // (#148).
@@ -3610,6 +3628,26 @@ mod tests {
         assert!(check.contains("Resolved finding"));
         assert!(check.contains("\"title\":\"Review passed\""));
         assert!(!check.contains("conclusion"));
+    }
+
+    /// The note is an addition: when GitHub refuses it, the check and the
+    /// threads are already published, and the publication completes.
+    #[test]
+    fn a_note_github_refuses_on_the_check_leaves_the_publication_complete() {
+        let (receipt, requests) =
+            publish_with_refused_resolution((500, vec![], r#"{"message":"Server Error"}"#.into()));
+        assert_eq!(receipt.provider_check_id, "321");
+        assert_eq!(
+            receipt.resolution_refused.get("sha256:f1").unwrap(),
+            "PRRT_node_1"
+        );
+        assert_eq!(requests.len(), 11);
+        assert_eq!(receipt.warnings.len(), 1);
+        assert!(
+            receipt.warnings[0].contains("check run"),
+            "{:?}",
+            receipt.warnings
+        );
     }
 
     #[test]

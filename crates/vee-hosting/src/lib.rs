@@ -539,6 +539,10 @@ pub struct PublicationReceipt {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub resolution_refused: BTreeMap<String, String>,
     pub resulting_revision: String,
+    /// What did not work beyond the publication itself, such as a note on a
+    /// check that was already published; for the caller to log.
+    #[serde(skip)]
+    pub warnings: Vec<String>,
 }
 
 /// Adapter port. Implementations must be idempotent for repeated publication
