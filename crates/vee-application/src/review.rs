@@ -170,10 +170,21 @@ pub(crate) fn outcome_detail(error: &str) -> String {
 /// fresh run, a provider-cache hit, or a run on budget-limited context.
 const SUCCESSFUL_REVIEWER_STATUSES: [&str; 3] = ["completed", "cached", "context_limited"];
 
+/// The outcome of a reviewer that was not asked, because an earlier review of
+/// the same pull request covered every file it would see.
+const CARRIED_REVIEWER_STATUS: &str = "carried";
+
 impl ReviewerOutcome {
     /// Whether the reviewer's provider returned valid findings for this review.
     pub fn succeeded(&self) -> bool {
         SUCCESSFUL_REVIEWER_STATUSES.contains(&self.status.as_str())
+    }
+
+    /// Whether the reviewer did its part of this review: it returned valid
+    /// findings, or every file it would see was the same as in an earlier
+    /// complete review, whose findings stand (ADR 0022).
+    pub fn completes_review(&self) -> bool {
+        self.succeeded() || self.status == CARRIED_REVIEWER_STATUS
     }
 }
 
@@ -661,7 +672,7 @@ pub fn run_review_with_provider_and_selection_context(
                 provider_kind: provider.kind,
                 model: provider.model.clone(),
                 provider_version: provider_versions.get(&reviewer.provider).cloned().flatten(),
-                status: "carried".into(),
+                status: CARRIED_REVIEWER_STATUS.into(),
                 duration_ms: None,
                 usage: None,
             });

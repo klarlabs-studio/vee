@@ -142,7 +142,10 @@ pub fn trace(input: &TraceInput) -> serde_json::Value {
         if let Some(tokens) = reviewer.output_tokens {
             attributes.push(int("gen_ai.usage.output_tokens", tokens));
         }
-        let failed = !matches!(reviewer.status.as_str(), "completed" | "cached" | "skipped");
+        let failed = !matches!(
+            reviewer.status.as_str(),
+            "completed" | "cached" | "carried" | "skipped"
+        );
         spans.push(serde_json::json!({
             "traceId": trace_id,
             "spanId": hex_id(&format!("vee-reviewer\0{}\0{index}\0{}", input.review_id, reviewer.reviewer_id), 8),

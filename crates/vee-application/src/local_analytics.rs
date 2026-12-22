@@ -63,7 +63,7 @@ pub fn next_action(
     }
     let failed: Vec<String> = outcomes
         .iter()
-        .filter(|outcome| !outcome.succeeded())
+        .filter(|outcome| !outcome.completes_review())
         .map(|outcome| {
             format!(
                 "{} ({})",

@@ -231,6 +231,81 @@ policy: { required_reviewers: [correctness] }
     let _ = &mut store;
 }
 
+/// A required reviewer completes the gate when it answered, on trimmed
+/// context too (ADR 0076), or when an earlier review covered every file it
+/// would see (ADR 0022). A reviewer that failed never does.
+#[test]
+fn a_required_reviewer_completes_the_gate_unless_it_failed() {
+    let config: RepositoryConfig = serde_yaml::from_str(
+        r#"
+version: 1
+providers: { p: { kind: cli, executable: fake } }
+reviewers: { correctness: { provider: p, instructions_file: reviewer.md } }
+policy: { required_reviewers: [correctness] }
+"#,
+    )
+    .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("reviewer.md"), "Review carefully.").unwrap();
+    let store = ReviewStore::open(&directory.path().join("reviews.sqlite")).unwrap();
+    let current = ChangeSet::from_entries(None, None, "working_tree", vec![]);
+    let config_digest = effective_config_digest(&config, directory.path(), &[]).unwrap();
+    for (reviewer_id, status, expected) in [
+        ("correctness", "completed", GateStatus::Pass),
+        ("correctness", "cached", GateStatus::Pass),
+        ("correctness", "carried", GateStatus::Pass),
+        ("correctness", "context_limited", GateStatus::Pass),
+        ("correctness", "failed", GateStatus::Incomplete),
+        ("correctness", "rate_limited", GateStatus::Incomplete),
+        ("correctness", "invalid_findings", GateStatus::Incomplete),
+        (
+            "correctness",
+            "context_budget_exceeded",
+            GateStatus::Incomplete,
+        ),
+        ("another", "carried", GateStatus::Incomplete),
+    ] {
+        let outcomes = [ReviewerOutcome {
+            detail: None,
+            reviewer_id: reviewer_id.into(),
+            provider_id: "p".into(),
+            provider_kind: vee_core::ProviderKind::Cli,
+            model: None,
+            provider_version: None,
+            status: status.into(),
+            duration_ms: None,
+            usage: None,
+        }];
+        let evaluate = |analysis_complete| {
+            evaluate_gate(
+                &store,
+                GateEvaluation {
+                    review_id: "rev",
+                    reviewed_snapshot_id: &current.digest,
+                    current: &current,
+                    repository_root: directory.path(),
+                    reviewed_config_digest: &config_digest,
+                    effective_config_digest: &config_digest,
+                    config: &config,
+                    findings: &[],
+                    policy_findings: None,
+                    reviewer_outcomes: &outcomes,
+                    analysis_complete,
+                    verification_runs: &[],
+                },
+            )
+            .unwrap()
+            .status
+        };
+        assert_eq!(evaluate(true), expected, "{reviewer_id} {status}");
+        assert_eq!(
+            evaluate(false),
+            GateStatus::Incomplete,
+            "{reviewer_id} {status}, analysis incomplete"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn owner_approval_needs_an_owner_of_every_owned_changed_file() {

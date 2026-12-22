@@ -6,6 +6,18 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Fixes
+
+- `vee ci run` no longer ends `incomplete` when there is nothing new to
+  review: a rerun on the same commit, or a push that only merges the base
+  branch. The gate did not count a required reviewer whose files an earlier
+  review of the pull request had covered, and gave no reason beyond "required
+  review did not complete". `vee init` makes its reviewer required, so most
+  repositories were affected. Findings from the earlier review still block.
+- A required reviewer that answered on trimmed context (`context_limited`)
+  completes the gate, as ADR 0076 decided. Changed files that reached no
+  reviewer still leave it incomplete.
+
 ## 0.2.0-alpha.3 — 2026-12-22
 
 A third alpha of 0.2.0. It fixes `vee ci run` on pull requests that touch

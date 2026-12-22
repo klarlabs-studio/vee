@@ -981,7 +981,7 @@ fn a_push_reviews_only_the_files_it_changed_and_keeps_earlier_findings() {
     std::fs::write(
         root.join(".vee.yaml"),
         format!(
-            "version: 1\noffline: false\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\n",
+            "version: 1\noffline: false\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\npolicy:\n  required_reviewers: [correctness]\n",
             provider.display()
         ),
     )
@@ -1071,6 +1071,18 @@ fn a_push_reviews_only_the_files_it_changed_and_keeps_earlier_findings() {
     assert_eq!(sent, ["src/a.rs", "src/b.rs"].map(String::from).into());
     assert!(summary().contains("**blocked**"));
 
+    // 1b. A rerun on the same head has nothing to ask: the finding still
+    //     blocks, and the required reviewer counts as done.
+    let (output, sent) = run_ci(&first_head, &[]);
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(sent.is_empty(), "{sent:?}");
+    assert!(summary().contains("**blocked**"));
+
     // 2. A push that changes only b.rs: reviewers see only b.rs, and the
     //    finding on a.rs still blocks.
     let second_head = commit(None, Some("pub fn b() { 2 }\n"));
@@ -1085,7 +1097,7 @@ fn a_push_reviews_only_the_files_it_changed_and_keeps_earlier_findings() {
     let text = summary();
     assert!(text.contains("carried over"), "{text}");
     assert!(text.contains(&first_head[..7]), "{text}");
-    assert_eq!(state.lock().unwrap().edits, 1);
+    assert_eq!(state.lock().unwrap().edits, 2);
 
     // 3. The fix to a.rs is reviewed, and b.rs is not sent again.
     let third_head = commit(Some("pub fn a() { fixed() }\n"), None);
@@ -1097,6 +1109,17 @@ fn a_push_reviews_only_the_files_it_changed_and_keeps_earlier_findings() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(sent, ["src/a.rs"].map(String::from).into());
+    assert!(summary().contains("**passed**"));
+
+    // 3b. A rerun once it passed still passes, asking nobody.
+    let (output, sent) = run_ci(&third_head, &[]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(sent.is_empty(), "{sent:?}");
     assert!(summary().contains("**passed**"));
 
     // 4. --full reviews the whole change again.
