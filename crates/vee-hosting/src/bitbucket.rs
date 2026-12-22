@@ -781,6 +781,7 @@ impl GitHostingProvider for BitbucketAdapter {
             thread_ids,
             resolution_refused: BTreeMap::new(),
             resulting_revision: publication.expected_revision,
+            warnings: Vec::new(),
         })
     }
 

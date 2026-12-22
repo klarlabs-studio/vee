@@ -8,6 +8,16 @@ change configuration and output contracts.
 
 ### Fixes
 
+- A thread GitHub refuses to resolve is no longer silent. Without
+  `contents: write`, GitHub leaves the thread of a fixed finding open, and a
+  repository that requires resolved conversations blocks the pull request;
+  the job log said only `Vee gate: pass`. `vee ci run` now warns in the job
+  log (an annotation on GitHub Actions), and the check's summary starts with
+  how many threads stayed open and the permission that would resolve them
+  (#148).
+- The comment of a fixed finding whose lines a push rewrote now says
+  "Resolved finding", as the comment of a finding fixed in place does. It
+  kept its old text, so it still read as an open finding (#148).
 - Reviews with a `codex_cli` provider no longer always end incomplete. Codex
   sends the output schema as a strict one and refused Vee's: an optional
   property (`suggestion.end_line`) was not in `required`, and `const` and

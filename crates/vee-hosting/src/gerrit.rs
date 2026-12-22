@@ -820,6 +820,7 @@ impl GitHostingProvider for GerritAdapter {
             thread_ids,
             resolution_refused: BTreeMap::new(),
             resulting_revision: after,
+            warnings: Vec::new(),
         })
     }
 

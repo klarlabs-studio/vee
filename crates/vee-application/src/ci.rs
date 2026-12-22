@@ -853,6 +853,13 @@ pub(crate) fn publish(
             dismissed_fingerprints: decisions.dismissed_fingerprints(),
         },
     )?;
+    if let Some(warning) = refused_resolution_warning(
+        pull_request.system,
+        &pull_request.provider,
+        publication.resolution_refused.len(),
+    ) {
+        eprintln!("{warning}");
+    }
     let gate = publication.gate.unwrap_or(review.gate.status);
     // The author's confirmation that they read the findings, kept only for
     // the head it was given for (ADR 0059).
@@ -982,6 +989,27 @@ pub(crate) fn publish(
         labels,
         approval_review_id,
         reused_review: reused,
+    })
+}
+
+/// The job log's warning when the host refused to resolve or reopen `refused`
+/// of Vee's threads: otherwise a fixed finding's thread stays open with
+/// nothing saying why (#148). On GitHub Actions it is an annotation.
+fn refused_resolution_warning(system: CiSystem, provider: &str, refused: usize) -> Option<String> {
+    if refused == 0 {
+        return None;
+    }
+    let cause = if provider == "github" {
+        "GitHub resolves and reopens a review thread only for a token with `contents: write`. Give the job that permission, and the next review changes them; until then, resolve them by hand."
+    } else {
+        "Resolve or reopen them by hand."
+    };
+    let message = format!(
+        "{refused} of Vee's review threads kept their state: the host refused to resolve or reopen them, so a fixed finding's thread stays open. {cause}"
+    );
+    Some(match system {
+        CiSystem::GithubActions => format!("::warning title=Vee threads left open::{message}"),
+        CiSystem::GitlabCi | CiSystem::BitbucketPipelines => format!("warning: {message}"),
     })
 }
 
@@ -1796,6 +1824,25 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(branch.contains("pull-requests"), "{branch}");
+    }
+
+    #[test]
+    fn a_refused_resolution_is_a_warning_in_the_job_log() {
+        assert_eq!(
+            refused_resolution_warning(CiSystem::GithubActions, "github", 0),
+            None
+        );
+        // An annotation on GitHub Actions, so the run's page shows it too.
+        let github = refused_resolution_warning(CiSystem::GithubActions, "github", 2).unwrap();
+        assert!(github.starts_with("::warning title=Vee threads left open::"));
+        assert!(github.contains("2 of Vee's review threads"));
+        assert!(github.contains("`contents: write`"));
+        assert!(!github.contains('\n'));
+        let one = refused_resolution_warning(CiSystem::GithubActions, "github", 1).unwrap();
+        assert!(one.contains("1 of Vee's review threads"));
+        let elsewhere = refused_resolution_warning(CiSystem::GitlabCi, "gitlab", 1).unwrap();
+        assert!(elsewhere.starts_with("warning: "));
+        assert!(!elsewhere.contains("contents: write"));
     }
 
     #[test]
