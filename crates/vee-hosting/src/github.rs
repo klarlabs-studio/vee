@@ -378,9 +378,10 @@ impl GitHubAdapter {
             DiffSide::Old => "LEFT",
             DiffSide::New => "RIGHT",
         };
-        // (comment, whether its body is refreshed). A finding that moved keeps
-        // no thread: the old one is marked as moved and resolved, and a new
-        // comment opens at the new line.
+        // A finding that moved keeps no thread: the old one is marked as moved
+        // and resolved, and a new comment opens at the new line. A fixed
+        // finding's comment says so wherever it is, also when a push has
+        // rewritten its lines, so it never reads as an open finding.
         let reused = match existing_comment {
             Some((id, old_path, old_start, old_end, old_side)) => {
                 // A suggestion replaces exactly the lines its comment covers,
@@ -388,10 +389,8 @@ impl GitHubAdapter {
                 let range_matches = old_start == thread.line
                     && (thread.suggestion.is_none() || old_end == thread.end_line());
                 let location_matches = old_path == thread.path && range_matches && old_side == side;
-                if location_matches {
-                    Some((id, true))
-                } else if thread.resolution == ThreadResolution::Resolved {
-                    Some((id, false))
+                if location_matches || thread.resolution == ThreadResolution::Resolved {
+                    Some(id)
                 } else {
                     self.retire_moved_comment(thread, id)?;
                     None
@@ -401,8 +400,7 @@ impl GitHubAdapter {
             None => None,
         };
         let comment_id = match reused {
-            Some((id, false)) => id,
-            Some((id, true)) => self.update_comment_body(&thread.pull_request, id, &body)?,
+            Some(id) => self.update_comment_body(&thread.pull_request, id, &body)?,
             None => {
                 let url = self.path(&thread.pull_request, "/comments")?;
                 let mut comment = serde_json::json!({
@@ -434,6 +432,36 @@ impl GitHubAdapter {
         let (thread_id, applied) =
             self.reconcile_resolution(&thread.pull_request, comment_id, should_resolve, true)?;
         Ok(Some(SyncedThread { thread_id, applied }))
+    }
+
+    /// Put `note` above the summary of the check run `check_id`, which this
+    /// publication has just written. Status and conclusion stay as they are.
+    fn note_on_check(
+        &self,
+        publication: &ReviewPublication,
+        check_id: u64,
+        note: &str,
+    ) -> Result<(), HostingError> {
+        let url = self
+            .config
+            .api_base
+            .join(&format!(
+                "repos/{}/check-runs/{check_id}",
+                publication.pull_request.repository.full_name
+            ))
+            .map_err(|error| HostingError::InvalidResponse(error.to_string()))?;
+        let summary = noted_check_summary(note, &publication.check.summary);
+        let response = self
+            .request(Method::PATCH, url)?
+            .json(&serde_json::json!({
+                "output": { "title": publication.check.title, "summary": summary }
+            }))
+            .send()
+            .map_err(|error| {
+                HostingError::Transport(format!("adding a note to the check run: {error}"))
+            })?;
+        self.send(response)?;
+        Ok(())
     }
 
     /// Replace the body of one of Vee's review comments.
@@ -614,6 +642,59 @@ impl GitHubAdapter {
         }
         Ok((thread_id, true))
     }
+}
+
+/// GitHub's limit on a check run's summary, in bytes.
+const MAX_CHECK_SUMMARY_BYTES: usize = 65_535;
+
+/// What the check says when GitHub refused to resolve or reopen some of
+/// Vee's threads: how many kept their state, and the permission that would
+/// have changed it (#148). `None` when every resolution was applied.
+fn refused_resolution_note(stayed_open: usize, stayed_resolved: usize) -> Option<String> {
+    let threads = |count: usize| {
+        if count == 1 {
+            "1 review thread".to_owned()
+        } else {
+            format!("{count} review threads")
+        }
+    };
+    let mut kept = Vec::new();
+    if stayed_open > 0 {
+        let of = if stayed_open == 1 {
+            "of a fixed finding"
+        } else {
+            "of fixed findings"
+        };
+        kept.push(format!("{} {of} stayed open", threads(stayed_open)));
+    }
+    if stayed_resolved > 0 {
+        let of = if stayed_resolved == 1 {
+            "of a finding Vee reports again"
+        } else {
+            "of findings Vee reports again"
+        };
+        kept.push(format!("{} {of} stayed resolved", threads(stayed_resolved)));
+    }
+    if kept.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "**Warning:** {}. GitHub resolves and reopens a review thread only for a token with `contents: write`; give the job that permission, and the next review changes them.",
+        kept.join(", and ")
+    ))
+}
+
+/// `note` above `summary`, with the end of `summary` cut to fit GitHub's limit.
+fn noted_check_summary(note: &str, summary: &str) -> String {
+    let mut noted = format!("{note}\n\n{summary}");
+    if noted.len() > MAX_CHECK_SUMMARY_BYTES {
+        let mut end = MAX_CHECK_SUMMARY_BYTES;
+        while !noted.is_char_boundary(end) {
+            end -= 1;
+        }
+        noted.truncate(end);
+    }
+    noted
 }
 
 /// Whether a GraphQL comment author is the configured actor. GitHub's REST
@@ -946,12 +1027,27 @@ impl GitHostingProvider for GitHubAdapter {
                 });
             }
         }
+        let (mut stayed_open, mut stayed_resolved) = (0, 0);
         for thread in &publication.threads {
             if let Some(synced) = self.sync_review_thread(&snapshot, thread)? {
                 if !synced.applied {
+                    match thread.resolution {
+                        ThreadResolution::Resolved => stayed_open += 1,
+                        ThreadResolution::Open => stayed_resolved += 1,
+                    }
                     resolution_refused.insert(thread.fingerprint.clone(), synced.thread_id.clone());
                 }
                 thread_ids.insert(thread.fingerprint.clone(), synced.thread_id);
+            }
+        }
+        // The note is an addition: the check and the threads are published,
+        // so a note GitHub refuses is only reported.
+        let mut warnings = Vec::new();
+        if let Some(note) = refused_resolution_note(stayed_open, stayed_resolved) {
+            if let Err(error) = self.note_on_check(&publication, check.id, &note) {
+                warnings.push(format!(
+                    "the check run was published, but GitHub refused the note on the threads it would not resolve: {error}"
+                ));
             }
         }
         let resulting_snapshot =
@@ -967,6 +1063,7 @@ impl GitHostingProvider for GitHubAdapter {
             thread_ids,
             resolution_refused,
             resulting_revision: publication.expected_revision,
+            warnings,
         })
     }
 
@@ -3222,7 +3319,7 @@ mod tests {
 
     #[test]
     fn github_resolves_owned_thread_when_old_inline_location_is_stale() {
-        assert_resolved_without_patching(
+        assert_resolved_with_resolved_text(
             r#"{"id":501,"path":"src/old.rs","line":17,"original_line":17,"side":"RIGHT","body":"old <!-- vee:fingerprint:sha256:f1 -->","user":{"login":"vee[bot]"}}"#,
             "src/new.rs",
             3,
@@ -3230,10 +3327,11 @@ mod tests {
     }
 
     /// A push that rewrites the lines of a finding leaves its comment with no
-    /// current line. The thread is resolved where it is.
+    /// current line. The thread is resolved where it is, and its comment says
+    /// the finding is resolved, so it does not read as an open one (#148).
     #[test]
     fn github_resolves_an_outdated_thread_that_has_no_current_line() {
-        assert_resolved_without_patching(
+        assert_resolved_with_resolved_text(
             r#"{"id":501,"path":"src/old.rs","line":null,"original_line":17,"side":"RIGHT","body":"old <!-- vee:fingerprint:sha256:f1 -->","user":{"login":"vee[bot]"}}"#,
             "src/old.rs",
             0,
@@ -3241,8 +3339,9 @@ mod tests {
     }
 
     /// Publish one resolved thread at `path`:`line`, with `existing` as Vee's
-    /// comment for it: its thread is resolved, and nothing else is written.
-    fn assert_resolved_without_patching(existing: &str, path: &str, line: u64) {
+    /// comment for it, away from that place: the comment gets the resolved
+    /// text where it is, its thread is resolved, and nothing is recreated.
+    fn assert_resolved_with_resolved_text(existing: &str, path: &str, line: u64) {
         let (base, server) = fixture_server(vec![
             (
                 200,
@@ -3257,6 +3356,7 @@ mod tests {
                 vec![],
                 format!("[{existing}]"),
             ),
+            (200, vec![], r#"{"id":501}"#.into()),
             (
                 200,
                 vec![],
@@ -3316,14 +3416,19 @@ mod tests {
         assert_eq!(receipt.thread_ids.get("sha256:f1").unwrap(), "PRRT_node_1");
         let requests = server.join().unwrap();
         assert!(requests[4].starts_with("GET /api/v3/repos/octo/repo/pulls/9/comments?"));
-        assert!(requests[5].starts_with("POST /api/graphql HTTP/1.1"));
-        assert!(requests[7].contains("resolveReviewThread"));
-        assert!(requests[5].contains("\"after\":null"));
-        assert!(requests[6].contains("\"after\":\"cursor-page-1\""));
+        assert!(
+            requests[5].starts_with("PATCH /api/v3/repos/octo/repo/pulls/comments/501 HTTP/1.1")
+        );
+        assert!(requests[5].contains("Resolved locally"));
+        assert!(requests[5].contains("<!-- vee:fingerprint:sha256:f1 -->"));
+        assert!(requests[6].starts_with("POST /api/graphql HTTP/1.1"));
+        assert!(requests[8].contains("resolveReviewThread"));
+        assert!(requests[6].contains("\"after\":null"));
+        assert!(requests[7].contains("\"after\":\"cursor-page-1\""));
         assert_eq!(
             requests.len(),
-            9,
-            "stale location should not patch or recreate comment"
+            10,
+            "a comment away from its finding's place is edited, not recreated"
         );
     }
 
@@ -3402,7 +3507,32 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_github_refuses_to_resolve_is_reported_and_publication_completes() {
+    fn the_check_names_the_threads_github_would_not_change_and_the_permission() {
+        assert_eq!(refused_resolution_note(0, 0), None);
+        let both = refused_resolution_note(2, 1).unwrap();
+        assert!(both.contains("2 review threads of fixed findings stayed open"));
+        assert!(both.contains("1 review thread of a finding Vee reports again stayed resolved"));
+        assert!(both.contains("`contents: write`"));
+        let reopen = refused_resolution_note(0, 3).unwrap();
+        assert!(reopen.contains("3 review threads of findings Vee reports again stayed resolved"));
+        assert!(!reopen.contains("stayed open"));
+    }
+
+    #[test]
+    fn a_noted_check_summary_stays_within_githubs_limit() {
+        assert_eq!(noted_check_summary("note", "summary"), "note\n\nsummary");
+        let long = "é".repeat(MAX_CHECK_SUMMARY_BYTES);
+        let noted = noted_check_summary("note", &long);
+        assert!(noted.starts_with("note\n\n"));
+        assert!(noted.len() <= MAX_CHECK_SUMMARY_BYTES);
+        assert!(noted.len() > MAX_CHECK_SUMMARY_BYTES - 4);
+    }
+
+    /// Publish a fixed finding whose thread GitHub refuses to resolve, with
+    /// `note_response` as GitHub's answer to the note on the check.
+    fn publish_with_refused_resolution(
+        note_response: FixtureResponse,
+    ) -> (PublicationReceipt, Vec<String>) {
         let (base, server) = fixture_server(vec![
             (
                 200,
@@ -3417,6 +3547,7 @@ mod tests {
                 vec![],
                 r#"[{"id":501,"path":"src/old.rs","line":17,"original_line":17,"side":"RIGHT","body":"old <!-- vee:fingerprint:sha256:f1 -->","user":{"login":"vee[bot]"}}]"#.into(),
             ),
+            (200, vec![], r#"{"id":501}"#.into()),
             (
                 200,
                 vec![],
@@ -3432,6 +3563,7 @@ mod tests {
                 vec![],
                 r#"{"data":{"resolveReviewThread":null},"errors":[{"type":"FORBIDDEN","path":["resolveReviewThread"],"message":"Resource not accessible by integration"}]}"#.into(),
             ),
+            note_response,
             (
                 200,
                 vec![("ETag".into(), "\"rev-1\"".into())],
@@ -3473,12 +3605,49 @@ mod tests {
             }],
         };
         let receipt = adapter.publish_review(publication).unwrap();
+        (receipt, server.join().unwrap())
+    }
+
+    #[test]
+    fn a_thread_github_refuses_to_resolve_is_reported_and_publication_completes() {
+        let (receipt, requests) =
+            publish_with_refused_resolution((200, vec![], r#"{"id":321}"#.into()));
         assert_eq!(receipt.thread_ids.get("sha256:f1").unwrap(), "PRRT_node_1");
         assert_eq!(
             receipt.resolution_refused.get("sha256:f1").unwrap(),
             "PRRT_node_1"
         );
-        assert_eq!(server.join().unwrap().len(), 9);
+        assert!(receipt.warnings.is_empty());
+        assert_eq!(requests.len(), 11);
+        // The check says what the refusal costs, above what it said before
+        // (#148).
+        let check = &requests[9];
+        assert!(check.starts_with("PATCH /api/v3/repos/octo/repo/check-runs/321 HTTP/1.1"));
+        assert!(check.contains("1 review thread of a fixed finding stayed open"));
+        assert!(check.contains("`contents: write`"));
+        assert!(check.contains("Resolved finding"));
+        assert!(check.contains("\"title\":\"Review passed\""));
+        assert!(!check.contains("conclusion"));
+    }
+
+    /// The note is an addition: when GitHub refuses it, the check and the
+    /// threads are already published, and the publication completes.
+    #[test]
+    fn a_note_github_refuses_on_the_check_leaves_the_publication_complete() {
+        let (receipt, requests) =
+            publish_with_refused_resolution((500, vec![], r#"{"message":"Server Error"}"#.into()));
+        assert_eq!(receipt.provider_check_id, "321");
+        assert_eq!(
+            receipt.resolution_refused.get("sha256:f1").unwrap(),
+            "PRRT_node_1"
+        );
+        assert_eq!(requests.len(), 11);
+        assert_eq!(receipt.warnings.len(), 1);
+        assert!(
+            receipt.warnings[0].contains("check run"),
+            "{:?}",
+            receipt.warnings
+        );
     }
 
     #[test]

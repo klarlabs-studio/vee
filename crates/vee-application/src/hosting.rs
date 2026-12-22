@@ -1399,6 +1399,9 @@ fn publish_to_provider(
         },
     )
     .map_err(anyhow::Error::msg)?;
+    for warning in &receipt.warnings {
+        eprintln!("warning: {warning}");
+    }
     Ok((
         receipt.provider_check_id,
         receipt.thread_ids,

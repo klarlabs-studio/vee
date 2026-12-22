@@ -45,6 +45,20 @@ fn fake_github(
     base_tip: String,
     head: String,
 ) -> std::thread::JoinHandle<Vec<String>> {
+    fake_github_with(listener, stop, base_tip, head, false)
+}
+
+/// `fake_github`, refusing to resolve a review thread when
+/// `refuse_resolution` is set, as GitHub does for a token without
+/// `contents: write`.
+#[cfg(unix)]
+fn fake_github_with(
+    listener: TcpListener,
+    stop: Arc<AtomicBool>,
+    base_tip: String,
+    head: String,
+    refuse_resolution: bool,
+) -> std::thread::JoinHandle<Vec<String>> {
     listener.set_nonblocking(true).unwrap();
     std::thread::spawn(move || {
         let mut requests = Vec::new();
@@ -114,7 +128,9 @@ fn fake_github(
             } else if line.starts_with("POST ") && line.contains("/pulls/9/comments ") {
                 r#"{"id":777}"#.to_owned()
             } else if line.starts_with("POST ") && line.contains("graphql") {
-                if request.contains("resolveReviewThread") {
+                if request.contains("resolveReviewThread") && refuse_resolution {
+                    r#"{"data":{"resolveReviewThread":null},"errors":[{"type":"FORBIDDEN","path":["resolveReviewThread"],"message":"Resource not accessible by integration"}]}"#.to_owned()
+                } else if request.contains("resolveReviewThread") {
                     r#"{"data":{"resolveReviewThread":{"thread":{"id":"PRRT_1","isResolved":true}}}}"#.to_owned()
                 } else {
                     r#"{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"id":"PRRT_1","isResolved":false,"comments":{"nodes":[{"databaseId":501,"body":"x","author":{"login":"github-actions[bot]"}}]}},{"id":"PRRT_2","isResolved":false,"comments":{"nodes":[{"databaseId":777,"body":"x","author":{"login":"github-actions[bot]"}}]}}],"pageInfo":{"hasNextPage":false,"endCursor":"c"}}}}}}"#.to_owned()
@@ -125,7 +141,9 @@ fn fake_github(
                     .to_owned()
             } else if line.starts_with("GET ") && line.contains("check-runs?") {
                 r#"{"check_runs":[]}"#.to_owned()
-            } else if line.starts_with("POST ") && line.contains("/check-runs ") {
+            } else if (line.starts_with("POST ") && line.contains("/check-runs "))
+                || (line.starts_with("PATCH ") && line.contains("/check-runs/1234 "))
+            {
                 r#"{"id":1234}"#.to_owned()
             } else {
                 panic!("unexpected GitHub request: {line}");
@@ -138,6 +156,8 @@ fn fake_github(
             .unwrap();
             requests.push(
                 if line.contains("graphql")
+                    || line.contains("/check-runs/")
+                    || line.contains("/pulls/comments/")
                     || line.contains("/pulls/9 ")
                     || line.contains("/chat/completions")
                     || line.contains("/pulls/9/comments ")
@@ -291,6 +311,83 @@ fn ci_run_reviews_a_github_pull_request_and_publishes_its_gate() {
         .unwrap();
     assert!(!wrong.status.success());
     assert!(String::from_utf8_lossy(&wrong.stdout).contains("pull_request.head.sha"));
+}
+
+/// GitHub refuses to resolve the thread of the finding the change fixed, as
+/// it does for a job without `contents: write`. The run still passes, and
+/// the job log, the JSON and the check all say what stayed open (#148).
+#[cfg(unix)]
+#[test]
+fn ci_run_says_when_github_refuses_to_resolve_a_fixed_findings_thread() {
+    let repository = pull_request_repository("[]");
+    let (root, outside) = (repository.directory.path(), &repository.outside);
+    let (head, base_tip) = (repository.head.clone(), repository.base_tip.clone());
+    let event = outside.path().join("event.json");
+    std::fs::write(
+        &event,
+        serde_json::json!({"pull_request": {"number": 9, "base": {"sha": base_tip}, "head": {"sha": head}}})
+            .to_string(),
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = fake_github_with(listener, stop.clone(), base_tip, head, true);
+
+    let output = vee()
+        .args(["ci", "run", "--output", "json"])
+        .env("GITHUB_ACTIONS", "true")
+        .env("GITHUB_EVENT_NAME", "pull_request")
+        .env("GITHUB_EVENT_PATH", &event)
+        .env("GITHUB_REPOSITORY", "team/repo")
+        .env("GITHUB_SERVER_URL", "http://127.0.0.1")
+        .env("GITHUB_API_URL", format!("http://{address}"))
+        .env("GH_TOKEN", "fixture-token")
+        .current_dir(root)
+        .output()
+        .unwrap();
+    stop.store(true, Ordering::SeqCst);
+    let requests = server.join().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "exit={:?}\nstdout={}\nstderr={stderr}\nrequests={requests:#?}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+    );
+    let run: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../../../schemas/ci-run-v1.schema.json")).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let errors: Vec<String> = validator.iter_errors(&run).map(|e| e.to_string()).collect();
+    assert!(errors.is_empty(), "{errors:?}\n{run:#}");
+    assert_eq!(run["gate"], "pass");
+    assert_eq!(
+        run["publication"]["resolution_refused"]["sha256:fixed"],
+        "PRRT_1"
+    );
+    // The job log: an annotation naming the count and the permission.
+    assert!(
+        stderr.contains("::warning title=Vee threads left open::1 of Vee's review threads"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("`contents: write`"), "{stderr}");
+    // The comment reads as resolved although its thread stays open.
+    let comment = requests
+        .iter()
+        .find(|request| request.starts_with("PATCH /repos/team/repo/pulls/comments/501 "))
+        .expect("the fixed finding's comment is updated");
+    assert!(comment.contains("Resolved finding"), "{comment}");
+    // The check's summary says it too.
+    let check = requests
+        .iter()
+        .find(|request| request.starts_with("PATCH /repos/team/repo/check-runs/1234 "))
+        .unwrap_or_else(|| panic!("the check gets a note: {requests:#?}"));
+    assert!(
+        check.contains("1 review thread of a fixed finding stayed open"),
+        "{check}"
+    );
+    assert!(check.contains("`contents: write`"), "{check}");
 }
 
 #[cfg(unix)]

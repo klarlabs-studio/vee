@@ -853,6 +853,7 @@ impl GitHostingProvider for GiteaAdapter {
             thread_ids,
             resolution_refused,
             resulting_revision: publication.expected_revision,
+            warnings: Vec::new(),
         })
     }
 

@@ -57,6 +57,7 @@
         "snapshot_id": { "type": "string" },
         "provider_check_id": { "type": "string" },
         "thread_ids": { "type": "object", "additionalProperties": { "type": "string" } },
+        "resolution_refused": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Threads the host refused to resolve or reopen, by finding fingerprint, with their thread IDs; their comments were updated. On GitHub the job's token needs `contents: write`. Absent when there were none." },
         "approval_check_id": { "type": "string" },
         "approval": { "enum": ["given", "kept", "withdrawn", "not_given"] },
         "revision": { "type": "string" }
