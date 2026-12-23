@@ -316,6 +316,8 @@ fn add_usage(total: &mut Option<ProviderUsage>, usage: Option<ProviderUsage>) {
             input_tokens: sum(current.input_tokens, usage.input_tokens),
             output_tokens: sum(current.output_tokens, usage.output_tokens),
             total_tokens: sum(current.total_tokens, usage.total_tokens),
+            cached_input_tokens: sum(current.cached_input_tokens, usage.cached_input_tokens),
+            tool_calls: sum(current.tool_calls, usage.tool_calls),
         },
     });
 }

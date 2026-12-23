@@ -267,6 +267,8 @@ policy: { required_reviewers: [correctness] }
     ] {
         let outcomes = [ReviewerOutcome {
             detail: None,
+            samples: Vec::new(),
+            input_parts: None,
             reviewer_id: reviewer_id.into(),
             provider_id: "p".into(),
             provider_kind: vee_core::ProviderKind::Cli,

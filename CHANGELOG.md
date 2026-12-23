@@ -8,6 +8,13 @@ change configuration and output contracts.
 
 ### Changes
 
+- The review JSON says where a reviewer's time and input go. Each outcome
+  lists its provider runs under `samples`, with start, duration and usage,
+  so samples that ran at the same time show as such; `input_parts` splits
+  the request by part, in bytes; and usage carries the cached share of the
+  input and the number of tool calls where the provider reports them: Codex,
+  OpenAI-compatible endpoints and Gemini for the cached share, Codex for
+  tool calls (#164).
 - Severity also weighs who can trigger a defect, judged by whose code or
   data it is rather than where it runs. What a pull request's code or
   build, a scanned project or a sandboxed program can reach keeps the full

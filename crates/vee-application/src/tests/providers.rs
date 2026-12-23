@@ -264,6 +264,8 @@ printf '%s\n' '{{"type":"item.completed","item":{{"type":"agent_message","text":
             input_tokens: Some(123),
             output_tokens: Some(45),
             total_tokens: None,
+            cached_input_tokens: Some(80),
+            tool_calls: Some(0),
         })
     );
     let args: Vec<String> = std::fs::read_to_string(args_log)
@@ -320,6 +322,8 @@ fn codex_jsonl_parser_sums_completed_turn_usage_and_uses_last_assistant_message(
     let events = concat!(
             "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":4}}\n",
             "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"first\"}}\n",
+            "{\"type\":\"item.completed\",\"item\":{\"type\":\"command_execution\",\"command\":\"rg main\"}}\n",
+            "{\"type\":\"item.completed\",\"item\":{\"type\":\"reasoning\",\"text\":\"thinking\"}}\n",
             "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":20,\"output_tokens\":6,\"cached_input_tokens\":12}}\n",
             r#"{"type":"item.completed","item":{"type":"agent_message","text":"{\"schema_version\":1,\"findings\":[]}"}}"#,
             "\n"
@@ -332,8 +336,34 @@ fn codex_jsonl_parser_sums_completed_turn_usage_and_uses_last_assistant_message(
             input_tokens: Some(30),
             output_tokens: Some(10),
             total_tokens: None,
+            cached_input_tokens: Some(12),
+            tool_calls: Some(1),
         })
     );
+}
+
+/// The tool calls a Codex run made, by item type; messages and reasoning are
+/// not tool calls (#164).
+#[test]
+fn codex_jsonl_parser_counts_tool_calls_of_every_kind_and_reports_zero() {
+    let message = r#"{"type":"item.completed","item":{"type":"agent_message","text":"{\"schema_version\":1,\"findings\":[]}"}}"#;
+    let usage = "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}";
+    let none = format!("{message}\n{usage}\n");
+    let (_, reported) = parse_codex_jsonl_output(none.as_bytes()).unwrap();
+    assert_eq!(reported.unwrap().tool_calls, Some(0));
+
+    let tools = [
+        "command_execution",
+        "mcp_tool_call",
+        "web_search",
+        "file_change",
+    ]
+    .iter()
+    .map(|kind| format!("{{\"type\":\"item.completed\",\"item\":{{\"type\":\"{kind}\"}}}}\n"))
+    .collect::<String>();
+    let all = format!("{tools}{message}\n{usage}\n");
+    let (_, reported) = parse_codex_jsonl_output(all.as_bytes()).unwrap();
+    assert_eq!(reported.unwrap().tool_calls, Some(4));
 }
 
 #[test]
@@ -412,6 +442,7 @@ fn gemini_cli_adapter_uses_headless_json_and_extracts_only_response() {
             input_tokens: Some(60),
             output_tokens: Some(10),
             total_tokens: Some(70),
+            ..Default::default()
         })
     );
     let args: Vec<String> = std::fs::read_to_string(args_log)
@@ -499,6 +530,7 @@ fn claude_cli_adapter_uses_restricted_schema_validated_json_contract() {
             input_tokens: Some(81),
             output_tokens: Some(13),
             total_tokens: None,
+            ..Default::default()
         })
     );
     let args: Vec<String> = std::fs::read_to_string(args_log)
