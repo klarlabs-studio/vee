@@ -8,6 +8,12 @@ change configuration and output contracts.
 
 ### Changes
 
+- In a linked Git worktree, reviews are kept in the main worktree's
+  `.vee/vee.sqlite` (the Git directory's `vee/` in a bare repository), so
+  removing the worktree no longer removes them and analytics and rule
+  mining see every worktree's reviews. A store a worktree made before stays
+  in that worktree and is no longer read. `vee doctor` names the store, as
+  `review_store` in doctor-report-v1 (additive) (#165).
 - Reviewers now get a bounded diff of each changed file and at most 64 KiB
   of impact references by default, in place of whole files before and after
   the change. On 16 historical defect cases, 3 repeats each, this found the

@@ -2431,12 +2431,15 @@ pub fn detect_providers() -> crate::setup::DetectionReport {
 /// Whether the repository's configured reviewers can run on this machine.
 pub fn doctor(workspace: &Workspace) -> Result<crate::setup::DoctorReport> {
     let user_config = user_config_location().ok();
-    let report = crate::setup::doctor(
+    let mut report = crate::setup::doctor(
         &crate::setup::LocalSystem,
         workspace.root(),
         user_config.as_deref(),
     );
-    // Red first (#165): not filled yet.
+    report.review_store = workspace
+        .stores
+        .location(workspace.root())
+        .map(|path| path.display().to_string());
     Ok(report)
 }
 

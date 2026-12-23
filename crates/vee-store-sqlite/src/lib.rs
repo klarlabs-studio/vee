@@ -1928,10 +1928,6 @@ impl SqliteRepositoryStores {
 /// Git directory's `vee` in a bare repository). Read from Git's own files,
 /// which a change cannot carry: `.git` is never part of a commit.
 fn store_directory(root: &Path) -> Result<PathBuf, String> {
-    // Red first (#165): not built yet.
-    if true {
-        return Ok(root.join(".vee"));
-    }
     let dot_git = root.join(".git");
     let is_file = std::fs::symlink_metadata(&dot_git)
         .map(|metadata| metadata.file_type().is_file())
