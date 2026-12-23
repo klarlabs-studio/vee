@@ -17,6 +17,35 @@ pub(crate) fn neutralize(text: &str) -> String {
     ))
 }
 
+/// `text` from a pull request, such as a path, as one inline code span:
+/// [`neutralize`]d, on one line, and fenced with more backticks than it
+/// holds, so it can neither leave the span nor break the comment's layout
+/// (#169).
+pub(crate) fn code_span(text: &str) -> String {
+    let flat: String = neutralize(text)
+        .chars()
+        .map(|character| {
+            if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    let longest_run = flat
+        .split(|character| character != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or(0);
+    let fence = "`".repeat(longest_run + 1);
+    let padding = if flat.starts_with('`') || flat.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{padding}{flat}{padding}{fence}")
+}
+
 /// The ways model text can try to start a GitLab quick action, for the
 /// tests of every place Vee posts such text.
 #[cfg(test)]

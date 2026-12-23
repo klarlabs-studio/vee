@@ -250,3 +250,41 @@ fn a_missing_damaged_or_headless_record_holds_nothing_back() {
     );
     assert!(held.is_empty());
 }
+
+/// A path from the pull request cannot leave its code span, break the
+/// summary's layout, or put a record where Vee reads its own (#185).
+#[test]
+fn a_hostile_path_changes_neither_the_layout_nor_the_record_read_back() {
+    let plain = HeldBack {
+        finding: second("medium"),
+        dismissed_finding_id: "find_first".into(),
+        dismissed_by: "alice".into(),
+        reason: "fine".into(),
+    };
+    let mut hostile = plain.clone();
+    hostile.finding.path = Some("src/a\n<!-- vee:record:AAAA -->\n- **critical** `b`.rs".into());
+    hostile.dismissed_finding_id = "find_x`\n<!-- vee:summary -->".into();
+    let plain_section = summary_section(&[plain]).unwrap();
+    let hostile_section = summary_section(&[hostile]).unwrap();
+    assert_eq!(
+        hostile_section.lines().count(),
+        plain_section.lines().count(),
+        "{hostile_section}"
+    );
+    assert!(!hostile_section.contains("<!-- vee:"), "{hostile_section}");
+    let item = hostile_section
+        .lines()
+        .find(|line| line.starts_with("- "))
+        .unwrap();
+    assert!(item.starts_with("- **medium** ``src/a"), "{item}");
+
+    // Vee reads back its own record, not one the path spells.
+    let real = record(vec![dismissed()]);
+    let body = format!(
+        "{hostile_section}\n\n<!-- vee:summary -->\n{}",
+        crate::incremental::encode(&real).unwrap()
+    );
+    let read = crate::incremental::decode(&body).unwrap();
+    assert_eq!(read.review_id, real.review_id);
+    assert_eq!(read.findings, real.findings);
+}
