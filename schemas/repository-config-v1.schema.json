@@ -70,6 +70,11 @@
               "minimum": 0,
               "maximum": 16777216,
               "description": "The most bytes of impact references (files the change may affect) each reviewer receives; 0 sends none. Within max_context_bytes when unset."
+            },
+            "references": {
+              "enum": ["whole", "excerpts"],
+              "default": "whole",
+              "description": "How an impact reference is sent. whole: the file. excerpts: its header, the top-level declaration around each line that uses a changed symbol (cut to 40 lines on each side past 120), and a one-line outline of its other declarations, with the file's own line numbers; charged by the bytes sent."
             }
           }
         },

@@ -4652,6 +4652,14 @@ impl ReviewConfig {
             .unwrap_or_default()
     }
 
+    /// How impact references are sent; whole files unless configured.
+    pub fn references(&self) -> ReferencesContext {
+        self.context
+            .as_ref()
+            .and_then(|context| context.references)
+            .unwrap_or_default()
+    }
+
     /// The most bytes of impact references a reviewer receives, if limited.
     pub fn max_reference_bytes(&self) -> Option<usize> {
         self.context
@@ -4671,6 +4679,21 @@ pub struct ReviewContextConfig {
     /// each reviewer receives; within `max_context_bytes` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_reference_bytes: Option<usize>,
+    /// How an impact reference is sent; `whole` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub references: Option<ReferencesContext>,
+}
+
+/// How an impact reference (a file the change may affect) reaches a reviewer.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferencesContext {
+    /// The whole file.
+    #[default]
+    Whole,
+    /// Its header, the top-level declaration around each line that uses a
+    /// changed symbol, and a one-line outline of its other declarations.
+    Excerpts,
 }
 
 /// How a changed file reaches a reviewer.

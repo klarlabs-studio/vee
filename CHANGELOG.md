@@ -8,6 +8,14 @@ change configuration and output contracts.
 
 ### Changes
 
+- `review.context.references: excerpts` sends each impact reference as
+  excerpts instead of the whole file: its header, the top-level declaration
+  around each line that uses a changed symbol, and an outline of its other
+  declarations, with the file's own line numbers. Excerpts are charged by
+  the bytes sent. The reviewer context reports such a reference as
+  `excerpt`, a new value of the file status in `review-output-v2`, additive
+  as in #155. Off (`whole`) until measured (#164).
+
 - `review.context.changed_files` (`whole`, `head_and_diff` or `diff`) and
   `review.context.max_reference_bytes` choose how much of a change and its
   surroundings reviewers receive. Today a changed file goes in whole, before

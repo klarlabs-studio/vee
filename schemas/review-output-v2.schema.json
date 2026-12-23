@@ -544,7 +544,7 @@
                 "path": { "type": "string", "minLength": 1 },
                 "role": { "type": "string", "minLength": 1 },
                 "status": {
-                  "enum": ["full_source", "truncated_source", "bounded_diff", "metadata_only", "excluded_by_review_filter", "excluded_by_reviewer_filter", "omitted_by_context_limit", "carried_from_earlier_review"]
+                  "enum": ["full_source", "truncated_source", "bounded_diff", "excerpt", "metadata_only", "excluded_by_review_filter", "excluded_by_reviewer_filter", "omitted_by_context_limit", "carried_from_earlier_review"]
                 },
                 "reason": { "type": "string" },
                 "artifact_digest": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
