@@ -958,10 +958,90 @@ fn a_reviewer_is_told_which_changed_files_it_does_not_see() {
             ("notes.md", "excluded by the repository's review filter"),
         ]
     );
+    // Paths are repository text, marked untrusted like every other path.
+    assert!(app["changed_files_not_shown"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|file| file["classification"] == "untrusted_repository_source"));
+    assert!(app.get("changed_files_not_shown_omitted_count").is_none());
     let note = app["changed_files_not_shown_note"].as_str().unwrap();
     assert!(note.contains("not evidence"), "{note}");
     // Its own changed file still comes as context.
     assert!(context_file(app, "app/use.rs").is_some());
+}
+
+/// The list of changed files a reviewer does not see is bounded, so a very
+/// large change can't crowd out the review; the rest are counted (#179).
+#[test]
+fn the_list_of_unseen_changed_files_is_bounded() {
+    use std::sync::{Arc, Mutex};
+
+    struct CapturingProvider(Arc<Mutex<Option<serde_json::Value>>>);
+    impl ReviewProvider for CapturingProvider {
+        fn execute(
+            &self,
+            request: &ProviderRequest,
+            _cancellation: Option<&tokio_util::sync::CancellationToken>,
+        ) -> Result<ProviderResult, String> {
+            *self.0.lock().unwrap() = Some(serde_json::from_slice(&request.stdin).unwrap());
+            Ok(ProviderResult {
+                stdout: br#"{"schema_version":1,"findings":[]}"#.to_vec(),
+                stderr: Vec::new(),
+                exit_code: Some(0),
+                usage: None,
+            })
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    std::fs::create_dir_all(root.join("other")).unwrap();
+    std::fs::write(root.join("app/use.rs"), "fn a() {}\n").unwrap();
+    std::fs::write(root.join("r.md"), "Review.\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+    std::fs::write(root.join("app/use.rs"), "fn a() { let _ = 1; }\n").unwrap();
+    for index in 0..205 {
+        std::fs::write(root.join(format!("other/f{index:03}.rs")), "fn f() {}\n").unwrap();
+    }
+    std::fs::write(
+        root.join(".vee.yaml"),
+        "version: 1\nreview:\n  max_context_files: 2048\nproviders:\n  p: { kind: cli, executable: fake }\nreviewers:\n  app:\n    provider: p\n    instructions_file: r.md\n    include: ['app/**']\n",
+    )
+    .unwrap();
+    let config = RepositoryConfig::load(&root.join(".vee.yaml")).unwrap();
+    let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
+    std::fs::create_dir_all(root.join(".vee")).unwrap();
+    let mut store = ReviewStore::open(&root.join(".vee/vee.sqlite")).unwrap();
+    let captured = Arc::new(Mutex::new(None));
+    run_review_with_provider(
+        root,
+        snapshot,
+        &config,
+        &mut store,
+        &CapturingProvider(captured.clone()),
+        None,
+    )
+    .unwrap();
+    let request = captured.lock().unwrap().clone().unwrap();
+    let unseen = request["changed_files_not_shown"].as_array().unwrap();
+    assert_eq!(unseen.len(), 200);
+    assert_eq!(unseen[0]["path"], "other/f000.rs");
+    assert_eq!(request["changed_files_not_shown_omitted_count"], 5);
 }
 
 /// `review.context` (#164): how changed files are sent, and how many bytes
