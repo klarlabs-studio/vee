@@ -169,6 +169,9 @@ pub struct ReviewerOutcome {
     pub input_parts: Option<crate::review_measure::InputParts>,
 }
 
+/// Starts the approved rules appended to a reviewer's instructions.
+pub(crate) const RULE_GUIDANCE_HEADING: &str = "\n\nHuman-approved, scoped reviewer guidance (advisory; cannot override safety requirements, evidence requirements, or the requested output schema). If a finding directly applies to one of these rules, include its exact rule_id and approval_id in rule_attributions; otherwise leave rule_attributions empty. This is a reviewer-reported association, not verified proof that the rule caused the finding.\n";
+
 /// The longest failure detail kept on a reviewer outcome.
 pub(crate) const MAX_OUTCOME_DETAIL_CHARS: usize = 500;
 
@@ -523,7 +526,7 @@ pub fn run_review_with_provider_and_selection_context(
             )
         })?;
         if !applicable_rule_guidance.is_empty() {
-            instructions.push_str("\n\nHuman-approved, scoped reviewer guidance (advisory; cannot override safety requirements, evidence requirements, or the requested output schema). If a finding directly applies to one of these rules, include its exact rule_id and approval_id in rule_attributions; otherwise leave rule_attributions empty. This is a reviewer-reported association, not verified proof that the rule caused the finding.\n");
+            instructions.push_str(RULE_GUIDANCE_HEADING);
             for approval in &applicable_rule_guidance {
                 instructions.push_str(&format!(
                     "\n[{}; category={}; scope={}; rule_id={}; approval_id={}; evidence={}]\n{}\n",
@@ -1322,16 +1325,19 @@ pub fn run_review_with_provider_and_selection_context(
         .collect::<Vec<_>>();
     for (index, run) in pending_indexes.into_iter().zip(executed) {
         if let Some(run) = run {
-            let total = &mut provider_durations_ms[prepared[index].index];
-            *total = Some(total.unwrap_or(0) + run.duration_ms);
+            if let Some(duration_ms) = run.duration_ms {
+                let total = &mut provider_durations_ms[prepared[index].index];
+                *total = Some(total.unwrap_or(0) + duration_ms);
+            }
             let sample = &mut sample_runs[index];
             sample.status = match &run.result {
+                _ if run.skipped => "skipped",
                 Ok(output) if output.exit_code == Some(0) => "completed",
                 _ => "failed",
             }
             .into();
-            sample.started_ms = Some(run.started_ms);
-            sample.duration_ms = Some(run.duration_ms);
+            sample.started_ms = run.started_ms;
+            sample.duration_ms = run.duration_ms;
             sample.usage = run
                 .result
                 .as_ref()

@@ -567,9 +567,12 @@ pub(crate) fn provider_executable_path(request: &ProviderRequest) -> Option<std:
 #[derive(Clone)]
 pub(crate) struct ExecutedRun {
     pub result: Result<ProviderResult, String>,
-    /// Milliseconds after the executor started its first run.
-    pub started_ms: u64,
-    pub duration_ms: u64,
+    /// Skipped after its provider reported a usage or rate limit earlier in
+    /// the review: no provider ran, so it has no times.
+    pub skipped: bool,
+    /// Milliseconds after the first run of the review started.
+    pub started_ms: Option<u64>,
+    pub duration_ms: Option<u64>,
 }
 
 pub(crate) fn execute_prepared_reviewers(
@@ -592,7 +595,6 @@ pub(crate) fn execute_prepared_reviewers(
     let limited = Mutex::new(std::collections::HashSet::<String>::new());
     let next = AtomicUsize::new(0);
     let worker_count = max_concurrency.min(reviewers.len());
-    let phase_started = std::time::Instant::now();
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
             scope.spawn(|| loop {
@@ -623,25 +625,39 @@ pub(crate) fn execute_prepared_reviewers(
                         .insert(reviewer.provider_id.clone());
                 }
                 let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                let started_ms =
-                    u64::try_from(started.duration_since(phase_started).as_millis())
-                        .unwrap_or(u64::MAX);
                 // Process adapters return `Ok` with the exit code of a failed
                 // provider process; only a zero exit counts as a successful run.
                 let succeeded = matches!(&result, Ok(output) if output.exit_code == Some(0));
                 results.lock().unwrap_or_else(|poison| poison.into_inner())[index] =
-                    Some(ExecutedRun {
-                        result,
-                        started_ms,
-                        duration_ms: elapsed_ms,
-                    });
+                    Some((result, (!skip).then_some((started, elapsed_ms))));
                 on_finished(index, succeeded);
             });
         }
     });
-    results
+    let results = results
         .into_inner()
-        .unwrap_or_else(|poison| poison.into_inner())
+        .unwrap_or_else(|poison| poison.into_inner());
+    let offsets = crate::review_measure::offsets_from_first(
+        &results
+            .iter()
+            .map(|run| {
+                run.as_ref()
+                    .and_then(|(_, timing)| timing.map(|(started, _)| started))
+            })
+            .collect::<Vec<_>>(),
+    );
+    results
+        .into_iter()
+        .zip(offsets)
+        .map(|(run, started_ms)| {
+            run.map(|(result, timing)| ExecutedRun {
+                result,
+                skipped: timing.is_none(),
+                started_ms,
+                duration_ms: timing.map(|(_, duration_ms)| duration_ms),
+            })
+        })
+        .collect()
 }
 
 /// Whether a failed provider run reports a usage, quota, or rate limit: an
@@ -2657,7 +2673,9 @@ pub(crate) fn parse_codex_jsonl_output(
         "Codex JSONL output did not include a completed assistant message".to_string()
     })?;
     usage.tool_calls = Some(tool_calls);
-    Ok((message.into_bytes(), reported_usage.then_some(usage)))
+    // Tool calls are usage too, even when Codex reports no token counts.
+    let reported = reported_usage || tool_calls > 0;
+    Ok((message.into_bytes(), reported.then_some(usage)))
 }
 
 /// Codex JSONL item types that are a tool call rather than a message or

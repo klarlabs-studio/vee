@@ -9,8 +9,10 @@ use serde::{Deserialize, Serialize};
 pub struct SampleRun {
     /// Which sample, from 0; 0 for an unsampled reviewer.
     pub index: u32,
-    /// `completed`, `failed`, `cached` (answered from the provider cache, so
-    /// no provider ran), or `not_started` (cancelled before it began).
+    /// `completed`, `failed`, `cached` (answered from the provider cache),
+    /// `skipped` (its provider reported a usage or rate limit earlier in the
+    /// review) or `not_started` (cancelled before it began). Only `completed`
+    /// and `failed` runs reached a provider, and only they have times.
     pub status: String,
     /// When the run started, in milliseconds after the review's first
     /// provider run started. Runs that overlap ran at the same time.
@@ -43,7 +45,8 @@ pub struct InputParts {
     /// Files that are not part of the change: impact references and other
     /// supplemental context.
     pub reference_bytes: u64,
-    /// Repository standards and approved rules.
+    /// Repository standards and approved rules, including the rules
+    /// appended to the instructions.
     pub standards_and_rules_bytes: u64,
     /// Everything else: metadata, notes, line ranges and linked items.
     pub other_bytes: u64,
@@ -60,13 +63,23 @@ pub(crate) fn input_parts(payload: &[u8]) -> Option<InputParts> {
             .and_then(|value| serde_json::to_string(value).ok())
             .map_or(0, |text| text.len() as u64)
     };
+    // Approved rules are appended to the instructions under a fixed
+    // heading: they count as rules.
+    let instructions = size(object.get("instructions"));
+    let own_instructions = object
+        .get("instructions")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|text| text.split_once(crate::review::RULE_GUIDANCE_HEADING))
+        .map_or(instructions, |(own, _)| {
+            size(Some(&serde_json::Value::from(own)))
+        });
     let mut parts = InputParts {
         total_bytes: payload.len() as u64,
-        instructions_bytes: size(object.get("instructions"))
-            + size(object.get("task_instructions")),
+        instructions_bytes: own_instructions + size(object.get("task_instructions")),
         output_schema_bytes: size(object.get("output_schema")),
         standards_and_rules_bytes: size(object.get("repository_standards"))
-            + size(object.get("rule_guidance")),
+            + size(object.get("rule_guidance"))
+            + (instructions - own_instructions),
         ..InputParts::default()
     };
     for file in object
@@ -92,6 +105,22 @@ pub(crate) fn input_parts(payload: &[u8]) -> Option<InputParts> {
         + parts.standards_and_rules_bytes;
     parts.other_bytes = parts.total_bytes.saturating_sub(named);
     Some(parts)
+}
+
+/// Each run's start in milliseconds after the first run that started;
+/// `None` for runs that never started.
+pub(crate) fn offsets_from_first(starts: &[Option<std::time::Instant>]) -> Vec<Option<u64>> {
+    let Some(first) = starts.iter().flatten().min().copied() else {
+        return vec![None; starts.len()];
+    };
+    starts
+        .iter()
+        .map(|start| {
+            start.map(|start| {
+                u64::try_from(start.duration_since(first).as_millis()).unwrap_or(u64::MAX)
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]

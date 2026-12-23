@@ -237,11 +237,14 @@
               "additionalProperties": false,
               "properties": {
                 "index": { "type": "integer", "minimum": 0, "description": "Which sample, from 0." },
-                "status": { "enum": ["completed", "failed", "cached", "not_started"] },
+                "status": {
+                  "enum": ["completed", "failed", "cached", "skipped", "not_started"],
+                  "description": "cached: answered from the provider cache; skipped: its provider reported a usage or rate limit earlier in the review; not_started: cancelled before it began. Only completed and failed runs reached a provider and have times."
+                },
                 "started_ms": {
                   "type": ["integer", "null"],
                   "minimum": 0,
-                  "description": "When the run started, in milliseconds after the review's first provider run started; runs that overlap ran at the same time."
+                  "description": "When the run started, in milliseconds after the review's first provider run started; runs that overlap ran at the same time. Null when no provider ran."
                 },
                 "duration_ms": { "type": ["integer", "null"], "minimum": 0, "description": "Wall-clock time of the run." },
                 "usage": { "$ref": "#/$defs/usage" }
