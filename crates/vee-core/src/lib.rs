@@ -3676,10 +3676,12 @@ policy_profiles:
         let unset = ReviewConfig::default();
         assert_eq!(unset.changed_files(), ChangedFilesContext::Diff);
         assert_eq!(unset.max_reference_bytes(), 65_536);
+        assert_eq!(unset.references(), ReferencesContext::Whole);
         let only_whole = ReviewConfig {
             context: Some(ReviewContextConfig {
                 changed_files: Some(ChangedFilesContext::Whole),
                 max_reference_bytes: None,
+                references: None,
             }),
             ..ReviewConfig::default()
         };

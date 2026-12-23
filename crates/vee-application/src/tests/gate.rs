@@ -184,8 +184,7 @@ fn effective_review_context_is_bound_to_the_config_digest() {
     // How references are sent is part of the request too: the digest
     // replaces `review.context` with its effective values, so it must not
     // drop `references` (#164).
-    let explicit_whole_references =
-        digest_with("review:\n  context:\n    references: whole\n");
+    let explicit_whole_references = digest_with("review:\n  context:\n    references: whole\n");
     let excerpts = digest_with("review:\n  context:\n    references: excerpts\n");
     assert_eq!(unset, explicit_whole_references);
     assert_ne!(unset, excerpts);
