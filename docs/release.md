@@ -95,6 +95,13 @@ The installers check each archive against the checksum built into them. `VEE_DOW
 
 ## Latest clean-source acceptance
 
+Release candidate for 0.2.0-alpha.6, at `8fa981a`. `scripts/verify-clean-build.py` was **not** run: the release machine was short of disk space. What ran was the hosted CI on that commit ([run 51229803292](https://github.com/klarlabs-studio/vee/actions/runs/51229803292)), green on Linux, macOS and Windows. On Linux:
+- `npm ci` found 0 vulnerabilities, the rebuilt UI matched `web/dist`, and 55 browser tests passed.
+- Formatting and strict Clippy passed, and 1,200 locked workspace tests passed (1 ignored).
+- The installed binary returned `vee 0.2.0-alpha.6`, and `installed_cli_smoke.py`, `compare_historical_reviews.py` and `historical_review_benchmark.py` passed.
+
+That covers the script's steps except building from a source copy without `.git`, `.vee`, `target` and `node_modules`. Only this document changed after that commit. The local-overhead benchmark was not repeated.
+
 Release candidate for 0.2.0-alpha.5, checked on 2026-12-22 at `3403262` on macOS (arm64). `scripts/verify-clean-build.py` passed from a fresh source copy: `npm ci` found 0 vulnerabilities, the UI rebuilt byte-for-byte, 55 browser tests, formatting and strict Clippy passed, 1,172 locked workspace tests passed (1 ignored), and the installed binary returned `vee 0.2.0-alpha.5`. The acceptance scripts it runs also passed. Only this document changed after that commit. The local-overhead benchmark was not repeated.
 
 Release candidate for 0.2.0-alpha.4, checked on 2026-12-22 at `f6192a7` on macOS (arm64). `scripts/verify-clean-build.py` passed from a fresh source copy: `npm ci` found 0 vulnerabilities, the UI rebuilt byte-for-byte, 55 browser tests, formatting and strict Clippy passed, 1,168 locked workspace tests passed, and the installed binary returned `vee 0.2.0-alpha.4`. The acceptance scripts it runs also passed. Only this document changed after that commit. The local-overhead benchmark was not repeated.
