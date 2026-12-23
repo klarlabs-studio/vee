@@ -852,6 +852,118 @@ fn a_text_file_replaced_by_binary_sends_no_old_text_unless_whole() {
     }
 }
 
+/// A reviewer whose include or exclude leaves out part of a change must be
+/// told which changed files it does not see, so it never claims something is
+/// missing there. Seen in the review of #177: a reviewer scoped to one crate
+/// reported, at 99% confidence, that an accessor "was not changed in the
+/// supplied change" while the change to it sat in another crate's file that
+/// went to another reviewer.
+#[test]
+fn a_reviewer_is_told_which_changed_files_it_does_not_see() {
+    use std::sync::{Arc, Mutex};
+
+    struct CapturingProvider(Arc<Mutex<Vec<serde_json::Value>>>);
+    impl ReviewProvider for CapturingProvider {
+        fn execute(
+            &self,
+            request: &ProviderRequest,
+            _cancellation: Option<&tokio_util::sync::CancellationToken>,
+        ) -> Result<ProviderResult, String> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(serde_json::from_slice(&request.stdin).unwrap());
+            Ok(ProviderResult {
+                stdout: br#"{"schema_version":1,"findings":[]}"#.to_vec(),
+                stderr: Vec::new(),
+                exit_code: Some(0),
+                usage: None,
+            })
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    std::fs::create_dir_all(root.join("core")).unwrap();
+    std::fs::write(root.join("app/use.rs"), "fn a() { core::limit(); }\n").unwrap();
+    std::fs::write(
+        root.join("core/limit.rs"),
+        "pub fn limit() -> Option<u8> { None }\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("notes.md"), "Notes.\n").unwrap();
+    std::fs::write(root.join("r.md"), "Review.\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+    std::fs::write(root.join("app/use.rs"), "fn a() { core::limit() + 1; }\n").unwrap();
+    std::fs::write(root.join("core/limit.rs"), "pub fn limit() -> u8 { 1 }\n").unwrap();
+    std::fs::write(root.join("notes.md"), "Notes, changed.\n").unwrap();
+    std::fs::write(
+        root.join(".vee.yaml"),
+        "version: 1\nreview:\n  exclude: ['*.md']\nproviders:\n  p: { kind: cli, executable: fake }\nreviewers:\n  app:\n    provider: p\n    instructions_file: r.md\n    include: ['app/**']\n  core:\n    provider: p\n    instructions_file: r.md\n    include: ['core/**']\n",
+    )
+    .unwrap();
+    let config = RepositoryConfig::load(&root.join(".vee.yaml")).unwrap();
+    let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
+    std::fs::create_dir_all(root.join(".vee")).unwrap();
+    let mut store = ReviewStore::open(&root.join(".vee/vee.sqlite")).unwrap();
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    run_review_with_provider(
+        root,
+        snapshot,
+        &config,
+        &mut store,
+        &CapturingProvider(captured.clone()),
+        None,
+    )
+    .unwrap();
+    let requests = captured.lock().unwrap().clone();
+    let app = requests
+        .iter()
+        .find(|request| request["reviewer_id"] == "app")
+        .unwrap();
+
+    let unseen = app["changed_files_not_shown"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no changed_files_not_shown: {app}"));
+    let unseen: Vec<(&str, &str)> = unseen
+        .iter()
+        .map(|file| {
+            (
+                file["path"].as_str().unwrap(),
+                file["reason"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        unseen,
+        [
+            (
+                "core/limit.rs",
+                "outside this reviewer's include and exclude"
+            ),
+            ("notes.md", "excluded by the repository's review filter"),
+        ]
+    );
+    let note = app["changed_files_not_shown_note"].as_str().unwrap();
+    assert!(note.contains("not evidence"), "{note}");
+    // Its own changed file still comes as context.
+    assert!(context_file(app, "app/use.rs").is_some());
+}
+
 /// `review.context` (#164): how changed files are sent, and how many bytes
 /// of impact references a reviewer gets. Unset, nothing changes.
 #[test]
