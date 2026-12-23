@@ -195,6 +195,11 @@ enum Command {
     },
     /// Check whether this repository's reviewers can run on this machine (exit 0 when ready, 2 when not).
     Doctor {
+        /// Also send each configured provider one small real review request
+        /// (a one-line sample and the reviewer's instructions), so "ready"
+        /// means a review can run. It uses the provider's quota or key.
+        #[arg(long)]
+        live: bool,
         /// Output format.
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
@@ -2664,9 +2669,16 @@ fn run() -> Result<u8> {
             }
             Ok(0)
         }
-        Command::Doctor { output } => {
+        Command::Doctor { live, output } => {
             let workspace = operations::Workspace::discover(crate::local_stores())?;
-            let report = operations::doctor(&workspace)?;
+            let report = if live {
+                eprintln!(
+                    "note: --live sends each configured provider one small review request (a one-line sample and the reviewer's instructions); it uses the provider's quota or key"
+                );
+                operations::doctor_live(&workspace)?
+            } else {
+                operations::doctor(&workspace)?
+            };
             match output {
                 Output::Json => emit_json(&report)?,
                 Output::Text => print_view(&report)?,

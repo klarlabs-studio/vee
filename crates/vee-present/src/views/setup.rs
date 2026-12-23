@@ -117,6 +117,7 @@ impl ToView for DoctorReport {
                             .problem
                             .iter()
                             .chain(check.detail.iter())
+                            .chain(check.live.iter())
                             .map(String::as_str)
                             .collect();
                         vec![
