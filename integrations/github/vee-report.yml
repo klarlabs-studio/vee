@@ -16,7 +16,7 @@ permissions:
   pull-requests: read
   issues: read
 env:
-  VEE_VERSION: v0.2.0-alpha.5
+  VEE_VERSION: v0.2.0-alpha.6
 jobs:
   report:
     runs-on: ubuntu-latest
