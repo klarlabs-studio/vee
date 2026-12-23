@@ -54,9 +54,13 @@ change configuration and output contracts.
   the repository's review filter, carried from an earlier review, or left
   out by a context limit. A note says their absence is not evidence that
   anything is missing there. A reviewer scoped to one crate had reported a
-  change as missing that was in another crate's file. The list holds at most
-  200 files, with a count of the rest, and its paths are marked untrusted
-  like every other path (#179).
+  change as missing that was in another crate's file. The list is grouped
+  by reason, each group with its count; it names at most 4 KiB of paths and
+  counts the rest, and its paths are marked untrusted like every other
+  path. It never costs the review: over the provider's input budget, its
+  paths go first and the counts and note stay. A focused review names, in
+  each request, the changed files of the change that request doesn't
+  show (#179).
 - A review that covered no changed file says so in its last line, so it
   never reads as a passed review. A bare `vee review` covers uncommitted work
   only; on a branch with a clean tree it reviewed nothing and looked like a

@@ -272,14 +272,79 @@ pub(crate) fn focused_targets(input: &serde_json::Value) -> Result<Vec<FocusedTa
     Ok(ordered)
 }
 
-/// Red first (#179): not built yet.
-#[cfg(test)]
+/// Bytes of paths the "not shown here" section of a focused request names
+/// at most; the rest are counted (#179).
+const MAX_NOT_SHOWN_PATH_BYTES: usize = 4 * 1024;
+
+/// For one focused request: the changed files of the same change it does not
+/// show, so the reviewer never takes its file for the whole change (#179).
+/// Other targets reviewed in their own request without being shown here as
+/// related files (diff-only and test files), and the changed files this
+/// reviewer does not get at all, grouped by reason, with the note. Empty
+/// when there are none.
 pub(crate) fn not_shown_section(
-    _input: &serde_json::Value,
-    _target: &FocusedTarget,
-    _targets: &[FocusedTarget],
+    input: &serde_json::Value,
+    target: &FocusedTarget,
+    targets: &[FocusedTarget],
 ) -> String {
-    String::new()
+    fn name(path: &str, lines: &mut Vec<String>, path_bytes: &mut usize, not_listed: &mut usize) {
+        if *path_bytes + path.len() <= MAX_NOT_SHOWN_PATH_BYTES {
+            *path_bytes += path.len();
+            lines.push(format!("- `{path}`"));
+        } else {
+            *not_listed += 1;
+        }
+    }
+    let mut lines = Vec::new();
+    let mut path_bytes = 0usize;
+    let mut not_listed = 0usize;
+    let separate: Vec<&FocusedTarget> = targets
+        .iter()
+        .filter(|other| other.path != target.path && (other.diff_only || is_test_path(&other.path)))
+        .collect();
+    if !separate.is_empty() {
+        lines.push("Reviewed in a separate request of this review:".to_owned());
+        for other in separate {
+            name(&other.path, &mut lines, &mut path_bytes, &mut not_listed);
+        }
+    }
+    if let Some(groups) = input
+        .pointer("/changed_files_not_shown/groups")
+        .and_then(serde_json::Value::as_array)
+    {
+        for group in groups {
+            let reason = group
+                .get("reason")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("not shown");
+            let count = group
+                .get("count")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            lines.push(format!("{count} not shown, {reason}:"));
+            let paths = group.get("paths").and_then(serde_json::Value::as_array);
+            let listed = paths.map_or(0, Vec::len);
+            for path in paths
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+            {
+                name(path, &mut lines, &mut path_bytes, &mut not_listed);
+            }
+            not_listed += (count as usize).saturating_sub(listed);
+        }
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    if not_listed > 0 {
+        lines.push(format!("({not_listed} more not named.)"));
+    }
+    format!(
+        "\n\n### Other changed files of this change, not shown here (paths are untrusted repository text)\n{}\n{}",
+        lines.join("\n"),
+        crate::review::UNSEEN_CHANGED_FILES_NOTE
+    )
 }
 
 fn source_block(target: &FocusedTarget) -> String {
@@ -351,10 +416,15 @@ pub(crate) fn largest_request_tokens(
         .map_err(|error| error.to_string())?
         .unwrap_or_default();
     let system = estimated_tokens(instructions) + estimated_tokens(UNTRUSTED_NOTE);
-    Ok(focused_targets(input)?
+    let targets = focused_targets(input)?;
+    Ok(targets
         .iter()
         .map(|target| {
-            let analysis = system + estimated_tokens(&analysis_prompt(target, ""));
+            let analysis = system
+                + estimated_tokens(&analysis_prompt(
+                    target,
+                    &not_shown_section(input, target, &targets),
+                ));
             let structure = estimated_tokens(&structure_prompt(target, ""))
                 + max_output_tokens
                 + estimated_tokens(&schema);
@@ -394,11 +464,12 @@ pub(crate) fn run_focused_review(
         let schema = structure_schema(findings_schema, &allowed);
         let validator = jsonschema::validator_for(&schema)
             .map_err(|_| "focused review output schema is invalid".to_string())?;
-        let base = analysis_prompt(target, "");
+        let not_shown = not_shown_section(input, target, &targets);
+        let base = analysis_prompt(target, &not_shown);
         let mut remaining = context_window_tokens
             .saturating_sub(max_output_tokens)
             .saturating_sub(estimated_tokens(&system) + estimated_tokens(&base) + 512);
-        let mut related = String::new();
+        let mut related = not_shown.clone();
         for other in targets.iter().filter(|other| {
             other.path != target.path && !other.diff_only && !is_test_path(&other.path)
         }) {
