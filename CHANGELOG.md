@@ -8,6 +8,13 @@ change configuration and output contracts.
 
 ### Changes
 
+- The review JSON says how long each stage took, in `stage_timings`:
+  provider version probes, impact analysis, building the requests, the
+  provider runs, and the work after them. With an instant provider, a
+  review of a small change took 8 to 26 s before any model answered; the
+  stages show where (#164). The field is additive to `review-output-v2`,
+  as `model_runs` was in #155.
+
 - Severity also weighs who can trigger a defect, judged by whose code or
   data it is rather than where it runs. What a pull request's code or
   build, a scanned project or a sandboxed program can reach keeps the full

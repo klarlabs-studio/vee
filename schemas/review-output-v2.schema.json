@@ -421,6 +421,21 @@
       "pattern": "^sha256:[a-f0-9]{64}$",
       "description": "Digest of the repository standards reviewers received, read from the change's base (ADR 0028); absent when none were sent."
     },
+    "stage_timings": {
+      "type": "object",
+      "description": "Wall-clock milliseconds of the review's stages, from its start to its result; the snapshot capture before it and the store write after it are not counted. The stages add up to total_ms (#164). Absent from reviews saved before it was recorded.",
+      "required": ["total_ms", "provider_version_probes_ms", "impact_analysis_ms", "context_ms", "providers_ms", "after_providers_ms", "other_ms"],
+      "additionalProperties": false,
+      "properties": {
+        "total_ms": { "type": "integer", "minimum": 0, "description": "The whole review." },
+        "provider_version_probes_ms": { "type": "integer", "minimum": 0, "description": "Asking each provider for its version, before any review request." },
+        "impact_analysis_ms": { "type": "integer", "minimum": 0, "description": "Finding the files a change may affect." },
+        "context_ms": { "type": "integer", "minimum": 0, "description": "Building each reviewer's request and looking up cached answers." },
+        "providers_ms": { "type": "integer", "minimum": 0, "description": "The provider runs, from the first start to the last end." },
+        "after_providers_ms": { "type": "integer", "minimum": 0, "description": "Merging samples, checking findings and evidence, and the gate." },
+        "other_ms": { "type": "integer", "minimum": 0, "description": "Everything else: reviewer selection, configuration digests, rules and standards." }
+      }
+    },
     "model_runs": {
       "type": "integer",
       "minimum": 0,

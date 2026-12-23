@@ -467,6 +467,7 @@ fn legacy_review_without_policy_findings_falls_back_to_display_findings() {
         standards_digest: None,
         carried: None,
         model_runs: None,
+        stage_timings: None,
         schema_version: 2,
         review_id: "rev_legacy".into(),
         snapshot_id: "snapshot".into(),

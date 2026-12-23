@@ -255,6 +255,7 @@ fn passing_review() -> ReviewResult {
         standards_digest: None,
         carried: None,
         model_runs: None,
+        stage_timings: None,
         schema_version: 2,
         review_id: "rev_follow_up".into(),
         snapshot_id: "sha256:snap".into(),
