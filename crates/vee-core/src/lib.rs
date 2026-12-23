@@ -3668,6 +3668,26 @@ policy_profiles:
         }
     }
 
+    /// Unset, `review.context` is the lean request stage 1 of #164 measured;
+    /// each field falls back on its own, and unset adds nothing to the
+    /// serialized configuration.
+    #[test]
+    fn review_context_defaults_to_a_diff_and_a_64_kib_reference_cap() {
+        let unset = ReviewConfig::default();
+        assert_eq!(unset.changed_files(), ChangedFilesContext::Diff);
+        assert_eq!(unset.max_reference_bytes(), Some(65_536));
+        let only_whole = ReviewConfig {
+            context: Some(ReviewContextConfig {
+                changed_files: Some(ChangedFilesContext::Whole),
+                max_reference_bytes: None,
+            }),
+            ..ReviewConfig::default()
+        };
+        assert_eq!(only_whole.changed_files(), ChangedFilesContext::Whole);
+        assert_eq!(only_whole.max_reference_bytes(), Some(65_536));
+        assert!(!serde_json::to_string(&unset).unwrap().contains("context"));
+    }
+
     #[test]
     fn finding_grouping_parses_and_is_omitted_when_unset() {
         let directory = tempfile::tempdir().unwrap();

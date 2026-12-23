@@ -836,12 +836,13 @@ fn a_text_file_replaced_by_binary_sends_no_old_text_unless_whole() {
         context_file(&request, "data.txt").unwrap().clone()
     };
 
-    let whole = request_under("");
+    let whole = request_under("  context:\n    changed_files: whole\n");
     assert_eq!(
         whole["base_content"],
         "old text that must not travel whole\n"
     );
     for context in [
+        "",
         "  context:\n    changed_files: diff\n",
         "  context:\n    changed_files: head_and_diff\n",
     ] {
@@ -852,11 +853,38 @@ fn a_text_file_replaced_by_binary_sends_no_old_text_unless_whole() {
     }
 }
 
+/// Stage 1 of #164 met its rule, so unset `review.context` sends the lean
+/// request: a bounded diff of each changed file and at most 64 KiB of
+/// references. The old request stays one setting away: `changed_files:
+/// whole`, and a reference cap no smaller than `max_context_bytes`.
+#[test]
+fn unset_review_context_sends_the_lean_request_and_explicit_values_the_old_one() {
+    let unset = request_under_review_settings("");
+    let changed = context_file(&unset, "src/lib.rs").unwrap();
+    assert!(changed["content"].is_null(), "{changed}");
+    assert!(changed["base_content"].is_null(), "{changed}");
+    let text = changed["diff"].as_str().unwrap();
+    assert!(text.contains("+pub fn changed() { new(); }"), "{text}");
+    assert!(
+        context_file(&unset, "src/caller.rs").is_some(),
+        "a small reference fits the default cap"
+    );
+
+    let old = request_under_review_settings(
+        "  context:\n    changed_files: whole\n    max_reference_bytes: 524288\n",
+    );
+    let changed = context_file(&old, "src/lib.rs").unwrap();
+    assert_eq!(changed["base_content"], "pub fn changed() { old(); }\n");
+    assert_eq!(changed["content"], "pub fn changed() { new(); }\n");
+    assert!(changed.get("diff").is_none(), "{changed}");
+    assert!(context_file(&old, "src/caller.rs").is_some());
+}
+
 /// `review.context` (#164): how changed files are sent, and how many bytes
-/// of impact references a reviewer gets. Unset, nothing changes.
+/// of impact references a reviewer gets.
 #[test]
 fn review_context_settings_choose_how_changed_files_and_references_are_sent() {
-    let whole = request_under_review_settings("");
+    let whole = request_under_review_settings("  context:\n    changed_files: whole\n");
     let changed = context_file(&whole, "src/lib.rs").unwrap();
     assert_eq!(changed["base_content"], "pub fn changed() { old(); }\n");
     assert_eq!(changed["content"], "pub fn changed() { new(); }\n");
