@@ -279,6 +279,11 @@ const SUCCESSFUL_REVIEWER_STATUSES: [&str; 3] = ["completed", "cached", "context
 /// the same pull request covered every file it would see.
 const CARRIED_REVIEWER_STATUS: &str = "carried";
 
+/// The outcome of a reviewer that was not asked, because its include and
+/// exclude leave it no changed file: the request would hold nothing to
+/// review. It did not pass anything; it had nothing to look at.
+pub(crate) const NO_CHANGED_FILES_STATUS: &str = "no_changed_files";
+
 impl ReviewerOutcome {
     /// Whether the reviewer's provider returned valid findings for this review.
     pub fn succeeded(&self) -> bool {
@@ -286,10 +291,18 @@ impl ReviewerOutcome {
     }
 
     /// Whether the reviewer did its part of this review: it returned valid
-    /// findings, or every file it would see was the same as in an earlier
-    /// complete review, whose findings stand (ADR 0022).
+    /// findings, every file it would see was the same as in an earlier
+    /// complete review, whose findings stand (ADR 0022), or no changed file
+    /// was in its scope.
     pub fn completes_review(&self) -> bool {
-        self.succeeded() || self.status == CARRIED_REVIEWER_STATUS
+        self.succeeded() || self.was_not_asked()
+    }
+
+    /// Whether no provider was asked for this reviewer in this review: every
+    /// file it would see was carried from an earlier review, or none was in
+    /// its scope. Such an outcome is not a provider run.
+    pub fn was_not_asked(&self) -> bool {
+        self.status == CARRIED_REVIEWER_STATUS || self.status == NO_CHANGED_FILES_STATUS
     }
 }
 
@@ -602,6 +615,37 @@ pub fn run_review_with_provider_and_selection_context(
                 reviewer.provider
             )
         })?;
+        // A reviewer whose include and exclude leave it no changed file has
+        // nothing to review: it is not asked.
+        if !change_set.files.iter().any(|file| {
+            review_path_is_included(&file.path, &config.review)
+                && reviewer_path_is_included(&file.path, reviewer)
+        }) {
+            reviewer_context.push(reviewer_context_manifest(
+                reviewer_id,
+                &change_set,
+                &[],
+                &config.review,
+                reviewer,
+            ));
+            reviewer_outcomes[index] = Some(ReviewerOutcome {
+                detail: Some(
+                    "no changed file in this reviewer's include and exclude; it was not asked"
+                        .into(),
+                ),
+                reviewer_id: reviewer_id.to_string(),
+                provider_id: reviewer.provider.clone(),
+                provider_kind: provider.kind,
+                model: provider.model.clone(),
+                provider_version: provider_versions.get(&reviewer.provider).cloned().flatten(),
+                status: NO_CHANGED_FILES_STATUS.into(),
+                duration_ms: None,
+                usage: None,
+                samples: Vec::new(),
+                input_parts: None,
+            });
+            continue;
+        }
         let instruction_bytes = read_repository_file(root, Path::new(&reviewer.instructions_file))
             .map_err(|error| {
                 format!(
@@ -1805,23 +1849,32 @@ pub fn run_review_with_provider_and_selection_context(
             manifest.exploration = Some(summary);
         }
     }
+    // Standards were supplied only to reviewers that were asked.
+    let not_asked = reviewer_outcomes
+        .iter()
+        .filter(|outcome| outcome.was_not_asked())
+        .map(|outcome| outcome.reviewer_id.clone())
+        .collect::<std::collections::BTreeSet<_>>();
     for manifest in &mut reviewer_context {
-        manifest
-            .files
-            .extend(review_standards.iter().map(|standard| {
-                ReviewerContextFile {
-                    path: standard.path.clone(),
-                    role: "repository_standard".into(),
-                    status: if standard.truncated {
-                        "truncated_source"
-                    } else {
-                        "full_source"
-                    }
-                    .into(),
-                    reason: Some(standard.scope.clone()),
-                    artifact_digest: Some(standard.content_digest.clone()),
+        let standards = if not_asked.contains(&manifest.reviewer_id) {
+            &[][..]
+        } else {
+            &review_standards[..]
+        };
+        manifest.files.extend(standards.iter().map(|standard| {
+            ReviewerContextFile {
+                path: standard.path.clone(),
+                role: "repository_standard".into(),
+                status: if standard.truncated {
+                    "truncated_source"
+                } else {
+                    "full_source"
                 }
-            }));
+                .into(),
+                reason: Some(standard.scope.clone()),
+                artifact_digest: Some(standard.content_digest.clone()),
+            }
+        }));
         for file in &mut manifest.files {
             if file.role == "changed_file" && carried_paths.contains(&file.path) {
                 file.status = CARRIED_STATUS.into();

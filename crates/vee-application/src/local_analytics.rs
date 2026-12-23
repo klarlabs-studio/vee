@@ -251,7 +251,11 @@ pub fn build(root: &Path, store: &dyn Repositories) -> Result<LocalAnalytics, St
             continue;
         };
         for outcome in saved.reviewer_outcomes {
-            if outcome.provider_id.is_empty() || outcome.provider_id == "vee" {
+            // A reviewer that was not asked started no provider run.
+            if outcome.provider_id.is_empty()
+                || outcome.provider_id == "vee"
+                || outcome.was_not_asked()
+            {
                 continue;
             }
             let total = provider_cost_totals
@@ -616,6 +620,100 @@ mod next_action_tests {
             reasons: reasons.iter().map(|reason| reason.to_string()).collect(),
             replay_inputs: None,
         }
+    }
+
+    /// A reviewer that was not asked (`no_changed_files`, `carried`) started
+    /// no provider run: it is neither a measured nor an unmeasured run, and
+    /// neither a priced nor an unpriced one.
+    #[test]
+    fn reviewers_that_were_not_asked_are_not_counted_as_runs() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(
+            directory.path().join(".vee.yaml"),
+            "version: 1\noffline: true\nproviders:\n  local-test-provider:\n    kind: openai_compatible\n    egress: local\n    endpoint: http://127.0.0.1:11434/v1/chat/completions\n    model: pricing-model\n    pricing:\n      pricing-model:\n        input_usd_per_million: 2\n        output_usd_per_million: 10\n",
+        )
+        .unwrap();
+        let mut store =
+            vee_store_sqlite::ReviewStore::open(&directory.path().join("vee.sqlite")).unwrap();
+        let outcome =
+            |reviewer: &str, status: &str, duration: Option<u64>, usage: serde_json::Value| {
+                serde_json::json!({
+                    "reviewer_id": reviewer,
+                    "provider_id": "local-test-provider",
+                    "provider_kind": "cli",
+                    "model": "pricing-model",
+                    "provider_version": null,
+                    "status": status,
+                    "duration_ms": duration,
+                    "usage": usage
+                })
+            };
+        let review = serde_json::json!({
+            "schema_version": 2,
+            "review_id": "rev-a",
+            "snapshot_id": "snapshot-a",
+            "status": "pass",
+            "findings": [],
+            "evidence": [],
+            "verification_runs": [],
+            "reviewer_outcomes": [
+                outcome("asked", "completed", Some(100), serde_json::json!({"input_tokens":120,"output_tokens":30,"total_tokens":150})),
+                outcome("nothing", "no_changed_files", None, serde_json::Value::Null),
+                outcome("before", "carried", None, serde_json::Value::Null)
+            ],
+            "analysis_complete": true,
+            "reasons": [],
+            "gate": {
+                "schema_version": 1,
+                "decision_id": "decision-a",
+                "snapshot_id": "snapshot-a",
+                "effective_config_digest": "config",
+                "policy_digest": "policy",
+                "status": "pass",
+                "blocking_findings": [],
+                "verification_run_ids": [],
+                "evidence_digest": "evidence",
+                "reasons": [],
+                "replay_inputs": null
+            },
+            "change_set": {
+                "schema_version": 1,
+                "base_oid": null,
+                "head_oid": null,
+                "scope": "working_tree",
+                "files": [],
+                "warnings": [],
+                "digest": "snapshot-a"
+            },
+            "effective_config_digest": "config",
+            "selected_reviewers": ["asked", "nothing", "before"],
+            "policy_profile": null
+        });
+        store
+            .save_review(
+                "rev-a",
+                "snapshot-a",
+                "config",
+                "pass",
+                &review.to_string(),
+                &[],
+            )
+            .unwrap();
+        let analytics = build(directory.path(), &store).unwrap();
+        let latency = analytics
+            .provider_latency
+            .iter()
+            .find(|metric| metric.provider_id == "local-test-provider")
+            .unwrap();
+        assert_eq!(latency.measured_runs, 1);
+        assert_eq!(latency.unmeasured_runs, 0);
+        let cost = analytics
+            .provider_costs
+            .iter()
+            .find(|metric| metric.provider_id == "local-test-provider")
+            .unwrap();
+        assert_eq!(cost.priced_runs, 1);
+        assert_eq!(cost.unpriced_runs, 0);
     }
 
     fn outcome(reviewer: &str, status: &str) -> crate::ReviewerOutcome {
