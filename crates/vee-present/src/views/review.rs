@@ -46,6 +46,9 @@ impl ToView for ReviewResult {
                 "Analysis did not complete; findings may be missing.",
             );
         }
+        for cause in vee_application::incomplete_causes(self) {
+            view = view.note(Tone::Warning, format!("Incomplete: {cause}"));
+        }
         view = view.extend(reasons_view(&self.gate.reasons));
         if !self.unreviewed_paths.is_empty() {
             view = view

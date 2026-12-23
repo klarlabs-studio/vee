@@ -3056,6 +3056,9 @@ fn run() -> Result<u8> {
                     emit_json(&out)?;
                     eprintln!("Review {}", out.review_id);
                     eprintln!("Status: {}", out.status);
+                    for cause in vee_application::incomplete_causes(&out) {
+                        eprintln!("Incomplete: {cause}");
+                    }
                     eprintln!("Snapshot: {}", out.snapshot_id);
                     if !out.unreviewed_paths.is_empty() {
                         eprintln!("Not reviewed: {}", out.unreviewed_paths.join(", "));

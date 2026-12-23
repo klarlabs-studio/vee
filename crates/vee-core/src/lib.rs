@@ -1012,6 +1012,13 @@ where
     normalize_provider_findings_with_anchor(findings, repository_root, resolve_anchor)
 }
 
+/// The gate reason for a review whose required reviewers did not complete.
+pub const INCOMPLETE_REVIEW_REASON: &str = "required review did not complete";
+/// The start of the gate reason for required verification profiles that
+/// have not run on the snapshot; the profile IDs follow, comma-separated.
+pub const MISSING_VERIFICATION_REASON: &str =
+    "required verification profiles incomplete for snapshot: ";
+
 pub fn evaluate_gate(
     snapshot_id: &str,
     effective_config_digest: &str,
@@ -1254,19 +1261,22 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
         )
     };
     let verification_complete = missing_verifications.is_empty();
+    let verification_reason = (!verification_complete).then(|| {
+        format!(
+            "{MISSING_VERIFICATION_REASON}{}",
+            missing_verifications.join(", ")
+        )
+    });
     let (status, mut reasons) = if !complete && policy.required_review_complete {
+        // Every incomplete cause, so the next step for each is clear (#168).
         (
             GateStatus::Incomplete,
-            vec!["required review did not complete".to_string()],
+            std::iter::once(INCOMPLETE_REVIEW_REASON.to_string())
+                .chain(verification_reason)
+                .collect(),
         )
-    } else if !verification_complete {
-        (
-            GateStatus::Incomplete,
-            vec![format!(
-                "required verification profiles incomplete for snapshot: {}",
-                missing_verifications.join(", ")
-            )],
-        )
+    } else if let Some(reason) = verification_reason {
+        (GateStatus::Incomplete, vec![reason])
     } else if !unlocated_blockers.is_empty() {
         (
             GateStatus::Incomplete,

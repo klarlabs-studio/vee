@@ -403,9 +403,36 @@ impl ReviewerOutcome {
 
 /// What made an incomplete review incomplete, one line per cause; empty
 /// when the review is complete (#168).
-pub fn incomplete_causes(_result: &ReviewResult) -> Vec<String> {
-    // Red first (#168): not built yet.
-    Vec::new()
+pub fn incomplete_causes(result: &ReviewResult) -> Vec<String> {
+    if result.status != "incomplete" && result.gate.status != vee_core::GateStatus::Incomplete {
+        return Vec::new();
+    }
+    let reviewers = result
+        .reviewer_outcomes
+        .iter()
+        .filter(|outcome| !outcome.completes_review())
+        .map(|outcome| {
+            format!(
+                "reviewer {} did not complete ({})",
+                outcome.reviewer_id, outcome.status
+            )
+        });
+    let others = result
+        .reasons
+        .iter()
+        .filter(|reason| reason.as_str() != vee_core::INCOMPLETE_REVIEW_REASON)
+        .flat_map(|reason| match reason.strip_prefix(vee_core::MISSING_VERIFICATION_REASON) {
+            Some(profiles) => profiles
+                .split(", ")
+                .map(|profile| {
+                    format!(
+                        "verification profile {profile} has not run on this snapshot (vee verify --profile {profile})"
+                    )
+                })
+                .collect::<Vec<_>>(),
+            None => vec![reason.clone()],
+        });
+    reviewers.chain(others).collect()
 }
 
 /// Load a persisted review payload and upgrade supported historical schemas for current output.

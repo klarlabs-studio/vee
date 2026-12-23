@@ -77,6 +77,14 @@ change configuration and output contracts.
 
 ### Fixes
 
+- An incomplete review names each cause next to its status, in the text
+  output and in the stderr summary of `--output json`: `Incomplete:
+  reviewer correctness did not complete (rate_limited)`, or `Incomplete:
+  verification profile security has not run on this snapshot (vee verify
+  --profile security)`. A review whose reviewers all completed no longer
+  reads as a failed model review. The gate now lists every incomplete
+  cause: a review that did not complete and also lacks a required
+  verification gives both reasons, not only the first (#168).
 - A reviewer that sees only part of a change is told which changed files
   it does not see, and why: outside its include and exclude, excluded by
   the repository's review filter, carried from an earlier review, or left
