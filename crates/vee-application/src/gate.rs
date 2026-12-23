@@ -349,6 +349,20 @@ pub fn effective_config_digest(
     if let Some(config) = execution_config.as_object_mut() {
         config.remove("approval");
     }
+    // What reviewers are sent, not how it is spelled: the effective values,
+    // so a changed default makes earlier reviews stale (#164).
+    if let Some(review) = execution_config
+        .get_mut("review")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        review.insert(
+            "context".into(),
+            serde_json::json!({
+                "changed_files": config.review.changed_files(),
+                "max_reference_bytes": config.review.max_reference_bytes(),
+            }),
+        );
+    }
     let bytes = serde_json::to_vec(&serde_json::json!({"config":execution_config,"policy":config.policy,"policy_profile":config.active_policy_profile,"instruction_digests":instruction_digests,"context_file_digests":context_file_digests,"active_rule_approvals":active_rule_approvals}))
         .map_err(|error| error.to_string())?;
     Ok(digest(&bytes))

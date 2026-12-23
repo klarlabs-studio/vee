@@ -16,6 +16,11 @@ change configuration and output contracts.
   `review.context.changed_files: whole` with `max_reference_bytes` no
   smaller than `max_context_bytes` (such as 524288 with the default budget).
   Measured with one provider and setting; see #164 for the limits.
+- The effective review configuration digest now covers the effective
+  `review.context` values, not only what `.vee.yaml` spells out. After this
+  upgrade every saved review counts as made under another configuration
+  once: a gate re-check reports it stale, and its findings are not carried
+  into the next review. Review again to refresh them (#164).
 
 - `review.context.changed_files` (`whole`, `head_and_diff` or `diff`) and
   `review.context.max_reference_bytes` choose how much of a change and its
