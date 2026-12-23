@@ -4636,6 +4636,56 @@ pub struct ReviewConfig {
     /// `meaning` also merges findings that restate one defect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finding_grouping: Option<FindingGrouping>,
+    /// What reviewers receive of the change and around it (#164). Left out
+    /// of the configuration when unset, so existing configurations keep
+    /// their digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<ReviewContextConfig>,
+}
+
+impl ReviewConfig {
+    /// How changed files are sent; whole files unless configured.
+    pub fn changed_files(&self) -> ChangedFilesContext {
+        self.context
+            .as_ref()
+            .and_then(|context| context.changed_files)
+            .unwrap_or_default()
+    }
+
+    /// The most bytes of impact references a reviewer receives, if limited.
+    pub fn max_reference_bytes(&self) -> Option<usize> {
+        self.context
+            .as_ref()
+            .and_then(|context| context.max_reference_bytes)
+    }
+}
+
+/// `review.context`: what reviewers receive of the change and around it.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewContextConfig {
+    /// How a changed file is sent; `whole` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_files: Option<ChangedFilesContext>,
+    /// The most bytes of impact references (files the change may affect)
+    /// each reviewer receives; within `max_context_bytes` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_reference_bytes: Option<usize>,
+}
+
+/// How a changed file reaches a reviewer.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangedFilesContext {
+    /// The file before and after the change, in full, while the context
+    /// budget allows; otherwise a bounded diff.
+    #[default]
+    Whole,
+    /// The file after the change in full and a bounded diff in place of the
+    /// file before it.
+    HeadAndDiff,
+    /// A bounded diff only: the changed lines with 40 lines around them.
+    Diff,
 }
 
 /// A standards document named in `.vee.yaml`.
@@ -4737,6 +4787,7 @@ impl Default for ReviewConfig {
             max_standards_bytes: default_standards_bytes(),
             standards: Vec::new(),
             finding_grouping: None,
+            context: None,
         }
     }
 }
@@ -5765,6 +5816,13 @@ impl RepositoryConfig {
         }
         if !(1..=16 * 1024 * 1024).contains(&config.review.max_context_bytes) {
             return Err("review.max_context_bytes must be in 1..=16777216".into());
+        }
+        if config
+            .review
+            .max_reference_bytes()
+            .is_some_and(|bytes| bytes > 16 * 1024 * 1024)
+        {
+            return Err("review.context.max_reference_bytes must be in 0..=16777216".into());
         }
         if !(1..=200).contains(&config.review.exploration.max_tool_calls) {
             return Err("review.exploration.max_tool_calls must be in 1..=200".into());

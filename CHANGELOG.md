@@ -8,6 +8,14 @@ change configuration and output contracts.
 
 ### Changes
 
+- `review.context.changed_files` (`whole`, `head_and_diff` or `diff`) and
+  `review.context.max_reference_bytes` choose how much of a change and its
+  surroundings reviewers receive. Today a changed file goes in whole, before
+  and after the change, and impact references fill the context budget,
+  which keeps a review's input near the budget whatever the change's size.
+  Both settings are off by default until a benchmark shows they keep the
+  same real findings (#164).
+
 - A reviewer whose include and exclude leave it no changed file is no
   longer asked. Every enabled reviewer used to get a request, even with
   nothing in it; replaying Vee's last nine pull requests under its own

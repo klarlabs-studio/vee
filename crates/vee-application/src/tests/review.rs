@@ -686,6 +686,209 @@ fn captured_provider_request(
     (request, snapshot)
 }
 
+/// The request a reviewer of `src/lib.rs` gets under the given `review:`
+/// settings, in a repository where `src/caller.rs` calls the changed
+/// function, so impact analysis adds it as a reference.
+fn request_under_review_settings(review: &str) -> serde_json::Value {
+    use std::sync::{Arc, Mutex};
+
+    struct CapturingProvider(Arc<Mutex<Option<serde_json::Value>>>);
+    impl ReviewProvider for CapturingProvider {
+        fn execute(
+            &self,
+            request: &ProviderRequest,
+            _cancellation: Option<&tokio_util::sync::CancellationToken>,
+        ) -> Result<ProviderResult, String> {
+            *self.0.lock().unwrap() = Some(serde_json::from_slice(&request.stdin).unwrap());
+            Ok(ProviderResult {
+                stdout: br#"{"schema_version":1,"findings":[]}"#.to_vec(),
+                stderr: Vec::new(),
+                exit_code: Some(0),
+                usage: None,
+            })
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "pub fn changed() { old(); }\n").unwrap();
+    std::fs::write(
+        root.join("src/caller.rs"),
+        "pub fn entry() { crate::changed(); }\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("reviewer.md"), "Review changed behavior.\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+    std::fs::write(root.join("src/lib.rs"), "pub fn changed() { new(); }\n").unwrap();
+    std::fs::write(
+        root.join(".vee.yaml"),
+        format!("version: 1\nreview:\n{review}providers:\n  p: {{ kind: cli, executable: fake }}\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    include: ['src/lib.rs']\n"),
+    )
+    .unwrap();
+    let config = RepositoryConfig::load(&root.join(".vee.yaml")).unwrap();
+    let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
+    std::fs::create_dir_all(root.join(".vee")).unwrap();
+    let mut store = ReviewStore::open(&root.join(".vee/vee.sqlite")).unwrap();
+    let captured = Arc::new(Mutex::new(None));
+    run_review_with_provider(
+        root,
+        snapshot,
+        &config,
+        &mut store,
+        &CapturingProvider(captured.clone()),
+        None,
+    )
+    .unwrap();
+    let request = captured.lock().unwrap().clone().unwrap();
+    request
+}
+
+fn context_file<'a>(request: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+    request["context_files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|file| file["path"] == path)
+}
+
+/// A text file replaced by binary content is settled before the context
+/// settings apply; in `diff` mode it must still not send the whole old text,
+/// only the note, and in `head_and_diff` mode never the old side.
+#[test]
+fn a_text_file_replaced_by_binary_sends_no_old_text_unless_whole() {
+    use std::sync::{Arc, Mutex};
+
+    struct CapturingProvider(Arc<Mutex<Option<serde_json::Value>>>);
+    impl ReviewProvider for CapturingProvider {
+        fn execute(
+            &self,
+            request: &ProviderRequest,
+            _cancellation: Option<&tokio_util::sync::CancellationToken>,
+        ) -> Result<ProviderResult, String> {
+            *self.0.lock().unwrap() = Some(serde_json::from_slice(&request.stdin).unwrap());
+            Ok(ProviderResult {
+                stdout: br#"{"schema_version":1,"findings":[]}"#.to_vec(),
+                stderr: Vec::new(),
+                exit_code: Some(0),
+                usage: None,
+            })
+        }
+    }
+
+    let request_under = |context: &str| {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "vee@example.invalid"]);
+        git(&["config", "user.name", "Vee test"]);
+        std::fs::write(
+            root.join("data.txt"),
+            "old text that must not travel whole\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("r.md"), "Review.\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "initial"]);
+        std::fs::write(root.join("data.txt"), b"\x00\x01binary\x00").unwrap();
+        std::fs::write(
+            root.join(".vee.yaml"),
+            format!("version: 1\nreview:\n{context}providers:\n  p: {{ kind: cli, executable: fake }}\nreviewers:\n  correctness: {{ provider: p, instructions_file: r.md }}\n"),
+        )
+        .unwrap();
+        let config = RepositoryConfig::load(&root.join(".vee.yaml")).unwrap();
+        let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
+        std::fs::create_dir_all(root.join(".vee")).unwrap();
+        let mut store = ReviewStore::open(&root.join(".vee/vee.sqlite")).unwrap();
+        let captured = Arc::new(Mutex::new(None));
+        run_review_with_provider(
+            root,
+            snapshot,
+            &config,
+            &mut store,
+            &CapturingProvider(captured.clone()),
+            None,
+        )
+        .unwrap();
+        let request = captured.lock().unwrap().clone().unwrap();
+        context_file(&request, "data.txt").unwrap().clone()
+    };
+
+    let whole = request_under("");
+    assert_eq!(
+        whole["base_content"],
+        "old text that must not travel whole\n"
+    );
+    for context in [
+        "  context:\n    changed_files: diff\n",
+        "  context:\n    changed_files: head_and_diff\n",
+    ] {
+        let file = request_under(context);
+        assert!(file["base_content"].is_null(), "{context}: {file}");
+        assert!(file["content"].is_null(), "{context}: {file}");
+        assert!(file["note"].as_str().is_some(), "{context}: {file}");
+    }
+}
+
+/// `review.context` (#164): how changed files are sent, and how many bytes
+/// of impact references a reviewer gets. Unset, nothing changes.
+#[test]
+fn review_context_settings_choose_how_changed_files_and_references_are_sent() {
+    let whole = request_under_review_settings("");
+    let changed = context_file(&whole, "src/lib.rs").unwrap();
+    assert_eq!(changed["base_content"], "pub fn changed() { old(); }\n");
+    assert_eq!(changed["content"], "pub fn changed() { new(); }\n");
+    assert!(changed.get("diff").is_none(), "{changed}");
+    assert!(context_file(&whole, "src/caller.rs").is_some());
+
+    let diff = request_under_review_settings("  context:\n    changed_files: diff\n");
+    let changed = context_file(&diff, "src/lib.rs").unwrap();
+    assert!(changed["content"].is_null(), "{changed}");
+    assert!(changed["base_content"].is_null(), "{changed}");
+    let text = changed["diff"].as_str().unwrap();
+    assert!(text.contains("-pub fn changed() { old(); }"), "{text}");
+    assert!(text.contains("+pub fn changed() { new(); }"), "{text}");
+
+    let head = request_under_review_settings("  context:\n    changed_files: head_and_diff\n");
+    let changed = context_file(&head, "src/lib.rs").unwrap();
+    assert_eq!(changed["content"], "pub fn changed() { new(); }\n");
+    assert!(changed["base_content"].is_null(), "{changed}");
+    assert!(changed["diff"]
+        .as_str()
+        .unwrap()
+        .contains("+pub fn changed() { new(); }"));
+
+    let capped = request_under_review_settings("  context:\n    max_reference_bytes: 0\n");
+    assert!(context_file(&capped, "src/caller.rs").is_none(), "{capped}");
+    assert_eq!(capped["impact_context_count"], 0);
+    assert_eq!(capped["omitted_impact_context_count"], 1);
+
+    let roomy = request_under_review_settings("  context:\n    max_reference_bytes: 4096\n");
+    assert!(context_file(&roomy, "src/caller.rs").is_some());
+}
+
 #[test]
 fn reviewer_receives_bounded_snapshot_impact_context_with_provenance() {
     let directory = tempfile::tempdir().unwrap();
