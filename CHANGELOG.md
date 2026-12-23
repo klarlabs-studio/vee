@@ -8,6 +8,16 @@ change configuration and output contracts.
 
 ### Changes
 
+- `review.context.references: excerpts` sends each impact reference as
+  excerpts instead of the whole file: its header, the top-level declaration
+  around each line that uses a symbol changed in that reviewer's files, with
+  the comment directly above it, and an outline of its other
+  declarations, with the file's own line numbers. Excerpts are charged by
+  the bytes sent. The reviewer context reports such a reference as
+  `excerpt`, a new value of the file status in `review-output-v2`, additive
+  as in #155. Off (`whole`) until measured (#164). The effective value is
+  part of the configuration digest, so a review made with excerpts is not
+  taken for one made with whole references.
 - Reviewers now get a bounded diff of each changed file and at most 64 KiB
   of impact references by default, in place of whole files before and after
   the change. On 16 historical defect cases, 3 repeats each, this found the
