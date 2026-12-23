@@ -210,6 +210,7 @@ macro_rules! severity_reachability_rule {
 }
 
 /// `severity_reachability_rule!` as a constant, for tests.
+#[cfg(test)]
 pub(crate) const SEVERITY_REACHABILITY_RULE: &str = severity_reachability_rule!();
 
 /// How every reviewer writes and rates a finding. On a public review benchmark,
