@@ -599,8 +599,12 @@ fn anthropic_gets_the_findings_schema_without_the_keywords_it_refuses() {
         "http://127.0.0.1:8080/v1/chat/completions",
         "https://api.anthropic.com.example.net/v1/chat/completions",
     ] {
+        // Everywhere else the schema is sent strict (#149).
         let endpoint = reqwest::Url::parse(other).unwrap();
-        assert_eq!(schema_for_endpoint(&endpoint, schema.clone()), schema);
+        assert_eq!(
+            schema_for_endpoint(&endpoint, schema.clone()),
+            strict_output_schema(schema.clone())
+        );
     }
 }
 
@@ -2399,4 +2403,293 @@ fn the_cli_adapter_sends_with_the_pins_the_review_gives_it() {
         error.contains("eu-central-1") && error.contains("--bedrock-region"),
         "{error}"
     );
+}
+
+/// Every output schema Vee sends a provider: reviews, fixes, conflict
+/// resolution, explanations, answers, approval conditions, rule mining,
+/// descriptions and tests (#149). A new task schema belongs here.
+fn every_output_schema() -> Vec<(&'static str, serde_json::Value)> {
+    let conditions = [vee_core::ApprovalCondition {
+        id: "docs_only".into(),
+        when: "changes only documentation".into(),
+    }];
+    vec![
+        (
+            "provider findings",
+            serde_json::from_str(include_str!(
+                "../../../../schemas/provider-findings-v1.schema.json"
+            ))
+            .unwrap(),
+        ),
+        ("fix", crate::pr_fix::fix_schema()),
+        ("resolve", crate::pr_fix::resolve_schema()),
+        ("explain", crate::pr_commands::explain_schema()),
+        ("ask", crate::pr_commands::ask_schema()),
+        (
+            "approval conditions",
+            crate::conditions::output_schema(&conditions),
+        ),
+        ("rule mining", crate::rule_mining::output_schema()),
+        ("description", crate::pr_description::output_schema()),
+        ("test generation", crate::test_generation::output_schema()),
+    ]
+}
+
+/// Keywords a strict (OpenAI or Codex) response schema may not use.
+const STRICT_UNSUPPORTED_KEYWORDS: [&str; 10] = [
+    "oneOf",
+    "allOf",
+    "not",
+    "if",
+    "then",
+    "else",
+    "patternProperties",
+    "dependentRequired",
+    "dependentSchemas",
+    "unevaluatedProperties",
+];
+
+/// Where `schema` breaks the rules of a strict response schema: every
+/// object lists all its properties in `required` and allows no others.
+fn strict_violations(schema: &serde_json::Value, at: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let Some(object) = schema.as_object() else {
+        return found;
+    };
+    for keyword in STRICT_UNSUPPORTED_KEYWORDS {
+        if object.contains_key(keyword) {
+            found.push(format!("{at}: uses {keyword}"));
+        }
+    }
+    // Codex: "schema must specify a type" (#149).
+    if !["type", "anyOf", "$ref"]
+        .iter()
+        .any(|keyword| object.contains_key(*keyword))
+    {
+        found.push(format!("{at}: has no type"));
+    }
+    if let Some(properties) = object.get("properties").and_then(|p| p.as_object()) {
+        if object.get("additionalProperties") != Some(&serde_json::Value::Bool(false)) {
+            found.push(format!("{at}: additionalProperties is not false"));
+        }
+        let required: Vec<&str> = object
+            .get("required")
+            .and_then(|r| r.as_array())
+            .map(|r| r.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        for (name, property) in properties {
+            if !required.contains(&name.as_str()) {
+                found.push(format!("{at}/properties/{name}: not in required"));
+            }
+            found.extend(strict_violations(
+                property,
+                &format!("{at}/properties/{name}"),
+            ));
+        }
+    }
+    if let Some(items) = object.get("items") {
+        found.extend(strict_violations(items, &format!("{at}/items")));
+    }
+    for keyword in ["anyOf", "prefixItems"] {
+        if let Some(schemas) = object.get(keyword).and_then(|s| s.as_array()) {
+            for (index, schema) in schemas.iter().enumerate() {
+                found.extend(strict_violations(
+                    schema,
+                    &format!("{at}/{keyword}/{index}"),
+                ));
+            }
+        }
+    }
+    for keyword in ["$defs", "definitions"] {
+        if let Some(named) = object.get(keyword).and_then(|s| s.as_object()) {
+            for (name, schema) in named {
+                found.extend(strict_violations(schema, &format!("{at}/{keyword}/{name}")));
+            }
+        }
+    }
+    found
+}
+
+/// Where `schema` uses a keyword the Anthropic endpoint refuses (#133).
+fn anthropic_violations(schema: &serde_json::Value, at: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    match schema {
+        serde_json::Value::Object(object) => {
+            for (keyword, value) in object {
+                if ANTHROPIC_UNSUPPORTED_SCHEMA_KEYWORDS.contains(&keyword.as_str()) {
+                    found.push(format!("{at}: uses {keyword}"));
+                }
+                match (keyword.as_str(), value) {
+                    ("properties" | "$defs" | "definitions", serde_json::Value::Object(named)) => {
+                        for (name, schema) in named {
+                            found.extend(anthropic_violations(
+                                schema,
+                                &format!("{at}/{keyword}/{name}"),
+                            ));
+                        }
+                    }
+                    ("const" | "enum" | "default" | "examples", _) => {}
+                    (_, value) => {
+                        found.extend(anthropic_violations(value, &format!("{at}/{keyword}")))
+                    }
+                }
+            }
+        }
+        serde_json::Value::Array(schemas) => {
+            for (index, schema) in schemas.iter().enumerate() {
+                found.extend(anthropic_violations(schema, &format!("{at}/{index}")));
+            }
+        }
+        _ => {}
+    }
+    found
+}
+
+/// Each output schema, as each provider is sent it, meets that provider's
+/// rules. Codex and OpenAI-compatible endpoints get a strict schema, so an
+/// optional property added later fails here, not on every review (#149).
+#[test]
+fn every_output_schema_meets_the_rules_of_every_provider_it_is_sent_to() {
+    let strict_endpoints = [
+        "https://api.openai.com/v1/chat/completions",
+        "https://example.openai.azure.com/openai/v1/chat/completions",
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        "http://127.0.0.1:8080/v1/chat/completions",
+    ];
+    let mut violations = Vec::new();
+    for (name, schema) in every_output_schema() {
+        let codex = codex_output_schema(schema.clone()).unwrap();
+        for violation in strict_violations(&codex, "") {
+            violations.push(format!("codex_cli, {name}: {violation}"));
+        }
+        for endpoint in strict_endpoints {
+            let url = reqwest::Url::parse(endpoint).unwrap();
+            let sent = schema_for_endpoint(&url, schema.clone());
+            for violation in strict_violations(&sent, "") {
+                violations.push(format!("{endpoint}, {name}: {violation}"));
+            }
+        }
+        let anthropic = schema_for_endpoint(
+            &reqwest::Url::parse("https://api.anthropic.com/v1/chat/completions").unwrap(),
+            schema.clone(),
+        );
+        for violation in anthropic_violations(&anthropic, "") {
+            violations.push(format!("anthropic, {name}: {violation}"));
+        }
+    }
+    assert!(violations.is_empty(), "{violations:#?}");
+}
+
+/// A strict schema makes an optional property required and nullable; the
+/// model's null for it is taken off its answer again, so Vee checks the
+/// answer against the schema it wrote (#149).
+#[test]
+fn an_optional_property_answered_with_null_is_left_out_again() {
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../schemas/provider-findings-v1.schema.json"
+    ))
+    .unwrap();
+    let answer = serde_json::json!({
+        "schema_version": 1,
+        "findings": [{
+            "category": "correctness", "severity": "high", "rationale": "Wrong.",
+            "confidence": null, "path": "src/a.rs", "line": 3,
+            "suggestion": {"replacement": "x", "end_line": null},
+            "sources": null, "rule_attributions": null
+        }]
+    });
+    let cleaned = without_added_nulls(answer, &schema);
+    let finding = &cleaned["findings"][0];
+    // Nullable in Vee's own schema: the null stays.
+    assert_eq!(finding["confidence"], serde_json::Value::Null);
+    assert_eq!(finding["suggestion"]["end_line"], serde_json::Value::Null);
+    // Optional and not nullable: the key goes.
+    assert!(finding.get("sources").is_none());
+    assert!(finding.get("rule_attributions").is_none());
+    assert_eq!(finding["path"], "src/a.rs");
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&cleaned));
+    // A required property's null is the model's error, kept for the check.
+    let required_null = without_added_nulls(
+        serde_json::json!({"schema_version": 1, "findings": null}),
+        &schema,
+    );
+    assert_eq!(required_null["findings"], serde_json::Value::Null);
+}
+
+/// Codex gets the review's real findings schema in strict form, and its
+/// nulls for optional properties are gone from the answer Vee reads (#149).
+#[cfg(unix)]
+#[test]
+fn codex_cli_reviews_with_a_strict_findings_schema_and_a_clean_answer() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let executable = directory.path().join("fake-codex");
+    let schema_log = directory.path().join("schema.json");
+    let answer = serde_json::json!({
+        "schema_version": 1,
+        "findings": [{
+            "category": "correctness", "severity": "high", "rationale": "Wrong value.",
+            "confidence": 80, "path": "src/lib.rs", "line": 1,
+            "suggestion": null, "sources": null, "rule_attributions": null
+        }]
+    })
+    .to_string();
+    let event =
+        serde_json::json!({"type":"item.completed","item":{"type":"agent_message","text":answer}});
+    std::fs::write(
+        &executable,
+        format!(
+            "#!/bin/sh\ncat >/dev/null\nprevious=''\nfor arg in \"$@\"; do if [ \"$previous\" = '--output-schema' ]; then cp \"$arg\" '{}'; fi; previous=\"$arg\"; done\nprintf '%s\\n' '{}' '{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":1,\"output_tokens\":1}}}}'\n",
+            schema_log.display(),
+            event
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let findings_schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../schemas/provider-findings-v1.schema.json"
+    ))
+    .unwrap();
+    let request = ProviderRequest {
+        kind: vee_core::ProviderKind::CodexCli,
+        executable: executable.to_string_lossy().into_owned(),
+        args: Vec::new(),
+        model: None,
+        working_directory: directory.path().to_path_buf(),
+        stdin: serde_json::to_vec(&serde_json::json!({
+            "schema_version": 1,
+            "reviewer_id": "correctness",
+            "instructions": "Review this change.",
+            "output_schema": findings_schema,
+        }))
+        .unwrap(),
+        timeout_seconds: 5,
+        output_limit_bytes: 65_536,
+        context_window_tokens: None,
+        max_output_tokens: None,
+        environment: Vec::new(),
+        reasoning_effort: None,
+        sample: None,
+        exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
+    };
+    let result = CliReviewProvider.execute(&request, None).unwrap();
+    let sent: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&schema_log).unwrap()).unwrap();
+    assert!(strict_violations(&sent, "").is_empty(), "{sent:#}");
+    let suggestion = &sent["properties"]["findings"]["items"]["properties"]["suggestion"];
+    assert!(suggestion["required"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!("end_line")));
+    let read: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let finding = &read["findings"][0];
+    assert!(finding.get("sources").is_none(), "{read:#}");
+    assert!(finding.get("rule_attributions").is_none(), "{read:#}");
+    assert_eq!(finding["suggestion"], serde_json::Value::Null);
+    assert!(jsonschema::validator_for(&findings_schema)
+        .unwrap()
+        .is_valid(&read));
 }
