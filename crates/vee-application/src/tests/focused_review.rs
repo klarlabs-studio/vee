@@ -137,7 +137,7 @@ fn focused_review_reasons_per_file_then_structures_located_findings() {
             (false, true) => "No defects.".to_owned(),
             (true, true) => r#"{"schema_version":1,"findings":[]}"#.to_owned(),
         };
-        Ok((content, Some(vee_core::ProviderUsage { input_tokens: Some(100), output_tokens: Some(10), total_tokens: None })))
+        Ok((content, Some(vee_core::ProviderUsage { input_tokens: Some(100), output_tokens: Some(10), total_tokens: None, ..Default::default() })))
     })
     .unwrap();
 

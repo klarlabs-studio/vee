@@ -563,6 +563,18 @@ pub(crate) fn provider_executable_path(request: &ProviderRequest) -> Option<std:
     resolved
 }
 
+/// A provider run the executor started.
+#[derive(Clone)]
+pub(crate) struct ExecutedRun {
+    pub result: Result<ProviderResult, String>,
+    /// Skipped after its provider reported a usage or rate limit earlier in
+    /// the review: no provider ran, so it has no times.
+    pub skipped: bool,
+    /// Milliseconds after the first run of the review started.
+    pub started_ms: Option<u64>,
+    pub duration_ms: Option<u64>,
+}
+
 pub(crate) fn execute_prepared_reviewers(
     reviewers: &[PreparedReviewer],
     provider: &dyn ReviewProvider,
@@ -570,7 +582,7 @@ pub(crate) fn execute_prepared_reviewers(
     max_concurrency: usize,
     cancellation: Option<&tokio_util::sync::CancellationToken>,
     on_finished: &(dyn Fn(usize, bool) + Sync),
-) -> Vec<Option<(Result<ProviderResult, String>, u64)>> {
+) -> Vec<Option<ExecutedRun>> {
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Mutex,
@@ -617,14 +629,35 @@ pub(crate) fn execute_prepared_reviewers(
                 // provider process; only a zero exit counts as a successful run.
                 let succeeded = matches!(&result, Ok(output) if output.exit_code == Some(0));
                 results.lock().unwrap_or_else(|poison| poison.into_inner())[index] =
-                    Some((result, elapsed_ms));
+                    Some((result, (!skip).then_some((started, elapsed_ms))));
                 on_finished(index, succeeded);
             });
         }
     });
-    results
+    let results = results
         .into_inner()
-        .unwrap_or_else(|poison| poison.into_inner())
+        .unwrap_or_else(|poison| poison.into_inner());
+    let offsets = crate::review_measure::offsets_from_first(
+        &results
+            .iter()
+            .map(|run| {
+                run.as_ref()
+                    .and_then(|(_, timing)| timing.map(|(started, _)| started))
+            })
+            .collect::<Vec<_>>(),
+    );
+    results
+        .into_iter()
+        .zip(offsets)
+        .map(|(run, started_ms)| {
+            run.map(|(result, timing)| ExecutedRun {
+                result,
+                skipped: timing.is_none(),
+                started_ms,
+                duration_ms: timing.map(|(_, duration_ms)| duration_ms),
+            })
+        })
+        .collect()
 }
 
 /// Whether a failed provider run reports a usage, quota, or rate limit: an
@@ -1180,6 +1213,10 @@ fn execute_openai_compatible_for(
                 total_tokens: usage
                     .get("total_tokens")
                     .and_then(serde_json::Value::as_u64),
+                cached_input_tokens: usage
+                    .pointer("/prompt_tokens_details/cached_tokens")
+                    .and_then(serde_json::Value::as_u64),
+                tool_calls: None,
             })
             .filter(|usage| {
                 usage.input_tokens.is_some()
@@ -1391,6 +1428,8 @@ async fn ollama_chat(
             .get("eval_count")
             .and_then(serde_json::Value::as_u64),
         total_tokens: None,
+        cached_input_tokens: None,
+        tool_calls: None,
     };
     let usage = (usage.input_tokens.is_some() || usage.output_tokens.is_some()).then_some(usage);
     Ok((content.to_owned(), usage))
@@ -1625,6 +1664,8 @@ fn bedrock_result(bytes: &[u8], limit: usize) -> Result<ProviderResult, String> 
                 .get("outputTokens")
                 .and_then(serde_json::Value::as_u64),
             total_tokens: usage.get("totalTokens").and_then(serde_json::Value::as_u64),
+            cached_input_tokens: None,
+            tool_calls: None,
         })
         .filter(|usage| {
             usage.input_tokens.is_some()
@@ -1847,6 +1888,8 @@ pub(crate) fn execute_claude_cli(
             total_tokens: usage
                 .get("total_tokens")
                 .and_then(serde_json::Value::as_u64),
+            cached_input_tokens: None,
+            tool_calls: None,
         };
         (usage.input_tokens.is_some()
             || usage.output_tokens.is_some()
@@ -2089,6 +2132,8 @@ pub(crate) fn execute_antigravity_cli(
             input_tokens: tokens("input_tokens"),
             output_tokens: tokens("output_tokens"),
             total_tokens: tokens("total_tokens"),
+            cached_input_tokens: None,
+            tool_calls: None,
         }
     });
     Ok(result)
@@ -2212,6 +2257,9 @@ pub(crate) fn gemini_cli_usage(envelope: &serde_json::Value) -> Option<vee_core:
         usage.input_tokens = sum_optional(usage.input_tokens, input);
         usage.output_tokens = sum_optional(usage.output_tokens, output);
         usage.total_tokens = sum_optional(usage.total_tokens, total);
+        // Gemini counts cached tokens within the prompt.
+        let cached = tokens.get("cached").and_then(serde_json::Value::as_u64);
+        usage.cached_input_tokens = sum_optional(usage.cached_input_tokens, cached);
     }
     reported.then_some(usage)
 }
@@ -2574,6 +2622,7 @@ pub(crate) fn parse_codex_jsonl_output(
     let mut message = None;
     let mut usage = vee_core::ProviderUsage::default();
     let mut reported_usage = false;
+    let mut tool_calls = 0;
     for (index, line) in output.lines().enumerate() {
         let event: serde_json::Value = serde_json::from_str(line)
             .map_err(|error| format!("invalid Codex JSONL event on line {}: {error}", index + 1))?;
@@ -2591,6 +2640,14 @@ pub(crate) fn parse_codex_jsonl_output(
                     message = Some(text.to_owned());
                 }
             }
+            Some("item.completed")
+                if event
+                    .pointer("/item/type")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|kind| CODEX_TOOL_ITEMS.contains(&kind)) =>
+            {
+                tool_calls += 1;
+            }
             Some("turn.completed") => {
                 if let Some(reported) = event.get("usage") {
                     let input = reported
@@ -2599,9 +2656,14 @@ pub(crate) fn parse_codex_jsonl_output(
                     let output = reported
                         .get("output_tokens")
                         .and_then(serde_json::Value::as_u64);
+                    // Part of `input_tokens`, as in OpenAI's usage.
+                    let cached = reported
+                        .get("cached_input_tokens")
+                        .and_then(serde_json::Value::as_u64);
                     reported_usage |= input.is_some() || output.is_some();
                     usage.input_tokens = sum_optional(usage.input_tokens, input);
                     usage.output_tokens = sum_optional(usage.output_tokens, output);
+                    usage.cached_input_tokens = sum_optional(usage.cached_input_tokens, cached);
                 }
             }
             _ => {}
@@ -2610,8 +2672,20 @@ pub(crate) fn parse_codex_jsonl_output(
     let message = message.ok_or_else(|| {
         "Codex JSONL output did not include a completed assistant message".to_string()
     })?;
-    Ok((message.into_bytes(), reported_usage.then_some(usage)))
+    usage.tool_calls = Some(tool_calls);
+    // Tool calls are usage too, even when Codex reports no token counts.
+    let reported = reported_usage || tool_calls > 0;
+    Ok((message.into_bytes(), reported.then_some(usage)))
 }
+
+/// Codex JSONL item types that are a tool call rather than a message or
+/// reasoning.
+const CODEX_TOOL_ITEMS: [&str; 4] = [
+    "command_execution",
+    "mcp_tool_call",
+    "web_search",
+    "file_change",
+];
 
 /// Upper bound for a provider's version probe. Agent CLIs load their own
 /// configuration before answering `--version`; Gemini CLI 0.70 takes 8–9 s.
