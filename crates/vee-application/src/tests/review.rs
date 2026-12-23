@@ -2420,6 +2420,7 @@ fn a_reviewer_without_a_changed_file_in_scope_is_not_asked() {
     std::fs::write(root.join("lib.rs"), "pub fn value() -> u8 { 1 }\n").unwrap();
     std::fs::write(root.join("web/app.js"), "export const a = 1;\n").unwrap();
     std::fs::write(root.join("r.md"), "Review.\n").unwrap();
+    std::fs::write(root.join("REVIEW.md"), "Prefer small functions.\n").unwrap();
     git(&["add", "."]);
     git(&["commit", "-qm", "initial"]);
     std::fs::write(root.join("lib.rs"), "pub fn value() -> u8 { 2 }\n").unwrap();
@@ -2472,6 +2473,25 @@ fn a_reviewer_without_a_changed_file_in_scope_is_not_asked() {
         .as_deref()
         .is_some_and(|detail| detail.contains("no changed file")));
     assert!(review.analysis_complete);
+
+    // Repository standards went only to the reviewer that was asked.
+    let standards = |reviewer: &str| {
+        review
+            .reviewer_context
+            .iter()
+            .find(|manifest| manifest.reviewer_id == reviewer)
+            .unwrap()
+            .files
+            .iter()
+            .filter(|file| file.role == "repository_standard")
+            .count()
+    };
+    assert_eq!(standards("rust"), 1);
+    assert_eq!(
+        standards("ui"),
+        0,
+        "a reviewer that was not asked was sent no standards"
+    );
 }
 
 /// After a provider reports a usage or rate limit, its runs that have not
