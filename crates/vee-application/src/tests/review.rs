@@ -1323,7 +1323,7 @@ fn omitted_optional_impact_context_does_not_incomplete_a_full_source_review() {
     std::fs::write(root.join("src/lib.rs"), "pub fn changed() { new(); }\n").unwrap();
     std::fs::write(
             root.join(".vee.yaml"),
-            "version: 1\nreview:\n  include: [src/lib.rs]\n  max_context_files: 1\nproviders:\n  p: { kind: cli, executable: unused }\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    include: [src/lib.rs]\npolicy:\n  on_incomplete: block\n",
+            "version: 1\nreview:\n  context:\n    changed_files: whole\n  include: [src/lib.rs]\n  max_context_files: 1\nproviders:\n  p: { kind: cli, executable: unused }\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    include: [src/lib.rs]\npolicy:\n  on_incomplete: block\n",
         )
         .unwrap();
     let config = RepositoryConfig::load(&root.join(".vee.yaml")).unwrap();
@@ -1695,7 +1695,7 @@ fn review_application_uses_provider_port_and_preserves_domain_decisions() {
     std::fs::write(root.join("reviewer.md"), "Review correctness.\n").unwrap();
     std::fs::write(
             root.join(".vee.yaml"),
-            "version: 1\nreview:\n  include: [\"**/*.rs\"]\n  exclude: [\"**/generated/**\"]\nproviders:\n  p: { kind: cli, executable: unused }\nreviewers:\n  correctness: { provider: p, instructions_file: reviewer.md }\npolicy:\n  block_severities: [high]\n  minimum_confidence: 80\n",
+            "version: 1\nreview:\n  context:\n    changed_files: whole\n  include: [\"**/*.rs\"]\n  exclude: [\"**/generated/**\"]\nproviders:\n  p: { kind: cli, executable: unused }\nreviewers:\n  correctness: { provider: p, instructions_file: reviewer.md }\npolicy:\n  block_severities: [high]\n  minimum_confidence: 80\n",
         )
         .unwrap();
     let config = RepositoryConfig::load(&root.join(".vee.yaml")).unwrap();

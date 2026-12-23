@@ -3685,7 +3685,8 @@ policy_profiles:
         };
         assert_eq!(only_whole.changed_files(), ChangedFilesContext::Whole);
         assert_eq!(only_whole.max_reference_bytes(), 65_536);
-        assert!(!serde_json::to_string(&unset).unwrap().contains("context"));
+        let serialized = serde_json::to_value(&unset).unwrap();
+        assert!(serialized.get("context").is_none(), "{serialized}");
     }
 
     #[test]
