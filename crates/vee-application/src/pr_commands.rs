@@ -577,7 +577,11 @@ pub fn remembered_guidance(
 
 /// `CODEOWNERS` as the base commit has it. Waivers are authorized against
 /// the base, because a pull request could edit its own copy.
-pub fn base_codeowners(root: &Path, base_oid: &str) -> Result<Option<String>> {
+pub(crate) fn base_codeowners(
+    root: &Path,
+    base_oid: &str,
+    auth: Option<&crate::remote_fetch::RemoteFetchAuth>,
+) -> Result<Option<String>> {
     vee_git::validate_revision(base_oid).map_err(configuration_failure)?;
     let present = std::process::Command::new("git")
         .arg("-C")
@@ -586,7 +590,8 @@ pub fn base_codeowners(root: &Path, base_oid: &str) -> Result<Option<String>> {
         .status()
         .is_ok_and(|status| status.success());
     if !present {
-        git(root, &["fetch", "--no-tags", "--quiet", "origin", base_oid])
+        crate::remote_fetch::fetch(root, auth, &["--no-tags", "--quiet", "origin", base_oid])
+            .map_err(anyhow::Error::msg)
             .with_context(|| format!("fetching the base commit {base_oid} to read CODEOWNERS"))?;
     }
     for path in [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"] {
@@ -922,7 +927,8 @@ pub fn handle(
         .pull_request_origin(&pull_request)
         .map_err(|error| anyhow::anyhow!("reading the pull request: {error}"))?;
     let codeowners = if matches!(command, Command::Waive { .. }) {
-        base_codeowners(root, &origin.base_oid)?
+        // The command job's checkout keeps its credentials for `@vee fix`.
+        base_codeowners(root, &origin.base_oid, None)?
     } else {
         None
     };

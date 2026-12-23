@@ -158,19 +158,21 @@ fn base_signers(root: &Path, base_oid: &str) -> Vec<vee_core::ReviewSigner> {
         .unwrap_or_default()
 }
 
-/// Fetch the shared reviews from `origin`, quietly: a remote without them
-/// is the common case.
-fn fetch_notes(root: &Path) {
-    let _ = git(
-        root,
-        &[
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "origin",
-            &format!("+{NOTES_REF}:{NOTES_REF}"),
-        ],
-    );
+/// Fetch the shared reviews from `origin`. A remote without them is the
+/// common case and no error; any other failure is, so that reuse is never
+/// dropped without a word (#148).
+fn fetch_notes(
+    root: &Path,
+    auth: Option<&crate::remote_fetch::RemoteFetchAuth>,
+) -> std::result::Result<(), String> {
+    let refspec = format!("+{NOTES_REF}:{NOTES_REF}");
+    match crate::remote_fetch::fetch(root, auth, &["--quiet", "--no-tags", "origin", &refspec]) {
+        Ok(()) => Ok(()),
+        Err(message) if message.contains("couldn't find remote ref") => Ok(()),
+        Err(message) => Err(format!(
+            "the signed reviews could not be fetched from origin: {message}"
+        )),
+    }
 }
 
 /// Whether a signed review's base matches the pull request's: the same
@@ -246,12 +248,17 @@ pub(crate) fn reusable(
     number: u64,
     base_oid: &str,
     head_oid: &str,
+    auth: Option<&crate::remote_fetch::RemoteFetchAuth>,
 ) -> std::result::Result<Option<(String, crate::incremental::ReviewRecord)>, String> {
     let signers = base_signers(root, base_oid);
     if signers.is_empty() {
         return Ok(None);
     }
-    fetch_notes(root);
+    // Signed reviews already in this checkout still count; a fetch that
+    // failed is said, not passed over (#148).
+    if let Err(why) = fetch_notes(root, auth) {
+        eprintln!("warning: {why}; only the signed reviews already in this checkout are used");
+    }
     let Ok(note) = git(root, &["notes", "--ref", NOTES_REF, "show", head_oid]) else {
         return Ok(None);
     };
@@ -276,6 +283,48 @@ pub(crate) fn reusable(
 mod tests {
     use super::*;
     use base64::Engine;
+
+    fn git_in(root: &Path, args: &[&str]) {
+        assert!(std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    /// A remote without signed reviews is the common case and no error;
+    /// a fetch that fails is said, not dropped (#148).
+    #[test]
+    fn a_failed_fetch_of_signed_reviews_is_an_error_and_a_remote_without_them_is_not() {
+        let directory = tempfile::tempdir().unwrap();
+        let remote = directory.path().join("remote.git");
+        let clone = directory.path().join("clone");
+        std::fs::create_dir_all(&clone).unwrap();
+        git_in(directory.path(), &["init", "-q", "--bare", "remote.git"]);
+        git_in(&clone, &["init", "-q"]);
+        git_in(
+            &clone,
+            &["remote", "add", "origin", &remote.to_string_lossy()],
+        );
+        assert_eq!(fetch_notes(&clone, None), Ok(()));
+
+        git_in(
+            &clone,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "https://127.0.0.1:9/team/repo.git",
+            ],
+        );
+        let error = fetch_notes(&clone, None).unwrap_err();
+        assert!(
+            error.starts_with("the signed reviews could not be fetched from origin"),
+            "{error}"
+        );
+    }
 
     fn key() -> (ring::signature::Ed25519KeyPair, String) {
         let rng = ring::rand::SystemRandom::new();

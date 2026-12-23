@@ -442,6 +442,23 @@ pub fn run(
     publish(workspace, pull_request, &options, reviewed)
 }
 
+/// Authentication for Vee's own fetches from `origin` on GitHub, whose
+/// review job keeps no credentials on disk (#148). The host comes from the
+/// CI runner; the token from the job's environment.
+fn remote_fetch_auth(
+    root: &Path,
+    pull_request: &CiPullRequest,
+) -> Option<crate::remote_fetch::RemoteFetchAuth> {
+    if pull_request.provider != "github" {
+        return None;
+    }
+    crate::remote_fetch::RemoteFetchAuth::for_origin(
+        root,
+        &pull_request.token_env,
+        &pull_request.host,
+    )
+}
+
 /// Input tokens a fork-safe review may send in all, unless
 /// `--fork-input-tokens` says otherwise.
 pub const DEFAULT_FORK_INPUT_TOKENS: usize = 60_000;
@@ -580,6 +597,7 @@ pub(crate) fn review(
             pull_request.number,
             &pull_request.base_oid,
             &pull_request.head_oid,
+            remote_fetch_auth(root, pull_request).as_ref(),
         )
         .unwrap_or_else(|why| {
             eprintln!("warning: the signed local review of this head was not reused: {why}");
@@ -1559,7 +1577,11 @@ fn decisions_on_pull_request(
         comment.body.contains("<!-- vee:ack:") && comment.body.contains("\"waive\"")
     });
     let codeowners = if waived {
-        crate::pr_commands::base_codeowners(root, &pull_request.base_oid)?
+        crate::pr_commands::base_codeowners(
+            root,
+            &pull_request.base_oid,
+            remote_fetch_auth(root, pull_request).as_ref(),
+        )?
     } else {
         None
     };

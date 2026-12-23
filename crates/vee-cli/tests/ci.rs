@@ -1377,6 +1377,12 @@ fn ci_run_reuses_a_signed_local_review_of_the_same_head() {
     share(&trusted_key);
     let (run, reviewer_calls, stderr) = ci_run();
     assert_eq!(run["reused_review"]["signer"], "alice", "{run:#}\n{stderr}");
+    // This repository's origin cannot be fetched from: that is said, and the
+    // signed review already in the checkout is still used (#148).
+    assert!(
+        stderr.contains("the signed reviews could not be fetched from origin"),
+        "{stderr}"
+    );
     assert_eq!(run["reused_review"]["review_id"], review_id.as_str());
     assert_eq!(run["reused_review"]["reused_files"], 1);
     assert_eq!(reviewer_calls, 0, "{stderr}");

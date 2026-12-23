@@ -548,6 +548,15 @@ pub fn ci_workflow(
     concurrency:
       group: vee-review-${{ github.event.pull_request.number }}
       cancel-in-progress: true
+    # Read only: this job reads text an outside author wrote, with the
+    # base's secrets. GitHub resolves a review thread only for a token with
+    # contents: write, so the thread of a fixed finding stays open here: the
+    # job log and the check say so, and someone resolves it by hand.
+    permissions:
+      contents: read
+      checks: write
+      pull-requests: write
+      issues: write
     steps:
       - name: Use up the maintainer's one-review grant
         if: github.event.action == 'labeled'
@@ -570,13 +579,25 @@ pub fn ci_workflow(
         r#"    # Pull requests from forks get no secrets; Vee needs the model key.
     # `vee init --ci github --forks` reviews them on `pull_request_target`.
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    # GitHub lets a token resolve a review thread only with contents: write,
+    # so without it the thread of a fixed finding stays open. Only this
+    # repository's own branches are reviewed here, and their authors can
+    # push already. The checkout keeps no credentials, so no later step
+    # finds the token on disk: Vee authenticates its own fetches from the
+    # job's environment.
+    permissions:
+      contents: write
+      checks: write
+      pull-requests: write
+      issues: write
     steps:
       - uses: actions/checkout@v4
         with:
           # Vee reviews the pull request's head, not GitHub's merge commit,
           # and needs the history back to the base.
           ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0"#
+          fetch-depth: 0
+          persist-credentials: false"#
     };
     let key = vendor.key;
     Ok(match target {
@@ -2308,6 +2329,18 @@ mod tests {
         // which the workflow already has.
         assert!(steps[1]["with"]["describe"].is_null());
         assert_eq!(parsed["permissions"]["pull-requests"], "write");
+        // The review job may resolve a fixed finding's thread, which needs
+        // contents: write, and keeps no credentials on disk (#148). Only the
+        // jobs that need it get write: the workflow's default stays read.
+        let review_job = &parsed["jobs"]["vee"];
+        assert_eq!(review_job["permissions"]["contents"], "write");
+        assert_eq!(review_job["permissions"]["checks"], "write");
+        assert_eq!(review_job["permissions"]["pull-requests"], "write");
+        assert_eq!(steps[0]["with"]["persist-credentials"], false);
+        assert_eq!(parsed["permissions"]["contents"], "read");
+        assert!(github
+            .content
+            .contains("resolve a review thread only with contents: write"));
 
         // Forks: `pull_request_target`, the base checked out, the head's
         // commits only fetched (ADR 0066).
@@ -2369,6 +2402,13 @@ mod tests {
             format!("klarlabs-studio/vee@v{version}").as_str()
         );
         assert!(!forks.content.contains("head.sha"));
+        // A fork's review stays read only, and the file says what it costs
+        // (#148).
+        assert_eq!(job["permissions"]["contents"], "read");
+        assert_eq!(job["permissions"]["checks"], "write");
+        assert!(forks
+            .content
+            .contains("the thread of a fixed finding stays open here"));
 
         let gitlab = ci_workflow(
             CiTarget::Gitlab,
