@@ -1905,6 +1905,41 @@ mod tests {
         assert!(decision.blocking_findings.is_empty());
     }
 
+    /// An incomplete review that also lacks a required verification names
+    /// both causes, so the next step for each is clear (#168).
+    #[test]
+    fn an_incomplete_gate_names_every_cause() {
+        let policy = Policy {
+            block_severities: vec![Severity::High],
+            minimum_confidence: 80,
+            required_review_complete: true,
+            required_verifications: vec!["security".into()],
+            analyzer_block_levels: Default::default(),
+            severity_floors: Vec::new(),
+        };
+        let decision = evaluate_gate(
+            "snapshot",
+            "config",
+            "policy",
+            &[],
+            &policy,
+            false,
+            GateEvidence {
+                verification_runs: &[],
+                source_evidence: &[],
+                analyzer_reports: &[],
+            },
+        );
+        assert_eq!(decision.status, GateStatus::Incomplete);
+        assert_eq!(
+            decision.reasons,
+            [
+                "required review did not complete",
+                "required verification profiles incomplete for snapshot: security",
+            ]
+        );
+    }
+
     #[test]
     fn gate_marks_unlocated_blocking_finding_incomplete() {
         let policy = Policy {

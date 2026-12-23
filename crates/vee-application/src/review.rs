@@ -401,6 +401,13 @@ impl ReviewerOutcome {
     }
 }
 
+/// What made an incomplete review incomplete, one line per cause; empty
+/// when the review is complete (#168).
+pub fn incomplete_causes(_result: &ReviewResult) -> Vec<String> {
+    // Red first (#168): not built yet.
+    Vec::new()
+}
+
 /// Load a persisted review payload and upgrade supported historical schemas for current output.
 pub fn deserialize_review_result(payload: &str) -> Result<ReviewResult, String> {
     let mut review: ReviewResult = serde_json::from_str(payload)
