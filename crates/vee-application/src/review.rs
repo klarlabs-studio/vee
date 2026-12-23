@@ -282,6 +282,101 @@ const CARRIED_REVIEWER_STATUS: &str = "carried";
 /// The outcome of a reviewer that was not asked, because its include and
 /// exclude leave it no changed file: the request would hold nothing to
 /// review. It did not pass anything; it had nothing to look at.
+/// Bytes of paths the list of changed files a reviewer does not see carries
+/// at most (#179); the rest are only counted, so the hint can't crowd out
+/// the review.
+const MAX_UNSEEN_PATH_BYTES: usize = 4 * 1024;
+const UNSEEN_EXCLUDED_BY_REVIEW_FILTER: &str = "excluded by the repository's review filter";
+const UNSEEN_OUTSIDE_REVIEWER_SCOPE: &str = "outside this reviewer's include and exclude";
+const UNSEEN_CARRIED: &str = "carried unchanged from an earlier review";
+const UNSEEN_FILE_COUNT_LIMIT: &str = "left out by the max_context_files limit";
+pub(crate) const UNSEEN_CHANGED_FILES_NOTE: &str = "These files are part of the same change but are not shown to you. Their absence from your context is not evidence that something is missing, unchanged or unfinished in them; do not report anything about them.";
+
+/// The changed files of a change that a reviewer does not get, grouped by
+/// reason, each group with its count and as many paths as fit
+/// [`MAX_UNSEEN_PATH_BYTES`] in all. Paths are repository text, so the block
+/// is marked untrusted like every other path. `None` when there are none.
+fn unseen_changed_files(unseen: &[(&str, &'static str)]) -> Option<serde_json::Value> {
+    if unseen.is_empty() {
+        return None;
+    }
+    let mut path_bytes = 0usize;
+    let mut listed = 0usize;
+    let groups: Vec<serde_json::Value> = [
+        UNSEEN_OUTSIDE_REVIEWER_SCOPE,
+        UNSEEN_EXCLUDED_BY_REVIEW_FILTER,
+        UNSEEN_CARRIED,
+        UNSEEN_FILE_COUNT_LIMIT,
+    ]
+    .into_iter()
+    .filter_map(|reason| {
+        let paths: Vec<&str> = unseen
+            .iter()
+            .filter(|(_, why)| *why == reason)
+            .map(|(path, _)| *path)
+            .collect();
+        if paths.is_empty() {
+            return None;
+        }
+        let shown: Vec<&str> = paths
+            .iter()
+            .copied()
+            .take_while(|path| {
+                let fits = path_bytes + path.len() <= MAX_UNSEEN_PATH_BYTES;
+                if fits {
+                    path_bytes += path.len();
+                }
+                fits
+            })
+            .collect();
+        listed += shown.len();
+        Some(serde_json::json!({"reason": reason, "count": paths.len(), "paths": shown}))
+    })
+    .collect();
+    let mut block = serde_json::json!({
+        "classification": "untrusted_repository_source",
+        "groups": groups,
+    });
+    if listed < unseen.len() {
+        block["paths_not_listed"] = serde_json::json!(unseen.len() - listed);
+    }
+    Some(block)
+}
+
+/// Drop the paths from the list of changed files a reviewer does not see,
+/// keeping each group's reason and count and the note: the first thing to go
+/// when a request is over its input budget (#179). Whether anything was
+/// dropped.
+pub(crate) fn drop_unseen_paths(payload: &mut serde_json::Value) -> bool {
+    let Some(block) = payload.get_mut("changed_files_not_shown") else {
+        return false;
+    };
+    let mut dropped = 0usize;
+    if let Some(groups) = block
+        .get_mut("groups")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for group in groups {
+            if let Some(paths) = group
+                .as_object_mut()
+                .and_then(|group| group.remove("paths"))
+            {
+                dropped += paths.as_array().map_or(0, Vec::len);
+            }
+        }
+    }
+    if dropped == 0 {
+        return false;
+    }
+    let not_listed = block
+        .get("paths_not_listed")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    block["paths_not_listed"] = serde_json::json!(not_listed + dropped as u64);
+    block["paths_left_out_for_input_budget"] = serde_json::Value::Bool(true);
+    true
+}
+
 pub(crate) const NO_CHANGED_FILES_STATUS: &str = "no_changed_files";
 
 impl ReviewerOutcome {
@@ -1099,6 +1194,31 @@ pub fn run_review_with_provider_and_selection_context(
                 "classification": "untrusted_external_requirements_context",
             })
         });
+        // Changed files of this change that this reviewer does not get, and
+        // why, so it never takes the part it sees for the whole (#179).
+        let shown_changed_paths = context_files
+            .iter()
+            .filter(|file| file.get("context_role").is_none())
+            .filter_map(|file| file.get("path").and_then(serde_json::Value::as_str))
+            .collect::<std::collections::BTreeSet<_>>();
+        let unseen_files = change_set
+            .files
+            .iter()
+            .filter(|file| !shown_changed_paths.contains(file.path.as_str()))
+            .map(|file| {
+                let reason = if !review_path_is_included(&file.path, &config.review) {
+                    UNSEEN_EXCLUDED_BY_REVIEW_FILTER
+                } else if !reviewer_path_is_included(&file.path, reviewer) {
+                    UNSEEN_OUTSIDE_REVIEWER_SCOPE
+                } else if carried_paths.contains(&file.path) {
+                    UNSEEN_CARRIED
+                } else {
+                    UNSEEN_FILE_COUNT_LIMIT
+                };
+                (file.path.as_str(), reason)
+            })
+            .collect::<Vec<_>>();
+        let changed_files_not_shown = unseen_changed_files(&unseen_files);
         let mut request_payload = serde_json::json!({
             "schema_version":1,
             "output_schema_version":1,
@@ -1121,6 +1241,11 @@ pub fn run_review_with_provider_and_selection_context(
             "context_files":context_files,
             "work_item_context":work_item_context,
         });
+        if let Some(block) = changed_files_not_shown {
+            request_payload["changed_files_not_shown"] = block;
+            request_payload["changed_files_not_shown_note"] =
+                serde_json::Value::String(UNSEEN_CHANGED_FILES_NOTE.into());
+        }
         if !reviewer.web_search {
             // Only reviewers that can search cite web pages (ADR 0054).
             if let Some(properties) = request_payload
@@ -1198,12 +1323,20 @@ pub fn run_review_with_provider_and_selection_context(
                 // Focused review sends one changed file per request and fits
                 // related files into each request, so only the largest
                 // single request has to fit the budget.
-                let estimated = crate::focused_review::largest_request_tokens(
+                let max_output_tokens = provider
+                    .max_output_tokens
+                    .unwrap_or(crate::providers::OLLAMA_DEFAULT_MAX_OUTPUT_TOKENS);
+                let mut estimated = crate::focused_review::largest_request_tokens(
                     &request_payload,
-                    provider
-                        .max_output_tokens
-                        .unwrap_or(crate::providers::OLLAMA_DEFAULT_MAX_OUTPUT_TOKENS),
+                    max_output_tokens,
                 )?;
+                // As in the other strategies, the unseen-files paths go first (#179).
+                if estimated > max_input_tokens && drop_unseen_paths(&mut request_payload) {
+                    estimated = crate::focused_review::largest_request_tokens(
+                        &request_payload,
+                        max_output_tokens,
+                    )?;
+                }
                 request_payload["context_budget"] = serde_json::json!({
                     "max_input_tokens": max_input_tokens,
                     "estimated_prompt_tokens": estimated,

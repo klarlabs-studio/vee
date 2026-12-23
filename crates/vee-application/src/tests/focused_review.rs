@@ -128,7 +128,13 @@ fn focused_review_reasons_per_file_then_structures_located_findings() {
     let output = run_focused_review(&input, 32_768, 2_048, &mut |messages, format| {
         calls.push((messages.clone(), format.cloned()));
         let user = messages.last().unwrap()["content"].as_str().unwrap().to_owned();
-        let content = match (format.is_some(), user.contains("domain/lockout_test.go")) {
+        // The file under review, not any mention: a request also names the
+        // changed files it does not show (#179).
+        let content = match (
+            format.is_some(),
+            user.contains("File under review: domain/lockout_test.go")
+                || user.contains("Source of domain/lockout_test.go"),
+        ) {
             (false, false) => "RecordFailure reads, increments and saves without atomicity; concurrent failures lose increments at snap.FailureCount++.".to_owned(),
             (true, false) => serde_json::json!({"schema_version":1,"findings":[
                 {"category":"concurrency","severity":"high","rationale":"Lost increment under concurrent failures.","confidence":70,"path":"other.go","line":1,"quote":"snap.FailureCount++"},
@@ -380,4 +386,58 @@ fn largest_request_measures_one_file_not_the_whole_change() {
         "related files and impact references are fitted per request, so only the largest file counts"
     );
     assert!(largest > 1_024 + estimated_tokens(&large), "{largest}");
+}
+
+/// A focused request names the changed files of the same change it does not
+/// show: other targets reviewed in their own request without being shown
+/// here, and files this reviewer does not get at all, with the note (#179).
+#[test]
+fn a_focused_request_names_the_changed_files_it_does_not_show() {
+    let target = |path: &str, diff_only: bool| FocusedTarget {
+        path: path.into(),
+        text: "fn a() {}\n".into(),
+        changed_line_ranges: vec![(1, 1)],
+        diff_only,
+    };
+    let targets = vec![
+        target("src/lib.rs", false),
+        target("src/big.rs", true),
+        target("tests/lib_test.rs", false),
+        target("src/other.rs", false),
+    ];
+    let input = serde_json::json!({
+        "changed_files_not_shown": {
+            "classification": "untrusted_repository_source",
+            "groups": [
+                {"reason": "outside this reviewer's include and exclude", "count": 3, "paths": ["core/a.rs", "core/b.rs"]},
+            ],
+            "paths_not_listed": 1,
+        },
+    });
+    let section = not_shown_section(&input, &targets[0], &targets);
+    assert!(
+        section.contains("Reviewed in a separate request of this review:"),
+        "{section}"
+    );
+    assert!(
+        section.contains("`src/big.rs`") && section.contains("`tests/lib_test.rs`"),
+        "{section}"
+    );
+    // A file shown as a related file is not repeated.
+    assert!(!section.contains("src/other.rs"), "{section}");
+    assert!(
+        section.contains("3 not shown, outside this reviewer's include and exclude:"),
+        "{section}"
+    );
+    assert!(
+        section.contains("`core/a.rs`") && section.contains("(1 more not named.)"),
+        "{section}"
+    );
+    assert!(section.contains("not evidence"), "{section}");
+
+    let alone = vec![target("src/lib.rs", false)];
+    assert_eq!(
+        not_shown_section(&serde_json::json!({}), &alone[0], &alone),
+        ""
+    );
 }
