@@ -77,6 +77,15 @@ change configuration and output contracts.
 
 ### Fixes
 
+- The Claude CLI adapter counts the whole input: Claude Code's
+  `usage.input_tokens` leaves out what was read from or written to the
+  prompt cache, so a mostly cached review recorded a handful of input
+  tokens for a request of several hundred kilobytes. Vee now adds
+  `cache_read_input_tokens` and `cache_creation_input_tokens`, and reports
+  the cache reads as `cached_input_tokens`, as the Codex adapter does. Cost
+  estimates still price all input at `input_usd_per_million`, so Claude
+  estimates rise to what the full input costs at that rate; cache reads
+  cost less at Anthropic, so they are now an upper bound (#167).
 - A reviewer that sees only part of a change is told which changed files
   it does not see, and why: outside its include and exclude, excluded by
   the repository's review filter, carried from an earlier review, or left
