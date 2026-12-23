@@ -266,7 +266,7 @@ pub struct Acknowledgement {
     pub command_id: String,
     pub command: String,
     pub fingerprint: String,
-    /// The head a waiver was given on.
+    /// The head a waiver or dismissal was given on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head_oid: Option<String>,
     pub created_at_unix: i64,
@@ -414,6 +414,9 @@ pub struct PullRequestDismissal {
     pub finding_id: String,
     pub author: String,
     pub reason: String,
+    /// The head the dismissal was given on; `None` for dismissals Vee
+    /// acknowledged before it recorded the head (#169).
+    pub head_oid: Option<String>,
 }
 
 /// The dismissals and waivers on a pull request that still stand.
@@ -478,6 +481,7 @@ pub fn pull_request_decisions(
                         finding_id: thread.finding_id.clone(),
                         author: command_comment.author.clone(),
                         reason,
+                        head_oid: acknowledgement.head_oid.clone(),
                     });
                 }
             }
@@ -1056,7 +1060,9 @@ pub fn handle(
                 command_id: comment.id.clone(),
                 command: "dismiss".into(),
                 fingerprint: thread.fingerprint.clone(),
-                head_oid: None,
+                // The head the person judged, so a later review can tell
+                // whether the code they judged changed (#169).
+                head_oid: Some(origin.head_oid.clone()),
                 created_at_unix: crate::current_unix_time().map_err(anyhow::Error::msg)?,
                 expires_at_unix: None,
             };

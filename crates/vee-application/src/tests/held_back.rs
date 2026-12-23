@@ -1,0 +1,252 @@
+use super::*;
+use std::collections::BTreeMap;
+
+const PATH: &str = "src/lib.rs";
+const JUDGED: &str = "pub fn run(items: &[u8]) -> u8 {\n    let first = items[0];\n    let second = items[1];\n    first + second\n}\n\npub fn other() -> u8 {\n    1\n}\n";
+
+/// Files by commit, and the lines changed between two commits.
+struct Fake {
+    files: BTreeMap<&'static str, String>,
+    changed: BTreeMap<(&'static str, &'static str), BTreeSet<u32>>,
+}
+
+impl SourceHistory for Fake {
+    fn file_at(&self, oid: &str, path: &str) -> Option<String> {
+        (path == PATH)
+            .then(|| self.files.get(oid).cloned())
+            .flatten()
+    }
+
+    fn changed_lines(&self, from: &str, to: &str, path: &str) -> Option<BTreeSet<u32>> {
+        if path != PATH {
+            return None;
+        }
+        if from == to {
+            return Some(BTreeSet::new());
+        }
+        self.changed.get(&(from, to)).cloned()
+    }
+}
+
+/// The dismissal was given on `d`, the last review ran on `r` (the same
+/// source), and the new review runs on `h` with `head` as its source.
+fn history(head: &str, changed: &[u32]) -> Fake {
+    Fake {
+        files: BTreeMap::from([
+            ("d", JUDGED.to_owned()),
+            ("r", JUDGED.to_owned()),
+            ("h", head.to_owned()),
+        ]),
+        changed: BTreeMap::from([(("d", "h"), changed.iter().copied().collect())]),
+    }
+}
+
+fn finding(id: &str, severity: &str, line: u32, anchor: &str, rationale: &str) -> Finding {
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "fingerprint": vee_core::fingerprint("correctness", Some(PATH), anchor),
+        "category": "correctness",
+        "severity": severity,
+        "confidence": 80,
+        "rationale": rationale,
+        "path": PATH,
+        "line": line,
+        "provenance": "model_inference",
+    }))
+    .unwrap()
+}
+
+fn dismissed() -> Finding {
+    finding(
+        "find_first",
+        "medium",
+        2,
+        "let first = items[0];",
+        "Indexing panics on an empty slice.",
+    )
+}
+
+fn record(findings: Vec<Finding>) -> ReviewRecord {
+    ReviewRecord {
+        schema_version: 1,
+        repository: "acme/widgets".into(),
+        number: 7,
+        head_oid: "r".into(),
+        review_id: "rev_1".into(),
+        config_digest: "sha256:config".into(),
+        standards_digest: None,
+        files: BTreeMap::new(),
+        findings,
+        approvals: Vec::new(),
+        self_review: None,
+    }
+}
+
+fn dismissal(head: Option<&str>) -> PullRequestDismissal {
+    PullRequestDismissal {
+        fingerprint: dismissed().fingerprint,
+        finding_id: "find_first".into(),
+        author: "alice".into(),
+        reason: "the slice is never empty here".into(),
+        head_oid: head.map(str::to_owned),
+    }
+}
+
+fn second(severity: &str) -> Finding {
+    finding(
+        "find_second",
+        severity,
+        3,
+        "let second = items[1];",
+        "Indexing panics on a one-item slice. It is the same pattern.",
+    )
+}
+
+/// An unrelated edit elsewhere: a second finding of the same category, on
+/// an unchanged line of the judged function, is held back and listed.
+#[test]
+fn a_second_finding_on_an_unchanged_line_of_the_judged_function_is_held_back() {
+    let head = JUDGED.replace("    1\n", "    2\n");
+    let held = held_back(
+        &history(&head, &[8]),
+        &[second("medium")],
+        &[],
+        &[dismissal(Some("d"))],
+        Some(&record(vec![dismissed()])),
+        "h",
+    );
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].dismissed_finding_id, "find_first");
+    let section = summary_section(&held).unwrap();
+    assert!(
+        section.starts_with(
+            "<details><summary>1 finding(s) held back by earlier dismissals</summary>"
+        ),
+        "{section}"
+    );
+    assert!(
+        section.contains("**medium** `src/lib.rs:3`: Indexing panics on a one-item slice."),
+        "{section}"
+    );
+    assert!(
+        !section.contains("same pattern"),
+        "only the first sentence: {section}"
+    );
+    assert!(
+        section.contains("the dismissal of `find_first` by alice: the slice is never empty here"),
+        "{section}"
+    );
+}
+
+/// A finding on a new or changed line always comes back.
+#[test]
+fn a_finding_on_a_changed_line_comes_back() {
+    let head = JUDGED.replace("items[1]", "items[2]");
+    let mut changed = second("medium");
+    changed.fingerprint =
+        vee_core::fingerprint("correctness", Some(PATH), "let second = items[2];");
+    let held = held_back(
+        &history(&head, &[3]),
+        &[changed],
+        &[],
+        &[dismissal(Some("d"))],
+        Some(&record(vec![dismissed()])),
+        "h",
+    );
+    assert!(held.is_empty());
+}
+
+/// When the line the person judged changed, their reason no longer holds.
+#[test]
+fn a_changed_judged_line_holds_nothing_back() {
+    let head = JUDGED.replace("items[0]", "items.first().copied().unwrap_or(0)");
+    let held = held_back(
+        &history(&head, &[2]),
+        &[second("medium")],
+        &[],
+        &[dismissal(Some("d"))],
+        Some(&record(vec![dismissed()])),
+        "h",
+    );
+    assert!(held.is_empty());
+}
+
+/// High and critical findings, and blocking ones, are never held back by
+/// function; only their exact fingerprint does that, as before.
+#[test]
+fn high_critical_and_blocking_findings_are_never_held_back_by_function() {
+    for severity in ["high", "critical"] {
+        let held = held_back(
+            &history(JUDGED, &[]),
+            &[second(severity)],
+            &[],
+            &[dismissal(Some("d"))],
+            Some(&record(vec![dismissed()])),
+            "h",
+        );
+        assert!(held.is_empty(), "{severity}");
+    }
+    let held = held_back(
+        &history(JUDGED, &[]),
+        &[second("medium")],
+        &["find_second".into()],
+        &[dismissal(Some("d"))],
+        Some(&record(vec![dismissed()])),
+        "h",
+    );
+    assert!(held.is_empty());
+}
+
+/// Another function, or another category, is not what the person judged.
+#[test]
+fn another_function_or_category_is_not_held_back() {
+    let in_other = finding("find_other", "medium", 8, "1", "A constant result.");
+    let mut style = second("medium");
+    style.category = "maintainability".into();
+    let held = held_back(
+        &history(JUDGED, &[]),
+        &[in_other, style],
+        &[],
+        &[dismissal(Some("d"))],
+        Some(&record(vec![dismissed()])),
+        "h",
+    );
+    assert!(held.is_empty());
+}
+
+/// A missing, foreign or damaged record holds nothing back, and neither
+/// does a dismissal Vee acknowledged before it recorded the head.
+#[test]
+fn a_missing_damaged_or_headless_record_holds_nothing_back() {
+    let run = |dismissal: PullRequestDismissal, earlier: Option<ReviewRecord>| {
+        held_back(
+            &history(JUDGED, &[]),
+            &[second("medium")],
+            &[],
+            &[dismissal],
+            earlier.as_ref(),
+            "h",
+        )
+    };
+    assert!(run(dismissal(Some("d")), None).is_empty());
+    assert!(run(dismissal(None), Some(record(vec![dismissed()]))).is_empty());
+    // The record no longer agrees with its source: the dismissed finding
+    // names another line than the one its fingerprint was made from.
+    let mut moved = dismissed();
+    moved.line = Some(3);
+    assert!(run(dismissal(Some("d")), Some(record(vec![moved]))).is_empty());
+    // The record does not hold the dismissed finding at all.
+    assert!(run(dismissal(Some("d")), Some(record(Vec::new()))).is_empty());
+    // The dismissal's head cannot be read.
+    let mut unknown_head = history(JUDGED, &[]);
+    unknown_head.changed.clear();
+    let held = held_back(
+        &unknown_head,
+        &[second("medium")],
+        &[],
+        &[dismissal(Some("gone"))],
+        Some(&record(vec![dismissed()])),
+        "h",
+    );
+    assert!(held.is_empty());
+}

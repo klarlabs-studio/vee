@@ -412,6 +412,61 @@ pub fn read_tree_file(
     Ok(gitlink_oid(root, treeish, relative)?.map(|oid| submodule_pointer(&oid).into_bytes()))
 }
 
+/// The 1-based lines of `relative` at `to` that are new or changed since
+/// `from`: the new side of each hunk of a diff without context.
+pub fn changed_new_lines(
+    root: &Path,
+    from: &str,
+    to: &str,
+    relative: &Path,
+) -> Result<std::collections::BTreeSet<u32>, String> {
+    validate_relative_path(relative)?;
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args([
+            "diff",
+            "--no-ext-diff",
+            "--no-renames",
+            "--no-color",
+            "-U0",
+            from,
+            to,
+            "--",
+        ])
+        .arg(relative)
+        .output()
+        .map_err(git_spawn_error)?;
+    if !output.status.success() {
+        return Err(format!(
+            "git diff {from} {to} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let mut lines = std::collections::BTreeSet::new();
+    for header in String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.starts_with("@@ "))
+    {
+        let Some(new_side) = header.split_whitespace().find(|part| part.starts_with('+')) else {
+            continue;
+        };
+        let mut numbers = new_side[1..].split(',');
+        let start: u32 = numbers
+            .next()
+            .and_then(|start| start.parse().ok())
+            .ok_or_else(|| format!("unreadable hunk header: {header}"))?;
+        let count: u32 = match numbers.next() {
+            Some(count) => count
+                .parse()
+                .map_err(|_| format!("unreadable hunk header: {header}"))?,
+            None => 1,
+        };
+        lines.extend(start..start + count);
+    }
+    Ok(lines)
+}
+
 /// How a submodule entry reads in a snapshot: the line `git diff` shows for
 /// it. The pointer is all a change holds at a submodule path.
 pub fn submodule_pointer(oid: &str) -> String {
