@@ -1043,6 +1043,12 @@ Write the command on its own line:
 | `@vee waive <days>d <reason>` | Waives the finding on the current head, for 1 to 90 days, and reviews again so the check shows the new verdict. |
 | `@vee help` | Lists the commands. |
 
+With `hosting.min_thread_confidence` set on the base branch, a finding of
+medium or lower that does not block and is less confident than that opens no
+thread; the summary lists and counts those instead. High and critical
+findings always open a thread. Vee reads the value from the base commit,
+never from the pull request.
+
 Write `explain`, `fix`, `dismiss` and `waive` as a reply in the finding's thread, or
 name the finding anywhere: `@vee waive find_0123456789ab 7d accepted for the
 hotfix`.

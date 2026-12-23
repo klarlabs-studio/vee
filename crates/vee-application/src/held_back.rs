@@ -290,25 +290,71 @@ pub(crate) fn below_thread_confidence(
     blocking: &[String],
     min_thread_confidence: Option<u8>,
 ) -> Vec<Finding> {
-    // Red first (#169, part 3): not built yet.
-    let _ = (findings, blocking, min_thread_confidence);
-    Vec::new()
+    let Some(threshold) = min_thread_confidence else {
+        return Vec::new();
+    };
+    findings
+        .iter()
+        .filter(|finding| {
+            matches!(
+                finding.severity,
+                Severity::Medium | Severity::Low | Severity::Info
+            ) && !blocking.contains(&finding.id)
+                && finding
+                    .confidence
+                    .is_some_and(|confidence| confidence < threshold)
+        })
+        .cloned()
+        .collect()
 }
 
 /// `hosting.min_thread_confidence` from the `.vee.yaml` of the trusted base
 /// commit, never the pull request's own; unset when it cannot be read.
 pub(crate) fn base_min_thread_confidence(root: &std::path::Path, base_oid: &str) -> Option<u8> {
-    // Red first (#169, part 3): not built yet.
-    let _ = (root, base_oid);
-    None
+    vee_git::validate_revision(base_oid).ok()?;
+    let bytes = vee_git::read_tree_file(root, base_oid, std::path::Path::new(".vee.yaml"))
+        .ok()
+        .flatten()?;
+    let config: serde_yaml::Value = serde_yaml::from_slice(&bytes).ok()?;
+    let value = config
+        .get("hosting")?
+        .get("min_thread_confidence")?
+        .as_u64()?;
+    u8::try_from(value).ok().filter(|value| *value <= 100)
 }
 
 /// The summary's section listing the findings that opened no thread for
 /// their low confidence, collapsed, with their count (#169).
 pub(crate) fn below_confidence_section(findings: &[Finding], threshold: u8) -> Option<String> {
-    // Red first (#169, part 3): not built yet.
-    let _ = (findings, threshold);
-    None
+    if findings.is_empty() {
+        return None;
+    }
+    let mut text = format!(
+        "<details><summary>{} finding(s) below the thread confidence of {threshold}</summary>\n\nMedium or lower, not blocking, and less confident than `hosting.min_thread_confidence` on the base branch, so they open no thread.\n",
+        findings.len()
+    );
+    for finding in findings {
+        let first_sentence = finding
+            .rationale
+            .split_inclusive(". ")
+            .next()
+            .unwrap_or(&finding.rationale)
+            .trim();
+        let location = format!(
+            "{}:{}",
+            finding.path.as_deref().unwrap_or(""),
+            finding.line.unwrap_or(0)
+        );
+        text.push_str(&format!(
+            "\n- **{}** {} ({}% confident): {}",
+            finding.severity.as_str(),
+            crate::posted_text::code_span(&location),
+            finding.confidence.unwrap_or(0),
+            crate::posted_text::neutralize(first_sentence),
+        ));
+    }
+    text.push_str("\n\n</details>");
+    Some(text)
 }
 
 #[cfg(test)]
