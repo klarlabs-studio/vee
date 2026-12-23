@@ -1087,7 +1087,8 @@ fn the_list_of_unseen_changed_files_is_bounded() {
 /// first; the review runs with the counts and the note (#179, review of #180).
 #[test]
 fn unseen_paths_are_dropped_before_the_review_misses_its_input_budget() {
-    let (calm, _) = review_with_excluded_files(0, 120, Some(1_000_000));
+    // The largest budget a provider may set: measures the request without the list.
+    let (calm, _) = review_with_excluded_files(0, 120, Some(131_072));
     let without_list = calm.unwrap()["context_budget"]["estimated_prompt_tokens"]
         .as_u64()
         .unwrap() as usize;

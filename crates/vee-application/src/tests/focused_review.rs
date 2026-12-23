@@ -128,7 +128,13 @@ fn focused_review_reasons_per_file_then_structures_located_findings() {
     let output = run_focused_review(&input, 32_768, 2_048, &mut |messages, format| {
         calls.push((messages.clone(), format.cloned()));
         let user = messages.last().unwrap()["content"].as_str().unwrap().to_owned();
-        let content = match (format.is_some(), user.contains("domain/lockout_test.go")) {
+        // The file under review, not any mention: a request also names the
+        // changed files it does not show (#179).
+        let content = match (
+            format.is_some(),
+            user.contains("File under review: domain/lockout_test.go")
+                || user.contains("Source of domain/lockout_test.go"),
+        ) {
             (false, false) => "RecordFailure reads, increments and saves without atomicity; concurrent failures lose increments at snap.FailureCount++.".to_owned(),
             (true, false) => serde_json::json!({"schema_version":1,"findings":[
                 {"category":"concurrency","severity":"high","rationale":"Lost increment under concurrent failures.","confidence":70,"path":"other.go","line":1,"quote":"snap.FailureCount++"},
