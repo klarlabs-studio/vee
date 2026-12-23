@@ -3676,10 +3676,12 @@ policy_profiles:
         let unset = ReviewConfig::default();
         assert_eq!(unset.changed_files(), ChangedFilesContext::Diff);
         assert_eq!(unset.max_reference_bytes(), 65_536);
+        assert_eq!(unset.references(), ReferencesContext::Whole);
         let only_whole = ReviewConfig {
             context: Some(ReviewContextConfig {
                 changed_files: Some(ChangedFilesContext::Whole),
                 max_reference_bytes: None,
+                references: None,
             }),
             ..ReviewConfig::default()
         };
@@ -4678,6 +4680,14 @@ impl ReviewConfig {
             .unwrap_or_default()
     }
 
+    /// How impact references are sent; whole files unless configured.
+    pub fn references(&self) -> ReferencesContext {
+        self.context
+            .as_ref()
+            .and_then(|context| context.references)
+            .unwrap_or_default()
+    }
+
     /// The most bytes of impact references a reviewer receives:
     /// [`DEFAULT_MAX_REFERENCE_BYTES`] unless configured. A cap no smaller
     /// than `max_context_bytes` never binds, which is how references shared
@@ -4701,6 +4711,21 @@ pub struct ReviewContextConfig {
     /// each reviewer receives; 64 KiB when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_reference_bytes: Option<usize>,
+    /// How an impact reference is sent; `whole` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub references: Option<ReferencesContext>,
+}
+
+/// How an impact reference (a file the change may affect) reaches a reviewer.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferencesContext {
+    /// The whole file.
+    #[default]
+    Whole,
+    /// Its header, the top-level declaration around each line that uses a
+    /// changed symbol, and a one-line outline of its other declarations.
+    Excerpts,
 }
 
 /// How a changed file reaches a reviewer.

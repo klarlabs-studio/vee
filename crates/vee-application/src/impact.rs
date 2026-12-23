@@ -1087,6 +1087,35 @@ fn declaration_fingerprints(
     lexical_declaration_fingerprints(path, text)
 }
 
+/// The lines that start a declaration, 0-based, with the first symbol each
+/// declares: the same lexical rule as [`lexical_declaration_fingerprints`],
+/// under which a declaration spans to the next declaring line.
+pub(crate) fn declaration_lines(path: &str, text: &str) -> Vec<(usize, String)> {
+    let code = if is_typescript_path(path) {
+        typescript_code_without_comments_and_strings(text)
+    } else if is_python_path(path) {
+        python_code_without_comments_and_strings(text)
+    } else if is_java_path(path) {
+        java_code_without_comments_and_strings(text)
+    } else {
+        text.to_owned()
+    };
+    let top_level = declaration_line_mask(path, &code);
+    code.lines()
+        .zip(top_level)
+        .enumerate()
+        .filter(|(_, (_, top_level))| *top_level)
+        .filter_map(|(index, (line, _))| {
+            let names = if is_java_path(path) {
+                java_line_declared_symbols(line)
+            } else {
+                line_declared_symbol(path, line).into_iter().collect()
+            };
+            names.into_iter().next().map(|name| (index, name))
+        })
+        .collect()
+}
+
 /// Lexical fingerprints: a declaration spans from its declaring line to the
 /// next declaring line, compared with whitespace trimmed.
 pub(crate) fn lexical_declaration_fingerprints(path: &str, text: &str) -> DeclarationFingerprints {
