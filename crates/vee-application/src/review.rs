@@ -407,7 +407,7 @@ pub fn incomplete_causes(result: &ReviewResult) -> Vec<String> {
     if result.status != "incomplete" && result.gate.status != vee_core::GateStatus::Incomplete {
         return Vec::new();
     }
-    let reviewers = result
+    let reviewers: Vec<String> = result
         .reviewer_outcomes
         .iter()
         .filter(|outcome| !outcome.completes_review())
@@ -416,11 +416,18 @@ pub fn incomplete_causes(result: &ReviewResult) -> Vec<String> {
                 "reviewer {} did not complete ({})",
                 outcome.reviewer_id, outcome.status
             )
-        });
+        })
+        .collect();
+    // The general reason gives way to the reviewers that name it, and stays
+    // when none does: no reviewer ran, a planned one is missing, or the run
+    // was cancelled.
+    let named_by_reviewers = !reviewers.is_empty();
     let others = result
         .reasons
         .iter()
-        .filter(|reason| reason.as_str() != vee_core::INCOMPLETE_REVIEW_REASON)
+        .filter(|reason| {
+            !(named_by_reviewers && reason.as_str() == vee_core::INCOMPLETE_REVIEW_REASON)
+        })
         .flat_map(|reason| match reason.strip_prefix(vee_core::MISSING_VERIFICATION_REASON) {
             Some(profiles) => profiles
                 .split(", ")
@@ -432,7 +439,7 @@ pub fn incomplete_causes(result: &ReviewResult) -> Vec<String> {
                 .collect::<Vec<_>>(),
             None => vec![reason.clone()],
         });
-    reviewers.chain(others).collect()
+    reviewers.into_iter().chain(others).collect()
 }
 
 /// Load a persisted review payload and upgrade supported historical schemas for current output.
