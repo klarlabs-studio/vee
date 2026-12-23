@@ -201,11 +201,27 @@ pub(crate) fn validate_provider_task_output(
         .map_err(|_| "provider task output does not match its declared JSON schema".to_string())
 }
 
+/// Severity by who can trigger a defect, in the same words as the
+/// `severity` description of provider-findings-v1 (#154).
+macro_rules! severity_reachability_rule {
+    () => {
+        "Then ask who can trigger the defect, judged by whose code or data it is, not by where it runs: a pull request's code or build, a scanned or reviewed project, a sandboxed program, another tenant or a network peer is an outside party, even on the same machine, and what it can write, change or race keeps the full severity. Rate critical only what such an outside party can trigger, or what happens on a normal path with no attacker. A defect that only someone who already controls this machine or account can trigger, such as through its own git configuration, environment or home directory, or by winning a race against its own processes, is at most high, and medium when that control already gives as much as the defect would."
+    };
+}
+
+/// `severity_reachability_rule!` as a constant, for tests.
+#[cfg(test)]
+pub(crate) const SEVERITY_REACHABILITY_RULE: &str = severity_reachability_rule!();
+
 /// How every reviewer writes and rates a finding. On a public review benchmark,
 /// findings cut to their first claim lost 27% of their false positives, and a
 /// third of the real defects Vee found were rated low, so the rating did not
 /// separate them from noise.
-const FINDING_WRITING_RULES: &str = "Each finding reports one defect. The first sentence states what goes wrong and when, naming the function, variable or condition responsible. Add at most two further sentences of evidence: the input or state that triggers the defect and its consequence. Do not put several defects in one finding, and do not repeat a defect at each place it occurs; report it once at its cause and name the other places. Leave out advice to consider, praise, and summaries of the change. Give a suggestion only for a small fix you are sure of to the finding's own lines.\n\nSet severity by the consequence of the defect, not by your confidence or by the size of the fix: critical for a security breach or for data loss or corruption; high for a wrong result, crash or broken contract on a normal path; medium for one that needs a specific but realistic input, state or timing; low for a defect with a minor effect, such as a misleading message or a wrong log level. A defect that causes wrong behavior is at least medium.";
+const FINDING_WRITING_RULES: &str = concat!(
+    "Each finding reports one defect. The first sentence states what goes wrong and when, naming the function, variable or condition responsible. Add at most two further sentences of evidence: the input or state that triggers the defect and its consequence. Do not put several defects in one finding, and do not repeat a defect at each place it occurs; report it once at its cause and name the other places. Leave out advice to consider, praise, and summaries of the change. Give a suggestion only for a small fix you are sure of to the finding's own lines.\n\nSet severity by the consequence of the defect, not by your confidence or by the size of the fix: critical for a security breach or for data loss or corruption; high for a wrong result, crash or broken contract on a normal path; medium for one that needs a specific but realistic input, state or timing; low for a defect with a minor effect, such as a misleading message or a wrong log level. ",
+    severity_reachability_rule!(),
+    " A defect that causes wrong behavior is at least medium."
+);
 
 /// What every reviewer is told about the request, by adapter. They are part
 /// of the review cache key through [`adapter_prompt_digest`].

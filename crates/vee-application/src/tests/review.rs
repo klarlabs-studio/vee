@@ -49,6 +49,42 @@ fn provider_findings_schema_carries_the_writing_and_severity_rules() {
     assert!(rationale.starts_with("One defect."));
 }
 
+/// Severity weighs who can trigger a defect, judged by whose code or data
+/// it is, not by where it runs; the prompt and the schema say it in the
+/// same words (#154).
+#[test]
+fn the_prompt_and_the_schema_rate_reachability_in_the_same_words() {
+    let prompt = provider_request_prompt(
+        &serde_json::json!({"context_files": []}),
+        "Review the supplied change context.",
+        "review request",
+    )
+    .unwrap();
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../schemas/provider-findings-v1.schema.json"
+    ))
+    .unwrap();
+    let severity = schema["properties"]["findings"]["items"]["properties"]["severity"]
+        ["description"]
+        .as_str()
+        .unwrap();
+    for text in [prompt.as_str(), severity] {
+        assert!(text.contains(SEVERITY_REACHABILITY_RULE), "{text}");
+    }
+    // Outside parties keep the full severity wherever their code runs.
+    for phrase in [
+        "by whose code or data it is, not by where it runs",
+        "a pull request's code or build",
+        "a sandboxed program",
+        "at most high",
+    ] {
+        assert!(SEVERITY_REACHABILITY_RULE.contains(phrase), "{phrase}");
+    }
+    // The rules that were there stay.
+    assert!(prompt.contains("is at least medium"));
+    assert!(severity.contains("is at least medium"));
+}
+
 #[test]
 fn task_prompts_do_not_receive_review_finding_rules() {
     let prompt = provider_request_prompt(
