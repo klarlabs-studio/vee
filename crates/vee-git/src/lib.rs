@@ -85,10 +85,43 @@ pub fn repository_root(path: &Path) -> Result<PathBuf, String> {
 
 pub fn merge_base(path: &Path, base_ref: &str) -> Result<String, String> {
     validate_revision(base_ref)?;
-    let output = git(path, &["merge-base", base_ref, "HEAD"])?;
+    let output = git(path, &["merge-base", base_ref, "HEAD"])
+        .map_err(|error| merge_base_failure(path, base_ref, error))?;
     String::from_utf8(output)
         .map(|value| value.trim().to_string())
         .map_err(|error| error.to_string())
+}
+
+/// Why `git merge-base` found nothing, and what to do about it. A shallow
+/// clone, the default in CI, is the usual cause.
+fn merge_base_failure(path: &Path, base_ref: &str, error: String) -> String {
+    let resolves = |revision: &str| {
+        git(
+            path,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{revision}^{{commit}}"),
+            ],
+        )
+        .is_ok()
+    };
+    if !error.starts_with("git command failed") || !resolves("HEAD") {
+        return error;
+    }
+    if !resolves(base_ref) {
+        return format!("the base {base_ref} is not in this clone: fetch it with git fetch first");
+    }
+    let shallow = git(path, &["rev-parse", "--is-shallow-repository"])
+        .is_ok_and(|output| output.trim_ascii() == b"true");
+    if shallow {
+        format!(
+            "{base_ref} and HEAD have no commit in common in this shallow clone: fetch the history with git fetch --unshallow, or check out with fetch-depth: 0 in actions/checkout"
+        )
+    } else {
+        format!("{base_ref} and HEAD share no history, so there is no merge base to review against")
+    }
 }
 
 /// The merge base of two commits, or `None` when either is not available
@@ -1787,6 +1820,56 @@ mod tests {
 
         let paths: Vec<_> = change.files.iter().map(|file| file.path.as_str()).collect();
         assert_eq!(paths, vec!["new.rs", "tracked.rs"]);
+    }
+
+    /// CI checkouts are shallow by default, so a base fetched at depth 1 has
+    /// no history in common with `HEAD`. The error says so and how to fix it,
+    /// instead of only naming the git command that failed (#161).
+    #[test]
+    fn a_merge_base_missing_from_a_shallow_clone_says_to_fetch_the_history() {
+        let origin = Repo::new();
+        origin.git(&["branch", "base"]);
+        for change in ["fn main() { 1; }\n", "fn main() { 2; }\n"] {
+            fs::write(origin.path().join("tracked.rs"), change).unwrap();
+            origin.git(&["commit", "-qam", "change"]);
+        }
+        let clone = tempfile::tempdir().unwrap();
+        let url = format!("file://{}", origin.path().display());
+        let cloned = Command::new("git")
+            .args(["clone", "-q", "--depth", "1", "--no-single-branch", &url])
+            .arg(clone.path())
+            .status()
+            .unwrap();
+        assert!(cloned.success());
+
+        let error = merge_base(clone.path(), "origin/base").unwrap_err();
+        assert!(error.contains("shallow clone"), "{error}");
+        assert!(error.contains("git fetch --unshallow"), "{error}");
+        assert!(error.contains("fetch-depth: 0"), "{error}");
+
+        let error = merge_base(clone.path(), "origin/missing").unwrap_err();
+        assert!(
+            error.contains("origin/missing is not in this clone"),
+            "{error}"
+        );
+        assert!(error.contains("git fetch"), "{error}");
+    }
+
+    #[test]
+    fn a_base_without_shared_history_is_named_as_such() {
+        let repo = Repo::new();
+        let output = |args: &[&str]| {
+            String::from_utf8(git(repo.path(), args).unwrap())
+                .unwrap()
+                .trim()
+                .to_owned()
+        };
+        let tree = output(&["rev-parse", "HEAD^{tree}"]);
+        let unrelated = output(&["commit-tree", &tree, "-m", "unrelated"]);
+        repo.git(&["branch", "other", &unrelated]);
+
+        let error = merge_base(repo.path(), "other").unwrap_err();
+        assert!(error.contains("share no history"), "{error}");
     }
 
     /// Vee's configuration decides what a review checks, so a committed or
