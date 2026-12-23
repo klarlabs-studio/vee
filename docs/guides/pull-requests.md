@@ -5,6 +5,31 @@ key, and publish a check and one thread per finding. Nothing is hosted by
 Vee, and your code goes only to the model you choose
 ([ADR 0019](../adr/0019-reviews-on-pull-requests-run-in-the-teams-ci.md)).
 
+## What local use and CI need
+
+**Local use** — `vee init`, `vee review`, the `pre-push` hook from `vee hooks
+install`, and the agent plugins — needs only a provider: a model CLI you are
+logged in to, such as Codex or Claude Code, a local model, or a model key.
+It never needs a GitHub token or any permission on the repository, and Vee
+asks for none. `vee doctor` says whether the configured reviewers can run.
+
+**CI** — `vee ci run` from the workflow `vee init --ci github` writes — needs:
+
+- a model key as a repository secret, since CI has no interactive login;
+- `checks: write` for the check, and `pull-requests: write` and
+  `issues: write` for finding threads, the summary and labels;
+- `contents: write` to resolve the thread of a fixed finding: GitHub lets a
+  token resolve a review thread only with it. The generated review job has
+  it, and its checkout keeps no credentials (`persist-credentials: false`),
+  so no later step finds the token on disk; Vee passes the job's token to
+  its own fetches from `origin` in their environment only. Without
+  `contents: write` a fixed finding's thread stays open, and the job log and
+  the check say so.
+
+The workflow for pull requests from forks (`--forks`) keeps `contents: read`:
+it runs with the base's secrets on text anyone can write, so fixed findings'
+threads there stay open until someone resolves them.
+
 ## GitHub
 
 1. In a repository with `.vee.yaml` (run `vee init` first), write the
@@ -118,7 +143,9 @@ history and add the action:
 
 The job needs `checks: write` and `pull-requests: write` permissions.
 GitHub resolves a review thread only for a token that also has
-`contents: write`. Without it, Vee still marks a fixed finding's comment as
+`contents: write`, which the workflow `vee init --ci github` writes gives
+the review job ([what local use and CI need](#what-local-use-and-ci-need)).
+Without it, Vee still marks a fixed finding's comment as
 resolved, leaves the thread open, and lists it under `resolution_refused`
 in its output; the job log gets a warning, and the check's summary says how
 many threads stayed open. A repository that requires resolved conversations
