@@ -803,7 +803,15 @@ def assess_case(args: argparse.Namespace, case: dict[str, Any], repo: Path, labe
             item["incomplete_reason"] = "reviewer_context_manifest_unavailable"
             item["error"] = "Vee output does not include per-reviewer context provenance"
             return item
-        if not completed_reviewers:
+        # A reviewer Vee did not ask (no changed file in its scope, or every
+        # file carried from an earlier review) did not fail: with no other
+        # outcome, the case is judged by its label coverage below.
+        not_asked = {"no_changed_files", "carried"}
+        failed_reviewers = [
+            outcome for outcome in outcomes
+            if isinstance(outcome, dict) and outcome.get("status") not in {"completed", "cached"} | not_asked
+        ]
+        if not completed_reviewers and (failed_reviewers or not outcomes):
             # Distinguish a provider failure (often transient: a usage limit
             # or an outage) from a context-coverage gap.
             item["state"] = "incomplete"
