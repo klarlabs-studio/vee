@@ -673,6 +673,12 @@
         "username": {
           "type": "string",
           "maxLength": 256
+        },
+        "min_thread_confidence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "With it set, a finding of medium or lower that does not block and whose confidence is below this opens no thread on a pull request; the summary lists it instead. Unset by default. In CI it is read from the base branch's .vee.yaml, never from the pull request's."
         }
       }
     },

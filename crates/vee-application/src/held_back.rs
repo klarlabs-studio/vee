@@ -281,6 +281,36 @@ pub(crate) fn summary_section(held_back: &[HeldBack]) -> Option<String> {
     Some(text)
 }
 
+/// The findings that open no thread because their confidence is below
+/// `min_thread_confidence` (#169): medium or lower, not blocking, with a
+/// stated confidence under the threshold. High and critical findings, and a
+/// finding without a confidence, always open a thread.
+pub(crate) fn below_thread_confidence(
+    findings: &[Finding],
+    blocking: &[String],
+    min_thread_confidence: Option<u8>,
+) -> Vec<Finding> {
+    // Red first (#169, part 3): not built yet.
+    let _ = (findings, blocking, min_thread_confidence);
+    Vec::new()
+}
+
+/// `hosting.min_thread_confidence` from the `.vee.yaml` of the trusted base
+/// commit, never the pull request's own; unset when it cannot be read.
+pub(crate) fn base_min_thread_confidence(root: &std::path::Path, base_oid: &str) -> Option<u8> {
+    // Red first (#169, part 3): not built yet.
+    let _ = (root, base_oid);
+    None
+}
+
+/// The summary's section listing the findings that opened no thread for
+/// their low confidence, collapsed, with their count (#169).
+pub(crate) fn below_confidence_section(findings: &[Finding], threshold: u8) -> Option<String> {
+    // Red first (#169, part 3): not built yet.
+    let _ = (findings, threshold);
+    None
+}
+
 #[cfg(test)]
 #[path = "tests/held_back.rs"]
 mod tests;
