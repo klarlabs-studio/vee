@@ -96,6 +96,7 @@ fn reviewer_check(reviewer_id: &str, enabled: bool, required: bool, usable: bool
         usable,
         detail: (!enabled).then(|| "reviewer is disabled".into()),
         problem: None,
+        live: None,
     }
 }
 

@@ -131,6 +131,88 @@ fn init_configures_detected_backend_and_doctor_reports_ready() {
     assert_eq!(fs::read(root.join(".vee.yaml")).unwrap(), original);
 }
 
+/// `vee doctor --live` makes one small real request per provider, so
+/// "ready" means a review can run: a CLI that answers its version but not a
+/// review is not ready (#149).
+#[cfg(unix)]
+#[test]
+fn doctor_live_is_ready_only_when_the_provider_answers_a_review() {
+    use std::os::unix::fs::PermissionsExt;
+    let machine = FakeMachine::with_codex();
+    let repository = machine.repository();
+    let root = repository.path();
+    let initialized = machine.vee(root, &["init", "--output", "json"]);
+    assert!(initialized.status.success());
+
+    // Without --live, no request is made, and the version is enough.
+    let quiet = machine.vee(root, &["doctor", "--output", "json"]);
+    assert_eq!(quiet.status.code(), Some(0));
+    let quiet: serde_json::Value = serde_json::from_slice(&quiet.stdout).unwrap();
+    assert!(quiet["reviewers"][0].get("live").is_none(), "{quiet:#}");
+
+    // This Codex answers every call with its version, never with a review.
+    let refused = machine.vee(root, &["doctor", "--live", "--output", "json"]);
+    let diagnosis: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(refused.status.code(), Some(2), "{diagnosis:#}");
+    assert_eq!(diagnosis["ready"], false);
+    let correctness = diagnosis["reviewers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|reviewer| reviewer["reviewer_id"] == "correctness")
+        .unwrap();
+    assert_eq!(correctness["usable"], false);
+    assert!(
+        correctness["problem"]
+            .as_str()
+            .unwrap()
+            .contains("live request failed"),
+        "{diagnosis:#}"
+    );
+    // The reviewer entries, `live` included, follow doctor-report-v1.
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/doctor-report-v1.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::validator_for(&schema["properties"]["reviewers"]).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(&diagnosis["reviewers"])
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+
+    // A Codex that answers a review with a valid findings object.
+    let codex = machine.bin.join("codex");
+    fs::write(
+        &codex,
+        "#!/bin/sh
+if [ \"$1\" = --version ]; then echo 'codex-cli 9.9.9'; exit 0; fi
+cat >/dev/null
+printf '%s\\n' '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"{\\\"schema_version\\\":1,\\\"findings\\\":[]}\"}}' '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    let answered = machine.vee(root, &["doctor", "--live", "--output", "json"]);
+    let diagnosis: serde_json::Value = serde_json::from_slice(&answered.stdout).unwrap();
+    assert_eq!(
+        answered.status.code(),
+        Some(0),
+        "{diagnosis:#}\n{}",
+        String::from_utf8_lossy(&answered.stderr)
+    );
+    assert_eq!(diagnosis["ready"], true);
+    let correctness = diagnosis["reviewers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|reviewer| reviewer["reviewer_id"] == "correctness")
+        .unwrap();
+    assert!(
+        correctness["live"].as_str().unwrap().contains("answered"),
+        "{diagnosis:#}"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn init_without_any_backend_explains_options_and_writes_nothing() {

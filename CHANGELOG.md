@@ -16,6 +16,11 @@ change configuration and output contracts.
   scoped to the remote's URL. A failure to fetch signed reviews is now a
   warning instead of a silently skipped reuse. The `--forks` workflow keeps
   `contents: read`, and says what that costs (#148).
+- `vee doctor --live` sends each configured provider one small real review
+  request (a one-line sample and the reviewer's instructions) and is ready
+  only when the answer is a valid review, so "ready" means a review can
+  run. It is opt-in, because it uses the provider's quota or key, and says
+  so when it starts (#149).
 
 ### Fixes
 
