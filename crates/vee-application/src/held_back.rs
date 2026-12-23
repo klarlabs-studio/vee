@@ -260,13 +260,19 @@ pub(crate) fn summary_section(held_back: &[HeldBack]) -> Option<String> {
             .next()
             .unwrap_or(&finding.rationale)
             .trim();
-        text.push_str(&format!(
-            "\n- **{}** `{}:{}`: {} (leans on the dismissal of `{}` by {}: {})",
-            finding.severity.as_str(),
+        // The path and the finding ID come from the pull request: one code
+        // span each, on one line, so neither can reach Vee's record below.
+        let location = format!(
+            "{}:{}",
             finding.path.as_deref().unwrap_or(""),
-            finding.line.unwrap_or(0),
+            finding.line.unwrap_or(0)
+        );
+        text.push_str(&format!(
+            "\n- **{}** {}: {} (leans on the dismissal of {} by {}: {})",
+            finding.severity.as_str(),
+            crate::posted_text::code_span(&location),
             crate::posted_text::neutralize(first_sentence),
-            item.dismissed_finding_id,
+            crate::posted_text::code_span(&item.dismissed_finding_id),
             crate::posted_text::neutralize(&item.dismissed_by),
             crate::posted_text::neutralize(&item.reason),
         ));
