@@ -163,6 +163,13 @@
                   "items": {
                     "type": "string"
                   }
+                },
+                "diff_reviewer_ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Completed reviewers that got the labeled file as a bounded diff whose hunks contain every labeled line."
                 }
               },
               "additionalProperties": false
@@ -569,6 +576,13 @@
             "items": {
               "type": "string"
             }
+          },
+          "diff_reviewer_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Completed reviewers that got the labeled file as a bounded diff whose hunks contain every labeled line."
           }
         },
         "additionalProperties": false

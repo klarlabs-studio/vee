@@ -421,8 +421,10 @@ can omit changed files. Vee now emits an additive `reviewer_context` manifest
 with per-reviewer changed paths, context roles, full-source/diff/metadata-only
 status, filter or budget omissions, and digests of supplied context artifacts.
 The benchmark counts a label only when at least one completed reviewer received
-its file in full; missing provenance or filtered/partial labeled files make the
-case incomplete instead of distorting recall. The manifest contains paths and
+its file in full, or as a bounded diff whose hunks (40 lines of context, as Vee
+sends) contain every labeled line (`diff_reviewer_ids`); missing provenance,
+filtered labeled files, or a diff that leaves labeled lines out make the case
+incomplete instead of distorting recall. The manifest contains paths and
 digests rather than source text and remains local with the review report.
 
 The runner accepts repeatable `--scope-language` declarations for Go, Rust,

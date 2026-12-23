@@ -21,6 +21,11 @@ change configuration and output contracts.
   upgrade every saved review counts as made under another configuration
   once: a gate re-check reports it stale, and its findings are not carried
   into the next review. Review again to refresh them (#164).
+- The historical-review benchmark counts a labeled file as supplied when a
+  reviewer got it as a bounded diff whose hunks contain every labeled line,
+  not only when it got the whole file, and reports such reviewers in the
+  new `diff_reviewer_ids` of `historical-review-report-v1`. Without this,
+  every case came out incomplete under the new default (#164).
 
 - `review.context.changed_files` (`whole`, `head_and_diff` or `diff`) and
   `review.context.max_reference_bytes` choose how much of a change and its
