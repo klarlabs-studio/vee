@@ -16,6 +16,13 @@ change configuration and output contracts.
   git configuration or a race against its own processes, is at most high
   (#154).
 
+### Fixes
+
+- The lock file moves off yanked releases: serde, serde_core and
+  serde_derive 1.0.229 to 1.0.230, and pin-project-lite 0.2.17 to 0.2.19,
+  which fixes a soundness bug in its macro. No advisory is published for
+  either.
+
 ## 0.2.0-alpha.6 — 2026-12-23
 
 A sixth alpha of 0.2.0. Reviews with Codex work, and every OpenAI-compatible
