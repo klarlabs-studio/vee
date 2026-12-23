@@ -2058,6 +2058,51 @@ mod tests {
             .is_some());
     }
 
+    /// The main repository's store is found only through Git's own files,
+    /// and only when they agree: a worktree whose `commondir` points at a
+    /// directory that is not a Git directory, or at another repository
+    /// that does not list it, keeps its own `.vee` instead of writing
+    /// anywhere else (review of #182).
+    #[test]
+    fn a_worktree_whose_commondir_points_elsewhere_keeps_its_own_store() {
+        let directory = tempfile::tempdir().unwrap();
+        let main = directory.path().join("main");
+        let linked = directory.path().join("linked");
+        let other = directory.path().join("other");
+        let plain = directory.path().join("plain/.git");
+        for repository in [&main, &other] {
+            std::fs::create_dir(repository).unwrap();
+            git(repository, &["init", "-q"]);
+        }
+        std::fs::write(main.join("a.txt"), "a\n").unwrap();
+        git(&main, &["add", "."]);
+        git(&main, &["commit", "-qm", "initial"]);
+        git(&main, &["worktree", "add", "-q", linked.to_str().unwrap()]);
+        std::fs::create_dir_all(&plain).unwrap();
+        let pointer = std::fs::read_to_string(linked.join(".git")).unwrap();
+        let git_dir = PathBuf::from(pointer.trim().strip_prefix("gitdir:").unwrap().trim());
+        let git_dir = if git_dir.is_absolute() {
+            git_dir
+        } else {
+            linked.join(git_dir)
+        };
+
+        for target in [plain.clone(), other.join(".git")] {
+            std::fs::write(git_dir.join("commondir"), format!("{}\n", target.display())).unwrap();
+            assert_eq!(
+                SqliteRepositoryStores::store_path(&linked).unwrap(),
+                linked.join(".vee/vee.sqlite"),
+                "{}",
+                target.display()
+            );
+            SqliteRepositoryStores.open(&linked).unwrap();
+            assert!(
+                !target.join("vee").exists() && !target.parent().unwrap().join(".vee").exists()
+            );
+        }
+        assert!(linked.join(".vee/vee.sqlite").is_file());
+    }
+
     /// Reviews in several worktrees share one store, so a writer waits for
     /// another instead of failing with "database is locked" (#165).
     #[test]
