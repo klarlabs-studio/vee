@@ -93,6 +93,9 @@ fn the_prompt_and_the_schema_rate_reachability_in_the_same_words() {
     ] {
         assert!(SEVERITY_REACHABILITY_RULE.contains(phrase), "{phrase}");
     }
+    // A reviewer rates lower but never keeps a defect to itself: leaving
+    // a finding out is the gate's or the user's choice (#173).
+    assert!(!SEVERITY_REACHABILITY_RULE.contains("leave it out"));
     // The rules that were there stay.
     assert!(prompt.contains("is at least medium"));
     assert!(severity.contains("is at least medium"));
