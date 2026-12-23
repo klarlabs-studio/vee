@@ -297,27 +297,76 @@ pub(crate) fn verify_in_base_claims(
     change_set: &vee_core::ChangeSet,
     findings: &mut [Finding],
 ) {
-    // Red first (#169, part 4): not built yet.
-    let _ = (root, change_set, findings);
-
+    for finding in findings {
+        let Some(vee_core::KnownFinding::InBase { quote }) = &finding.known else {
+            continue;
+        };
+        let wanted = normalized(quote);
+        let in_base = !wanted.is_empty()
+            && finding.path.as_deref().is_some_and(|path| {
+                vee_git::read_snapshot_base_file(root, change_set, std::path::Path::new(path))
+                    .ok()
+                    .flatten()
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .is_some_and(|base| base.lines().any(|line| normalized(line) == wanted))
+            });
+        if !in_base {
+            finding.known = None;
+        }
+    }
 }
 
 /// The findings the base branch has too, as Vee verified: medium or lower
 /// and not blocking, so they open no thread (#169).
 pub(crate) fn in_base(findings: &[Finding], blocking: &[String]) -> Vec<Finding> {
-    // Red first (#169, part 4): not built yet.
-    let _ = (findings, blocking);
-    Vec::new()
-
+    findings
+        .iter()
+        .filter(|finding| {
+            matches!(
+                finding.severity,
+                Severity::Medium | Severity::Low | Severity::Info
+            ) && !blocking.contains(&finding.id)
+                && matches!(finding.known, Some(vee_core::KnownFinding::InBase { .. }))
+        })
+        .cloned()
+        .collect()
 }
 
 /// The summary's section listing the findings the base has too, collapsed,
 /// each with the base line it quotes (#169).
 pub(crate) fn in_base_section(findings: &[Finding]) -> Option<String> {
-    // Red first (#169, part 4): not built yet.
-    let _ = findings;
-    None
-
+    if findings.is_empty() {
+        return None;
+    }
+    let mut text = format!(
+        "<details><summary>{} finding(s) the base branch has too</summary>\n\nThe same defect is in the base version of the file, so this change did not bring it. Medium or lower and not blocking, so they open no thread.\n",
+        findings.len()
+    );
+    for finding in findings {
+        let Some(vee_core::KnownFinding::InBase { quote }) = &finding.known else {
+            continue;
+        };
+        let first_sentence = finding
+            .rationale
+            .split_inclusive(". ")
+            .next()
+            .unwrap_or(&finding.rationale)
+            .trim();
+        let location = format!(
+            "{}:{}",
+            finding.path.as_deref().unwrap_or(""),
+            finding.line.unwrap_or(0)
+        );
+        text.push_str(&format!(
+            "\n- **{}** {}: {} (in the base: {})",
+            finding.severity.as_str(),
+            crate::posted_text::code_span(&location),
+            crate::posted_text::neutralize(first_sentence),
+            crate::posted_text::code_span(quote),
+        ));
+    }
+    text.push_str("\n\n</details>");
+    Some(text)
 }
 
 /// The findings the pull request's own text names as known limits (#169):

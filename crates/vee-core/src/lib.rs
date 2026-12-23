@@ -1163,7 +1163,7 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
     };
     let meets_blocking_policy = |f: &Finding| {
         !f.advisory
-            && (true || !in_base_below_high(f))
+            && !in_base_below_high(f)
             && f.meets_sample_quorum()
             && (policy.blocks_at(&policy.block_severities, f)
                 && f.confidence.unwrap_or(0) >= policy.minimum_confidence
