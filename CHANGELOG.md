@@ -49,6 +49,12 @@ change configuration and output contracts.
 
 ### Fixes
 
+- A review that covered no changed file says so in its last line, so it
+  never reads as a passed review. A bare `vee review` covers uncommitted work
+  only; on a branch with a clean tree it reviewed nothing and looked like a
+  pass. Its last line now also names `--base` for a branch's commits. Exit
+  codes and the JSON document are unchanged; with `--output json` the line
+  goes to stderr (#175).
 - A review against `--base` that finds no merge base says why and what to
   do, instead of only naming the failed git command. In a shallow clone,
   which CI checks out by default, it says to fetch the history with
