@@ -282,6 +282,10 @@ const CARRIED_REVIEWER_STATUS: &str = "carried";
 /// The outcome of a reviewer that was not asked, because its include and
 /// exclude leave it no changed file: the request would hold nothing to
 /// review. It did not pass anything; it had nothing to look at.
+/// The most changed files a reviewer is told it does not see (#179); the
+/// rest are counted.
+const MAX_CHANGED_FILES_NOT_SHOWN: usize = 200;
+
 pub(crate) const NO_CHANGED_FILES_STATUS: &str = "no_changed_files";
 
 impl ReviewerOutcome {
@@ -1107,10 +1111,19 @@ pub fn run_review_with_provider_and_selection_context(
             .filter(|file| file.get("context_role").is_none())
             .filter_map(|file| file.get("path").and_then(serde_json::Value::as_str))
             .collect::<std::collections::BTreeSet<_>>();
-        let changed_files_not_shown = change_set
+        let unseen_files = change_set
             .files
             .iter()
             .filter(|file| !shown_changed_paths.contains(file.path.as_str()))
+            .collect::<Vec<_>>();
+        // Bounded, so a very large change cannot crowd the review out; the
+        // rest are counted.
+        let changed_files_not_shown_omitted = unseen_files
+            .len()
+            .saturating_sub(MAX_CHANGED_FILES_NOT_SHOWN);
+        let changed_files_not_shown = unseen_files
+            .into_iter()
+            .take(MAX_CHANGED_FILES_NOT_SHOWN)
             .map(|file| {
                 let reason = if !review_path_is_included(&file.path, &config.review) {
                     "excluded by the repository's review filter"
@@ -1121,7 +1134,12 @@ pub fn run_review_with_provider_and_selection_context(
                 } else {
                     "left out by a context limit"
                 };
-                serde_json::json!({"path": file.path, "reason": reason})
+                // Paths are repository text, untrusted like every other path.
+                serde_json::json!({
+                    "path": file.path,
+                    "reason": reason,
+                    "classification": "untrusted_repository_source",
+                })
             })
             .collect::<Vec<_>>();
         let mut request_payload = serde_json::json!({
@@ -1149,6 +1167,10 @@ pub fn run_review_with_provider_and_selection_context(
         if !changed_files_not_shown.is_empty() {
             request_payload["changed_files_not_shown"] =
                 serde_json::Value::Array(changed_files_not_shown);
+            if changed_files_not_shown_omitted > 0 {
+                request_payload["changed_files_not_shown_omitted_count"] =
+                    serde_json::json!(changed_files_not_shown_omitted);
+            }
             request_payload["changed_files_not_shown_note"] = serde_json::Value::String(
                 "These files are part of the same change but are not shown to you. Their absence from your context is not evidence that something is missing, unchanged or unfinished in them; do not report anything about them.".into(),
             );
