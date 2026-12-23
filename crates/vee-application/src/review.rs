@@ -70,6 +70,10 @@ pub struct ReviewResult {
     /// from reviews saved before it was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_runs: Option<u32>,
+    /// How long each stage of the review took (#164). Absent from reviews
+    /// saved before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage_timings: Option<StageTimings>,
     /// Digest of the repository standards reviewers received (ADR 0028);
     /// absent when they received none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,6 +135,89 @@ pub struct ReviewerFindingReport {
     pub severity: Severity,
     pub confidence: Option<u8>,
     pub rationale: String,
+}
+
+/// Wall-clock milliseconds of a review's stages, from the start of the review
+/// to its result; the snapshot capture before it and the store write after
+/// it are not counted. The stages add up to `total_ms`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StageTimings {
+    pub total_ms: u64,
+    /// Asking each provider for its version, before any review request.
+    pub provider_version_probes_ms: u64,
+    /// Finding the files a change may affect (impact references).
+    pub impact_analysis_ms: u64,
+    /// Building each reviewer's request: instructions, sources, diffs,
+    /// references, and looking up cached answers.
+    pub context_ms: u64,
+    /// The provider runs, from the first start to the last end.
+    pub providers_ms: u64,
+    /// Merging samples, checking findings and evidence, and the gate.
+    pub after_providers_ms: u64,
+    /// Everything else: reviewer selection, configuration digests, rules
+    /// and standards.
+    pub other_ms: u64,
+}
+
+/// Marks taken during a review, turned into [`StageTimings`] at its end.
+struct StageClock {
+    started: std::time::Instant,
+    probes: std::time::Duration,
+    impact: std::time::Duration,
+    context_started: Option<std::time::Instant>,
+    providers_started: Option<std::time::Instant>,
+    providers_ended: Option<std::time::Instant>,
+}
+
+impl StageClock {
+    fn start() -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            probes: std::time::Duration::ZERO,
+            impact: std::time::Duration::ZERO,
+            context_started: None,
+            providers_started: None,
+            providers_ended: None,
+        }
+    }
+
+    fn timed<T>(slot: &mut std::time::Duration, work: impl FnOnce() -> T) -> T {
+        let started = std::time::Instant::now();
+        let value = work();
+        *slot += started.elapsed();
+        value
+    }
+
+    fn finish(&self) -> StageTimings {
+        let now = std::time::Instant::now();
+        let ms =
+            |duration: std::time::Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
+        let between =
+            |from: Option<std::time::Instant>, to: Option<std::time::Instant>| match (from, to) {
+                (Some(from), Some(to)) => ms(to.saturating_duration_since(from)),
+                _ => 0,
+            };
+        let total_ms = ms(now.saturating_duration_since(self.started));
+        let provider_version_probes_ms = ms(self.probes);
+        let impact_analysis_ms = ms(self.impact);
+        let context_ms = between(self.context_started, self.providers_started);
+        let providers_ms = between(self.providers_started, self.providers_ended);
+        let after_providers_ms = between(self.providers_ended, Some(now));
+        let named = provider_version_probes_ms
+            + impact_analysis_ms
+            + context_ms
+            + providers_ms
+            + after_providers_ms;
+        StageTimings {
+            total_ms: total_ms.max(named),
+            provider_version_probes_ms,
+            impact_analysis_ms,
+            context_ms,
+            providers_ms,
+            after_providers_ms,
+            other_ms: total_ms.saturating_sub(named),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -394,6 +481,7 @@ pub fn run_review_with_provider_and_selection_context(
         linked_items,
         documentation_pages,
     } = options;
+    let mut clock = StageClock::start();
     let snapshot = change_set.digest.clone();
     if let Some(work_item) = work_item.as_ref() {
         work_item.validate()?;
@@ -410,8 +498,9 @@ pub fn run_review_with_provider_and_selection_context(
         &operator_pins,
         &crate::vertex_token::operator_env_is_set,
     )?;
-    let provider_versions =
-        capture_provider_versions(config, root, &selected_reviewers, cancellation);
+    let provider_versions = StageClock::timed(&mut clock.probes, || {
+        capture_provider_versions(config, root, &selected_reviewers, cancellation)
+    });
     let active_approvals = active_rule_approvals(&*store)?;
     let base_config_digest = effective_review_config_digest_with_provider_versions(
         config,
@@ -508,7 +597,8 @@ pub fn run_review_with_provider_and_selection_context(
         applicable_rule_guidance(&active_approvals, &config.pack_rules, &change_set.files)?;
     // Impact is computed from the immutable snapshot and is used only to select
     // bounded source context. Its inferred edges are explicitly labeled below.
-    let impact_context = analyze_impact(root, &change_set);
+    let impact_context = StageClock::timed(&mut clock.impact, || analyze_impact(root, &change_set));
+    clock.context_started = Some(std::time::Instant::now());
     let mut findings_by_reviewer = vec![Vec::new(); enabled_reviewers.len()];
     let mut reviewer_outcomes: Vec<Option<ReviewerOutcome>> = vec![None; enabled_reviewers.len()];
     let mut reviewer_context = Vec::with_capacity(enabled_reviewers.len());
@@ -1342,6 +1432,7 @@ pub fn run_review_with_provider_and_selection_context(
     let mut sample_findings: Vec<Vec<Vec<vee_core::Finding>>> =
         vec![Vec::new(); enabled_reviewers.len()];
     progress.report();
+    clock.providers_started = Some(std::time::Instant::now());
     let executed = execute_prepared_reviewers(
         &pending,
         provider_adapter,
@@ -1350,6 +1441,7 @@ pub fn run_review_with_provider_and_selection_context(
         cancellation,
         &|position, succeeded| progress.mark_finished(pending_indexes[position], succeeded),
     );
+    clock.providers_ended = Some(std::time::Instant::now());
     // A run the executor never started, because of cancellation, is `None`.
     let model_runs = executed.iter().filter(|result| result.is_some()).count();
     let mut sample_runs = prepared
@@ -1907,6 +1999,7 @@ pub fn run_review_with_provider_and_selection_context(
         work_item_token_env,
         carried: carried_summary,
         model_runs: Some(u32::try_from(model_runs).unwrap_or(u32::MAX)),
+        stage_timings: Some(clock.finish()),
         standards_digest,
     };
     let payload = serde_json::to_string(&result).map_err(|error| error.to_string())?;

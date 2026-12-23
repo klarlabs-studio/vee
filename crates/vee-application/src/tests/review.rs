@@ -467,6 +467,7 @@ fn legacy_review_without_policy_findings_falls_back_to_display_findings() {
         standards_digest: None,
         carried: None,
         model_runs: None,
+        stage_timings: None,
         schema_version: 2,
         review_id: "rev_legacy".into(),
         snapshot_id: "snapshot".into(),
@@ -2492,6 +2493,98 @@ fn a_reviewer_without_a_changed_file_in_scope_is_not_asked() {
         0,
         "a reviewer that was not asked was sent no standards"
     );
+}
+
+/// Where a review's time goes before, during and after the provider runs
+/// (#164): Vee's own seconds count against every user, whatever the
+/// provider.
+#[test]
+fn a_review_records_how_long_each_stage_took() {
+    struct SlowProvider;
+    impl ReviewProvider for SlowProvider {
+        fn execute(
+            &self,
+            _request: &ProviderRequest,
+            _cancellation: Option<&tokio_util::sync::CancellationToken>,
+        ) -> Result<ProviderResult, String> {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+            Ok(ProviderResult {
+                stdout: br#"{"schema_version":1,"findings":[]}"#.to_vec(),
+                stderr: Vec::new(),
+                exit_code: Some(0),
+                usage: None,
+            })
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    std::fs::write(root.join("lib.rs"), "pub fn value() -> u8 { 1 }\n").unwrap();
+    std::fs::write(root.join("r.md"), "Review.\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+    std::fs::write(root.join("lib.rs"), "pub fn value() -> u8 { 2 }\n").unwrap();
+    std::fs::write(
+        root.join(".vee.yaml"),
+        "version: 1\nproviders:\n  fake: { kind: cli, executable: fake }\nreviewers:\n  correctness: { provider: fake, instructions_file: r.md }\n",
+    )
+    .unwrap();
+    let config = RepositoryConfig::load(&root.join(".vee.yaml")).unwrap();
+    let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
+    std::fs::create_dir_all(root.join(".vee")).unwrap();
+    let mut store = ReviewStore::open(&root.join(".vee/vee.sqlite")).unwrap();
+
+    let review = run_review_with_provider_and_selection_context(
+        root,
+        snapshot,
+        &config,
+        &mut store,
+        ReviewRunOptions {
+            provider_adapter: &SlowProvider,
+            requested_reviewers: None,
+            cancellation: None,
+            work_item: None,
+            work_item_token_env: None,
+            progress: None,
+            carried: None,
+            pull_request_history: None,
+            linked_items: Vec::new(),
+            documentation_pages: Vec::new(),
+        },
+    )
+    .unwrap();
+
+    let timings = serde_json::to_value(&review).unwrap()["stage_timings"].clone();
+    let stage = |name: &str| {
+        timings[name]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{name}: {timings}"))
+    };
+    assert!(stage("providers_ms") >= 60, "{timings}");
+    let named = [
+        "provider_version_probes_ms",
+        "impact_analysis_ms",
+        "context_ms",
+        "providers_ms",
+        "after_providers_ms",
+        "other_ms",
+    ]
+    .iter()
+    .map(|name| stage(name))
+    .sum::<u64>();
+    assert_eq!(named, stage("total_ms"), "{timings}");
 }
 
 /// After a provider reports a usage or rate limit, its runs that have not

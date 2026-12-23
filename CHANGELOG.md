@@ -15,6 +15,12 @@ change configuration and output contracts.
   run. Such a reviewer's outcome is `no_changed_files`, shown neutrally and
   never as passed; for `required_reviewers` it counts as done, like a
   carried reviewer.
+- The review JSON says how long each stage took, in `stage_timings`:
+  provider version probes, impact analysis, building the requests, the
+  provider runs, and the work after them. With an instant provider, a
+  review of a small change took 8 to 26 s before any model answered; the
+  stages show where (#164). The field is additive to `review-output-v2`,
+  as `model_runs` was in #155.
 - The review JSON says where a reviewer's time and input go. Each outcome
   lists its provider runs under `samples`, with start, duration and usage,
   so samples that ran at the same time show as such; `input_parts` splits
