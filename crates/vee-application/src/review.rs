@@ -1100,6 +1100,30 @@ pub fn run_review_with_provider_and_selection_context(
                 "classification": "untrusted_external_requirements_context",
             })
         });
+        // Changed files of this change that this reviewer does not get, and
+        // why, so it never takes the part it sees for the whole (#179).
+        let shown_changed_paths = context_files
+            .iter()
+            .filter(|file| file.get("context_role").is_none())
+            .filter_map(|file| file.get("path").and_then(serde_json::Value::as_str))
+            .collect::<std::collections::BTreeSet<_>>();
+        let changed_files_not_shown = change_set
+            .files
+            .iter()
+            .filter(|file| !shown_changed_paths.contains(file.path.as_str()))
+            .map(|file| {
+                let reason = if !review_path_is_included(&file.path, &config.review) {
+                    "excluded by the repository's review filter"
+                } else if !reviewer_path_is_included(&file.path, reviewer) {
+                    "outside this reviewer's include and exclude"
+                } else if carried_paths.contains(&file.path) {
+                    "carried unchanged from an earlier review"
+                } else {
+                    "left out by a context limit"
+                };
+                serde_json::json!({"path": file.path, "reason": reason})
+            })
+            .collect::<Vec<_>>();
         let mut request_payload = serde_json::json!({
             "schema_version":1,
             "output_schema_version":1,
@@ -1122,6 +1146,13 @@ pub fn run_review_with_provider_and_selection_context(
             "context_files":context_files,
             "work_item_context":work_item_context,
         });
+        if !changed_files_not_shown.is_empty() {
+            request_payload["changed_files_not_shown"] =
+                serde_json::Value::Array(changed_files_not_shown);
+            request_payload["changed_files_not_shown_note"] = serde_json::Value::String(
+                "These files are part of the same change but are not shown to you. Their absence from your context is not evidence that something is missing, unchanged or unfinished in them; do not report anything about them.".into(),
+            );
+        }
         if !reviewer.web_search {
             // Only reviewers that can search cite web pages (ADR 0054).
             if let Some(properties) = request_payload

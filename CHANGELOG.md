@@ -49,6 +49,12 @@ change configuration and output contracts.
 
 ### Fixes
 
+- A reviewer that sees only part of a change is told which changed files
+  it does not see, and why: outside its include and exclude, excluded by
+  the repository's review filter, carried from an earlier review, or left
+  out by a context limit. A note says their absence is not evidence that
+  anything is missing there. A reviewer scoped to one crate had reported a
+  change as missing that was in another crate's file (#179).
 - A review that covered no changed file says so in its last line, so it
   never reads as a passed review. A bare `vee review` covers uncommitted work
   only; on a branch with a clean tree it reviewed nothing and looked like a
