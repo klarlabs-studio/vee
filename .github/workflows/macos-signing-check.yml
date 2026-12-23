@@ -1,0 +1,49 @@
+# Checks the macOS signing secrets before a final release (#135): reports the
+# certificate's name, SHA-1 and expiry date and whether CODESIGN_IDENTITY
+# matches it, signs a test binary with it in a temporary keychain, and has
+# Apple notarize that binary with scripts/notarize-macos.py, the release's own
+# notarization step. It publishes nothing and keeps no artifact.
+#
+# Start it by hand from main, and only with the owner's agreement: it uses the
+# signing certificate and the App Store Connect key.
+name: macOS signing check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-signing-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Refuse any ref but main
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::the signing check runs only from main, not $GITHUB_REF"
+            exit 1
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Check the certificate and sign a test binary
+        env:
+          CODESIGN_CERTIFICATE: ${{ secrets.CODESIGN_CERTIFICATE }}
+          CODESIGN_CERTIFICATE_PASSWORD: ${{ secrets.CODESIGN_CERTIFICATE_PASSWORD }}
+          CODESIGN_IDENTITY: ${{ secrets.CODESIGN_IDENTITY }}
+        run: python3 scripts/macos-signing-check.py prepare --work "$RUNNER_TEMP/macos-signing-check"
+      - name: Notarize the test binary
+        env:
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: python3 scripts/notarize-macos.py --directory "$RUNNER_TEMP/macos-signing-check/archives"
+      - name: Delete the temporary keychain
+        if: always()
+        run: python3 scripts/macos-signing-check.py cleanup --work "$RUNNER_TEMP/macos-signing-check"
