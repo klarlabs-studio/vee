@@ -8,6 +8,14 @@ change configuration and output contracts.
 
 ### Changes
 
+- `review.context.changed_files` (`whole`, `head_and_diff` or `diff`) and
+  `review.context.max_reference_bytes` choose how much of a change and its
+  surroundings reviewers receive. Today a changed file goes in whole, before
+  and after the change, and impact references fill the context budget,
+  which keeps a review's input near the budget whatever the change's size.
+  Both settings are off by default until a benchmark shows they keep the
+  same real findings (#164).
+
 - Severity also weighs who can trigger a defect, judged by whose code or
   data it is rather than where it runs. What a pull request's code or
   build, a scanned project or a sandboxed program can reach keeps the full

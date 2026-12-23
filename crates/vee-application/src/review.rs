@@ -689,9 +689,12 @@ pub fn run_review_with_provider_and_selection_context(
                 ChangedContext::Text { cost, .. } => cost.full.map(|full| sum.saturating_add(full)),
                 ChangedContext::Settled(_) => Some(sum),
             });
-        if all_full_bytes.is_none_or(|bytes| bytes > config.review.max_context_bytes) {
-            // Full contents cannot all fit: build every text file's diff so
-            // allocation can reserve them first.
+        let changed_files_context = config.review.changed_files();
+        if changed_files_context != vee_core::ChangedFilesContext::Whole
+            || all_full_bytes.is_none_or(|bytes| bytes > config.review.max_context_bytes)
+        {
+            // Full contents cannot all fit, or are not wanted: build every
+            // text file's diff so allocation can reserve them first.
             for entry in &mut changed {
                 if let ChangedContext::Text {
                     path, cost, diff, ..
@@ -706,6 +709,17 @@ pub fn run_review_with_provider_and_selection_context(
                         config.review.max_context_file_bytes,
                     )?;
                     cost.diff = diff.as_ref().map(String::len);
+                    // What "full" means under the configured context: both
+                    // versions, the current one with the diff, or nothing.
+                    cost.full = match changed_files_context {
+                        vee_core::ChangedFilesContext::Whole => cost.full,
+                        vee_core::ChangedFilesContext::HeadAndDiff => source
+                            .as_ref()
+                            .zip(cost.diff)
+                            .map(|(source, diff)| source.len() + diff)
+                            .filter(|bytes| *bytes <= config.review.max_context_file_bytes),
+                        vee_core::ChangedFilesContext::Diff => None,
+                    };
                 }
             }
         }
@@ -752,7 +766,11 @@ pub fn run_review_with_provider_and_selection_context(
                         .transpose()
                         .map_err(|_| format!("changed file {path} is no longer UTF-8"))?;
                     context_bytes += cost.full.unwrap_or(0);
-                    serde_json::json!({"path":path,"base_content":base,"content":source,"changed_line_ranges":changed_line_ranges,"truncated":false,"classification":"untrusted_repository_source"})
+                    if changed_files_context == vee_core::ChangedFilesContext::HeadAndDiff {
+                        serde_json::json!({"path":path,"base_content":null,"content":source,"changed_line_ranges":changed_line_ranges,"diff":diff,"note":"current contents with a bounded unified diff (40 lines of surrounding context) in place of the contents before the change","truncated":false,"classification":"untrusted_repository_source"})
+                    } else {
+                        serde_json::json!({"path":path,"base_content":base,"content":source,"changed_line_ranges":changed_line_ranges,"truncated":false,"classification":"untrusted_repository_source"})
+                    }
                 }
                 crate::context_budget::ContextChoice::Diff => {
                     context_bytes += cost.diff.unwrap_or(0);
@@ -790,6 +808,7 @@ pub fn run_review_with_provider_and_selection_context(
         let omitted_context_files = omissions.count();
         let mut impact_context_count = 0usize;
         let mut omitted_impact_context_count = 0usize;
+        let mut impact_context_bytes = 0usize;
         let reviewer_changed_paths = change_set
             .files
             .iter()
@@ -844,6 +863,9 @@ pub fn run_review_with_provider_and_selection_context(
                     if bytes.len() > config.review.max_context_file_bytes
                         || context_bytes.saturating_add(bytes.len())
                             > config.review.max_context_bytes
+                        || config.review.max_reference_bytes().is_some_and(|limit| {
+                            impact_context_bytes.saturating_add(bytes.len()) > limit
+                        })
                     {
                         omitted_impact_context_count += 1;
                         continue;
@@ -867,6 +889,7 @@ pub fn run_review_with_provider_and_selection_context(
                         })
                         .collect();
                     context_bytes += bytes.len();
+                    impact_context_bytes += bytes.len();
                     context_files.push(serde_json::json!({
                         "path": path,
                         "base_content": null,

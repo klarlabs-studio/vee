@@ -50,6 +50,24 @@
           "minimum": 1,
           "maximum": 16777216
         },
+        "context": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "What reviewers receive of the change and around it (#164).",
+          "properties": {
+            "changed_files": {
+              "enum": ["whole", "head_and_diff", "diff"],
+              "default": "whole",
+              "description": "whole: the file before and after the change in full while the budget allows, otherwise a bounded diff; head_and_diff: the file after the change in full plus a bounded diff; diff: a bounded diff only (changed lines with 40 lines around them)."
+            },
+            "max_reference_bytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 16777216,
+              "description": "The most bytes of impact references (files the change may affect) each reviewer receives; 0 sends none. Within max_context_bytes when unset."
+            }
+          }
+        },
         "max_standards_bytes": {
           "type": "integer",
           "minimum": 0,
