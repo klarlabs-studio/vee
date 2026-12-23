@@ -2577,6 +2577,127 @@ fn review_progress_reports_each_reviewer_run_as_it_finishes() {
     assert_eq!(reviewer(last, "exiting").failed, 1);
 }
 
+/// A reviewer whose include and exclude leave it no changed file is not
+/// asked: the request would hold nothing to review. Its outcome says so, it
+/// does not count as a reviewer that returned findings, and as a required
+/// reviewer it does not leave the review incomplete.
+#[test]
+fn a_reviewer_without_a_changed_file_in_scope_is_not_asked() {
+    use std::sync::Mutex;
+
+    struct RecordingProvider(Mutex<Vec<String>>);
+    impl ReviewProvider for RecordingProvider {
+        fn execute(
+            &self,
+            request: &ProviderRequest,
+            _cancellation: Option<&tokio_util::sync::CancellationToken>,
+        ) -> Result<ProviderResult, String> {
+            let input: serde_json::Value = serde_json::from_slice(&request.stdin).unwrap();
+            self.0
+                .lock()
+                .unwrap()
+                .push(input["reviewer_id"].as_str().unwrap_or_default().to_owned());
+            Ok(ProviderResult {
+                stdout: br#"{"schema_version":1,"findings":[]}"#.to_vec(),
+                stderr: Vec::new(),
+                exit_code: Some(0),
+                usage: None,
+            })
+        }
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    std::fs::create_dir_all(root.join("web")).unwrap();
+    std::fs::write(root.join("lib.rs"), "pub fn value() -> u8 { 1 }\n").unwrap();
+    std::fs::write(root.join("web/app.js"), "export const a = 1;\n").unwrap();
+    std::fs::write(root.join("r.md"), "Review.\n").unwrap();
+    std::fs::write(root.join("REVIEW.md"), "Prefer small functions.\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+    std::fs::write(root.join("lib.rs"), "pub fn value() -> u8 { 2 }\n").unwrap();
+    std::fs::write(
+        root.join(".vee.yaml"),
+        "version: 1\nproviders:\n  fake: { kind: cli, executable: fake }\nreviewers:\n  rust: { provider: fake, instructions_file: r.md, include: ['**/*.rs'] }\n  ui: { provider: fake, instructions_file: r.md, include: ['web/**'] }\npolicy:\n  required_reviewers: [rust, ui]\n",
+    )
+    .unwrap();
+    let config = RepositoryConfig::load(&root.join(".vee.yaml")).unwrap();
+    let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
+    std::fs::create_dir_all(root.join(".vee")).unwrap();
+    let mut store = ReviewStore::open(&root.join(".vee/vee.sqlite")).unwrap();
+    let provider = RecordingProvider(Mutex::new(Vec::new()));
+
+    let review = run_review_with_provider_and_selection_context(
+        root,
+        snapshot,
+        &config,
+        &mut store,
+        ReviewRunOptions {
+            provider_adapter: &provider,
+            requested_reviewers: None,
+            cancellation: None,
+            work_item: None,
+            work_item_token_env: None,
+            progress: None,
+            carried: None,
+            pull_request_history: None,
+            linked_items: Vec::new(),
+            documentation_pages: Vec::new(),
+        },
+    )
+    .unwrap();
+
+    assert_eq!(*provider.0.lock().unwrap(), ["rust"]);
+    assert_eq!(review.model_runs, Some(1));
+    let ui = review
+        .reviewer_outcomes
+        .iter()
+        .find(|outcome| outcome.reviewer_id == "ui")
+        .unwrap();
+    assert_eq!(ui.status, "no_changed_files");
+    assert!(
+        !ui.succeeded(),
+        "a reviewer that was not asked returned nothing"
+    );
+    assert!(ui.completes_review());
+    assert!(ui
+        .detail
+        .as_deref()
+        .is_some_and(|detail| detail.contains("no changed file")));
+    assert!(review.analysis_complete);
+
+    // Repository standards went only to the reviewer that was asked.
+    let standards = |reviewer: &str| {
+        review
+            .reviewer_context
+            .iter()
+            .find(|manifest| manifest.reviewer_id == reviewer)
+            .unwrap()
+            .files
+            .iter()
+            .filter(|file| file.role == "repository_standard")
+            .count()
+    };
+    assert_eq!(standards("rust"), 1);
+    assert_eq!(
+        standards("ui"),
+        0,
+        "a reviewer that was not asked was sent no standards"
+    );
+}
+
 /// Where a review's time goes before, during and after the provider runs
 /// (#164): Vee's own seconds count against every user, whatever the
 /// provider.

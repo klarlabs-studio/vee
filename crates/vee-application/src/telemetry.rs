@@ -144,7 +144,7 @@ pub fn trace(input: &TraceInput) -> serde_json::Value {
         }
         let failed = !matches!(
             reviewer.status.as_str(),
-            "completed" | "cached" | "carried" | "skipped"
+            "completed" | "cached" | "carried" | "skipped" | "no_changed_files"
         );
         spans.push(serde_json::json!({
             "traceId": trace_id,
