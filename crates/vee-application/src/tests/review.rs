@@ -936,45 +936,57 @@ fn a_reviewer_is_told_which_changed_files_it_does_not_see() {
         .find(|request| request["reviewer_id"] == "app")
         .unwrap();
 
-    let unseen = app["changed_files_not_shown"]
+    let block = &app["changed_files_not_shown"];
+    let groups: Vec<(&str, u64, Vec<&str>)> = block["groups"]
         .as_array()
-        .unwrap_or_else(|| panic!("no changed_files_not_shown: {app}"));
-    let unseen: Vec<(&str, &str)> = unseen
+        .unwrap_or_else(|| panic!("no changed_files_not_shown groups: {app}"))
         .iter()
-        .map(|file| {
+        .map(|group| {
             (
-                file["path"].as_str().unwrap(),
-                file["reason"].as_str().unwrap(),
+                group["reason"].as_str().unwrap(),
+                group["count"].as_u64().unwrap(),
+                group["paths"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|path| path.as_str().unwrap())
+                    .collect(),
             )
         })
         .collect();
     assert_eq!(
-        unseen,
+        groups,
         [
             (
-                "core/limit.rs",
-                "outside this reviewer's include and exclude"
+                "outside this reviewer's include and exclude",
+                1,
+                vec!["core/limit.rs"]
             ),
-            ("notes.md", "excluded by the repository's review filter"),
+            (
+                "excluded by the repository's review filter",
+                1,
+                vec!["notes.md"]
+            ),
         ]
     );
     // Paths are repository text, marked untrusted like every other path.
-    assert!(app["changed_files_not_shown"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|file| file["classification"] == "untrusted_repository_source"));
-    assert!(app.get("changed_files_not_shown_omitted_count").is_none());
+    assert_eq!(block["classification"], "untrusted_repository_source");
+    assert!(block.get("paths_not_listed").is_none(), "{block}");
     let note = app["changed_files_not_shown_note"].as_str().unwrap();
     assert!(note.contains("not evidence"), "{note}");
     // Its own changed file still comes as context.
     assert!(context_file(app, "app/use.rs").is_some());
 }
 
-/// The list of changed files a reviewer does not see is bounded, so a very
-/// large change can't crowd out the review; the rest are counted (#179).
-#[test]
-fn the_list_of_unseen_changed_files_is_bounded() {
+/// A review with one small file in a reviewer's scope and `count` changed
+/// files the repository filter excludes, each with a path of about
+/// `path_len` bytes; the provider may have an input budget. Returns the
+/// request the reviewer got, if it was asked, and the review.
+fn review_with_excluded_files(
+    count: usize,
+    path_len: usize,
+    max_input_tokens: Option<usize>,
+) -> (Option<serde_json::Value>, ReviewResult) {
     use std::sync::{Arc, Mutex};
 
     struct CapturingProvider(Arc<Mutex<Option<serde_json::Value>>>);
@@ -1009,18 +1021,22 @@ fn the_list_of_unseen_changed_files_is_bounded() {
     git(&["config", "user.email", "vee@example.invalid"]);
     git(&["config", "user.name", "Vee test"]);
     std::fs::create_dir_all(root.join("app")).unwrap();
-    std::fs::create_dir_all(root.join("other")).unwrap();
+    std::fs::create_dir_all(root.join("gen")).unwrap();
     std::fs::write(root.join("app/use.rs"), "fn a() {}\n").unwrap();
     std::fs::write(root.join("r.md"), "Review.\n").unwrap();
     git(&["add", "."]);
     git(&["commit", "-qm", "initial"]);
     std::fs::write(root.join("app/use.rs"), "fn a() { let _ = 1; }\n").unwrap();
-    for index in 0..205 {
-        std::fs::write(root.join(format!("other/f{index:03}.rs")), "fn f() {}\n").unwrap();
+    for index in 0..count {
+        let name = format!("{index:04}_{}.txt", "x".repeat(path_len.saturating_sub(13)));
+        std::fs::write(root.join("gen").join(name), "generated\n").unwrap();
     }
+    let budget = max_input_tokens
+        .map(|tokens| format!("    max_input_tokens: {tokens}\n"))
+        .unwrap_or_default();
     std::fs::write(
         root.join(".vee.yaml"),
-        "version: 1\nreview:\n  max_context_files: 2048\nproviders:\n  p: { kind: cli, executable: fake }\nreviewers:\n  app:\n    provider: p\n    instructions_file: r.md\n    include: ['app/**']\n",
+        format!("version: 1\nreview:\n  exclude: ['gen/**']\nproviders:\n  p:\n    kind: cli\n    executable: fake\n{budget}reviewers:\n  app:\n    provider: p\n    instructions_file: r.md\n"),
     )
     .unwrap();
     let config = RepositoryConfig::load(&root.join(".vee.yaml")).unwrap();
@@ -1028,7 +1044,7 @@ fn the_list_of_unseen_changed_files_is_bounded() {
     std::fs::create_dir_all(root.join(".vee")).unwrap();
     let mut store = ReviewStore::open(&root.join(".vee/vee.sqlite")).unwrap();
     let captured = Arc::new(Mutex::new(None));
-    run_review_with_provider(
+    let review = run_review_with_provider(
         root,
         snapshot,
         &config,
@@ -1037,11 +1053,55 @@ fn the_list_of_unseen_changed_files_is_bounded() {
         None,
     )
     .unwrap();
-    let request = captured.lock().unwrap().clone().unwrap();
-    let unseen = request["changed_files_not_shown"].as_array().unwrap();
-    assert_eq!(unseen.len(), 200);
-    assert_eq!(unseen[0]["path"], "other/f000.rs");
-    assert_eq!(request["changed_files_not_shown_omitted_count"], 5);
+    let request = captured.lock().unwrap().clone();
+    (request, review)
+}
+
+/// The list of changed files a reviewer does not see carries at most 4 KiB
+/// of paths; the rest are counted (#179, review of #180).
+#[test]
+fn the_list_of_unseen_changed_files_is_bounded() {
+    let (request, _) = review_with_excluded_files(200, 120, None);
+    let request = request.unwrap();
+    let block = &request["changed_files_not_shown"];
+    let group = &block["groups"][0];
+    assert_eq!(
+        group["reason"],
+        "excluded by the repository's review filter"
+    );
+    assert_eq!(group["count"], 200);
+    let paths = group["paths"].as_array().unwrap();
+    let path_bytes: usize = paths.iter().map(|path| path.as_str().unwrap().len()).sum();
+    assert!(path_bytes <= 4 * 1024, "{path_bytes}");
+    assert!(!paths.is_empty());
+    assert_eq!(block["paths_not_listed"], 200 - paths.len());
+    assert!(
+        block.to_string().len() < 6 * 1024,
+        "{}",
+        block.to_string().len()
+    );
+}
+
+/// The hint must never cost the review: one small file in scope, 200 long
+/// excluded paths and an input budget the paths would break. The paths go
+/// first; the review runs with the counts and the note (#179, review of #180).
+#[test]
+fn unseen_paths_are_dropped_before_the_review_misses_its_input_budget() {
+    let (calm, _) = review_with_excluded_files(0, 120, Some(1_000_000));
+    let without_list = calm.unwrap()["context_budget"]["estimated_prompt_tokens"]
+        .as_u64()
+        .unwrap() as usize;
+    // Room for the note and the counts, not for 4 KiB of paths.
+    let (request, review) = review_with_excluded_files(200, 120, Some(without_list + 300));
+    let outcome = &review.reviewer_outcomes[0];
+    assert_eq!(outcome.status, "completed", "{outcome:?}");
+    let request = request.expect("the reviewer was asked");
+    let block = &request["changed_files_not_shown"];
+    assert_eq!(block["paths_left_out_for_input_budget"], true, "{block}");
+    assert_eq!(block["paths_not_listed"], 200);
+    assert_eq!(block["groups"][0]["count"], 200);
+    assert!(block["groups"][0].get("paths").is_none(), "{block}");
+    assert!(request["changed_files_not_shown_note"].is_string());
 }
 
 /// `review.context` (#164): how changed files are sent, and how many bytes

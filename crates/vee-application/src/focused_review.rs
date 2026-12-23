@@ -272,6 +272,16 @@ pub(crate) fn focused_targets(input: &serde_json::Value) -> Result<Vec<FocusedTa
     Ok(ordered)
 }
 
+/// Red first (#179): not built yet.
+#[cfg(test)]
+pub(crate) fn not_shown_section(
+    _input: &serde_json::Value,
+    _target: &FocusedTarget,
+    _targets: &[FocusedTarget],
+) -> String {
+    String::new()
+}
+
 fn source_block(target: &FocusedTarget) -> String {
     let body = if target.diff_only {
         target.text.clone()

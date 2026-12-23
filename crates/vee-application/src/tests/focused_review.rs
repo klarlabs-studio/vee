@@ -381,3 +381,57 @@ fn largest_request_measures_one_file_not_the_whole_change() {
     );
     assert!(largest > 1_024 + estimated_tokens(&large), "{largest}");
 }
+
+/// A focused request names the changed files of the same change it does not
+/// show: other targets reviewed in their own request without being shown
+/// here, and files this reviewer does not get at all, with the note (#179).
+#[test]
+fn a_focused_request_names_the_changed_files_it_does_not_show() {
+    let target = |path: &str, diff_only: bool| FocusedTarget {
+        path: path.into(),
+        text: "fn a() {}\n".into(),
+        changed_line_ranges: vec![(1, 1)],
+        diff_only,
+    };
+    let targets = vec![
+        target("src/lib.rs", false),
+        target("src/big.rs", true),
+        target("tests/lib_test.rs", false),
+        target("src/other.rs", false),
+    ];
+    let input = serde_json::json!({
+        "changed_files_not_shown": {
+            "classification": "untrusted_repository_source",
+            "groups": [
+                {"reason": "outside this reviewer's include and exclude", "count": 3, "paths": ["core/a.rs", "core/b.rs"]},
+            ],
+            "paths_not_listed": 1,
+        },
+    });
+    let section = not_shown_section(&input, &targets[0], &targets);
+    assert!(
+        section.contains("Reviewed in a separate request of this review:"),
+        "{section}"
+    );
+    assert!(
+        section.contains("`src/big.rs`") && section.contains("`tests/lib_test.rs`"),
+        "{section}"
+    );
+    // A file shown as a related file is not repeated.
+    assert!(!section.contains("src/other.rs"), "{section}");
+    assert!(
+        section.contains("3 not shown, outside this reviewer's include and exclude:"),
+        "{section}"
+    );
+    assert!(
+        section.contains("`core/a.rs`") && section.contains("(1 more not named.)"),
+        "{section}"
+    );
+    assert!(section.contains("not evidence"), "{section}");
+
+    let alone = vec![target("src/lib.rs", false)];
+    assert_eq!(
+        not_shown_section(&serde_json::json!({}), &alone[0], &alone),
+        ""
+    );
+}
