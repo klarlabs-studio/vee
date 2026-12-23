@@ -111,6 +111,9 @@ impl ToView for DoctorReport {
         if let Some(error) = &self.config_error {
             view = view.note(Tone::Danger, error.as_str());
         }
+        if let Some(warning) = &self.review_store_warning {
+            view = view.note(Tone::Warning, warning.as_str());
+        }
         view = view.section("Reviewers");
         if self.reviewers.is_empty() {
             view = view.paragraph(Cell::muted("No reviewers configured."));

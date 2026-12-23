@@ -2440,6 +2440,7 @@ pub fn doctor(workspace: &Workspace) -> Result<crate::setup::DoctorReport> {
         .stores
         .location(workspace.root())
         .map(|path| path.display().to_string());
+    report.review_store_warning = workspace.stores.location_warning(workspace.root());
     Ok(report)
 }
 

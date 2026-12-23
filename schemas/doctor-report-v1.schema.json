@@ -45,7 +45,11 @@
     },
     "review_store": {
       "type": "string",
-      "description": "Where this checkout's reviews are kept; in a linked Git worktree, the main repository's store (#165)."
+      "description": "Where this checkout's reviews are kept: in the checkout, or with VEE_STORE=main in a linked Git worktree, the main repository's store (#165)."
+    },
+    "review_store_warning": {
+      "type": "string",
+      "description": "Why the store is not where VEE_STORE asked for it: an unknown value, or a linked worktree whose Git files do not agree on a main repository."
     },
     "offline": {
       "type": "boolean"

@@ -154,6 +154,9 @@ def run(command: list[str], cwd: Path, timeout: int) -> subprocess.CompletedProc
     env = os.environ.copy()
     env.pop("RIPGREP_CONFIG_PATH", None)
     env.pop("GIT_EXTERNAL_DIFF", None)
+    # Each case reviews in a disposable worktree whose store must stay there,
+    # never in the corpus repository's (#165).
+    env.pop("VEE_STORE", None)
     env["GIT_LFS_SKIP_SMUDGE"] = "1"
     return subprocess.run(command, cwd=cwd, env=env, text=True, capture_output=True,
                           timeout=timeout, check=False)

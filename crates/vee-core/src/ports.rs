@@ -257,4 +257,9 @@ pub trait RepositoryStores {
     fn location(&self, _root: &Path) -> Option<std::path::PathBuf> {
         None
     }
+
+    /// Why the store is not where the operator asked for it, if it is not.
+    fn location_warning(&self, _root: &Path) -> Option<String> {
+        None
+    }
 }

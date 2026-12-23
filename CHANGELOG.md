@@ -8,15 +8,20 @@ change configuration and output contracts.
 
 ### Changes
 
-- In a linked Git worktree, reviews are kept in the main worktree's
-  `.vee/vee.sqlite` (the Git directory's `vee/` in a bare repository), so
-  removing the worktree no longer removes them and analytics and rule
-  mining see every worktree's reviews. A store a worktree made before stays
-  in that worktree and is no longer read. The main store is found only
-  through Git's own files, and only when they agree (a real Git directory
-  that lists the worktree); otherwise the worktree keeps its own
-  `.vee`. `vee doctor` names the store, as `review_store` in
-  doctor-report-v1 (additive) (#165).
+- `VEE_STORE=main`, set in the environment, keeps a linked Git worktree's
+  reviews in the main worktree's `.vee/vee.sqlite` (the Git directory's
+  `vee/` in a bare repository), so removing the worktree no longer removes
+  them and analytics and rule mining see every worktree's reviews. It is
+  meant for long-lived worktrees that get deleted when their work is done,
+  not for throwaway sandboxes or benchmarks. The default is unchanged: each
+  checkout keeps its own `.vee`, and `.vee.yaml` cannot change that. The
+  main store is found only through Git's own files and only when they agree
+  (a real Git directory that lists the worktree); otherwise, or for an
+  unknown value, Vee says so on stderr and in `vee doctor` and uses the
+  checkout's own `.vee`. `vee doctor` names the store in use, as
+  `review_store` and `review_store_warning` in doctor-report-v1 (additive).
+  The historical-review benchmark removes `VEE_STORE` from the environment
+  it gives Vee (#165).
 - Reviewers now get a bounded diff of each changed file and at most 64 KiB
   of impact references by default, in place of whole files before and after
   the change. On 16 historical defect cases, 3 repeats each, this found the
