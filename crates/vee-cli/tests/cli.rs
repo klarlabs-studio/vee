@@ -2207,6 +2207,88 @@ fn mcp_cross_repository_impact_matches_cli_and_rejects_paths_outside_server_root
     });
 }
 
+/// A bare `vee review` covers uncommitted work only. On a branch with a
+/// clean tree it reviews nothing; that must not read as a passed review
+/// (#175). The last line says so and names `--base`; exit codes and the JSON
+/// document are unchanged.
+#[cfg(unix)]
+#[test]
+fn a_review_of_nothing_says_so_and_names_base() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    init_git(root);
+    fs::write(root.join("lib.rs"), "pub fn a() {}\n").unwrap();
+    fs::write(root.join("reviewer.md"), "Review.\n").unwrap();
+    fs::write(root.join(".gitignore"), ".vee/\n").unwrap();
+    // A provider that fails if it is ever asked: there is nothing to ask about.
+    let provider = root.join("provider.sh");
+    fs::write(&provider, "#!/bin/sh\nexit 31\n").unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        root.join(".vee.yaml"),
+        format!(
+            "version: 1\nproviders:\n  local:\n    kind: cli\n    egress: local\n    executable: {}\nreviewers:\n  correctness:\n    provider: local\n    instructions_file: reviewer.md\n",
+            provider.display()
+        ),
+    )
+    .unwrap();
+    commit_all(root, "baseline");
+    assert!(Command::new("git")
+        .args(["switch", "-q", "-c", "feature"])
+        .current_dir(root)
+        .status()
+        .unwrap()
+        .success());
+    fs::write(root.join("lib.rs"), "pub fn a() { todo!() }\n").unwrap();
+    commit_all(root, "feature work");
+
+    let text = vee()
+        .args(["review", "--gate", "--color", "never"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    let last = stdout.lines().last().unwrap_or_default();
+    assert!(
+        last.starts_with("Nothing was reviewed") && last.contains("--base"),
+        "status={:?} stdout={stdout} stderr={}",
+        text.status.code(),
+        String::from_utf8_lossy(&text.stderr)
+    );
+    assert_eq!(text.status.code(), Some(0), "exit code unchanged");
+
+    let json = vee()
+        .args(["review", "--output", "json"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert_eq!(json.status.code(), Some(0));
+    serde_json::from_slice::<serde_json::Value>(&json.stdout)
+        .expect("stdout stays one JSON document");
+    let stderr = String::from_utf8_lossy(&json.stderr);
+    assert!(
+        stderr
+            .lines()
+            .last()
+            .is_some_and(|line| line.starts_with("Nothing was reviewed")),
+        "stderr={stderr}"
+    );
+
+    // An explicit scope with nothing in it says so too, without the hint.
+    let staged = vee()
+        .args(["review", "--staged", "--color", "never"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&staged.stdout);
+    assert_eq!(
+        stdout.lines().last(),
+        Some("Nothing was reviewed: this scope has no changed files.")
+    );
+}
+
 fn init_git(path: &std::path::Path) {
     assert!(Command::new("git")
         .args(["-c", "init.defaultBranch=main", "init", "-q"])
@@ -9586,7 +9668,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"command_execution","comm
     fs::write(
         root.join(".vee.yaml"),
         format!(
-            "version: 1\nproviders:\n  codex:\n    kind: codex_cli\n    executable: {}\nreviewers:\n  correctness:\n    provider: codex\n    instructions_file: reviewer.md\n    samples: 3\n",
+            "version: 1\nreview:\n  context:\n    changed_files: whole\nproviders:\n  codex:\n    kind: codex_cli\n    executable: {}\nreviewers:\n  correctness:\n    provider: codex\n    instructions_file: reviewer.md\n    samples: 3\n",
             provider.display()
         ),
     )
@@ -10282,7 +10364,7 @@ fn reviews_list_and_show_return_persisted_review_records() {
     fs::write(
         root.join(".vee.yaml"),
         format!(
-            "version: 1\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\npolicy:\n  required_reviewers: [correctness]\n  on_incomplete: block\n",
+            "version: 1\nreview:\n  context:\n    changed_files: whole\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\npolicy:\n  required_reviewers: [correctness]\n  on_incomplete: block\n",
             provider.display()
         ),
     )
@@ -13419,7 +13501,7 @@ fn commit_review_covers_a_submodule_pointer() {
     fs::write(
         root.join(".vee.yaml"),
         format!(
-            "version: 1\nproviders:\n  fake:\n    kind: cli\n    executable: {}\nreviewers:\n  correctness:\n    provider: fake\n    instructions_file: reviewer.md\n",
+            "version: 1\nreview:\n  context:\n    changed_files: whole\nproviders:\n  fake:\n    kind: cli\n    executable: {}\nreviewers:\n  correctness:\n    provider: fake\n    instructions_file: reviewer.md\n",
             provider.display()
         ),
     )

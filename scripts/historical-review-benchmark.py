@@ -159,6 +159,17 @@ def run(command: list[str], cwd: Path, timeout: int) -> subprocess.CompletedProc
                           timeout=timeout, check=False)
 
 
+def diff_new_lines(repo: Path, parent: str, commit: str, path: str) -> set[int]:
+    """Lines of `path` at `commit` inside the hunks of its diff from `parent`,
+    with the 40 lines of context Vee's bounded diff carries."""
+    lines: set[int] = set()
+    output = git(repo, "diff", "--no-ext-diff", "--no-renames", "-U40", parent, commit, "--", path)
+    for match in re.finditer(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", output, re.M):
+        start, count = int(match[1]), int(match[2] or 1)
+        lines.update(range(start, start + count))
+    return lines
+
+
 def git(repo: Path, *args: str, timeout: int = 60) -> str:
     env = os.environ.copy()
     env["GIT_CONFIG_NOSYSTEM"] = "1"
@@ -776,19 +787,29 @@ def assess_case(args: argparse.Namespace, case: dict[str, Any], repo: Path, labe
             if isinstance(manifest, dict) and isinstance(manifest.get("reviewer_id"), str)
         } if isinstance(manifests, list) else {}
         label_coverage = []
+        diff_lines_by_path: dict[str, set[int]] = {}
         for label in labels:
             received_by = []
+            received_as_diff_by = []
             for reviewer_id in completed_reviewers:
                 manifest = manifests_by_reviewer.get(reviewer_id, {})
                 context_files = manifest.get("files", []) if isinstance(manifest, dict) else []
-                if any(
-                    isinstance(entry, dict)
-                    and entry.get("path") == label["path"]
-                    and entry.get("status") == "full_source"
+                statuses = {
+                    entry.get("status")
                     for entry in context_files
-                ):
+                    if isinstance(entry, dict) and entry.get("path") == label["path"]
+                }
+                if "full_source" in statuses:
                     received_by.append(reviewer_id)
-            label_coverage.append({"label_id": label["id"], "path": label["path"], "full_source_reviewer_ids": sorted(received_by)})
+                elif "bounded_diff" in statuses:
+                    # A diff supplies the label only if every labeled line is
+                    # inside its hunks (40 lines of context, as Vee sends).
+                    if label["path"] not in diff_lines_by_path:
+                        diff_lines_by_path[label["path"]] = diff_new_lines(repo, parent_oid, oid, label["path"])
+                    wanted = set(range(label["start_line"], label["end_line"] + 1))
+                    if wanted <= diff_lines_by_path[label["path"]]:
+                        received_as_diff_by.append(reviewer_id)
+            label_coverage.append({"label_id": label["id"], "path": label["path"], "full_source_reviewer_ids": sorted(received_by), "diff_reviewer_ids": sorted(received_as_diff_by)})
         item.update({"state": "complete" if report.get("analysis_complete") is True and report.get("status") != "incomplete" else "incomplete", "vee_exit_code": result.returncode, "review_id": report.get("review_id"), "snapshot_id": report.get("snapshot_id"), "effective_config_digest": report.get("effective_config_digest"), "selected_reviewers": report.get("selected_reviewers", []), "reviewer_outcomes": outcomes, "review_json_digest": sha256(report_bytes), "review_json_path": f"cases/{case_id}/review.json", "finding_count": len(report["findings"]), "provider_egress_mode": "declared_in_trusted_config; CLI_adapter_egress_not_independently_verified", "label_context_coverage": label_coverage})
         if args.verify_profiles:
             item["verification_runs"] = run_verification_profiles(args, worktree, oid, report["snapshot_id"], "buggy_commit", case_artifacts, case_id)
@@ -822,7 +843,7 @@ def assess_case(args: argparse.Namespace, case: dict[str, Any], repo: Path, labe
             ]
             item["error"] = "no reviewer returned findings; see reviewer_failures"
             return item
-        uncovered_labels = [entry for entry in label_coverage if not entry["full_source_reviewer_ids"]]
+        uncovered_labels = [entry for entry in label_coverage if not entry["full_source_reviewer_ids"] and not entry["diff_reviewer_ids"]]
         if uncovered_labels:
             item["state"] = "incomplete"
             item["incomplete_reason"] = "labeled_paths_not_fully_supplied_to_completed_reviewer"

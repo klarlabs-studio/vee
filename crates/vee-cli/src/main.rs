@@ -113,6 +113,18 @@ fn set_color(choice: ColorArg) {
     let _ = COLOR.set(enabled);
 }
 
+/// The last line of a review that covered no changed file (#175), so an empty
+/// review never reads as a passed one. A bare `vee review` covers uncommitted
+/// work only, so on a branch with a clean tree it names `--base`.
+fn nothing_reviewed_line(changed_files: usize, default_scope: bool) -> Option<&'static str> {
+    (changed_files == 0).then_some(if default_scope {
+        "Nothing was reviewed: there are no uncommitted changes. To review a branch's commits, \
+         name the branch it started from with --base, such as vee review --base main."
+    } else {
+        "Nothing was reviewed: this scope has no changed files."
+    })
+}
+
 /// The current repository's root, or the current directory outside a checkout.
 fn hosting_config_root() -> Result<std::path::PathBuf> {
     let cwd = std::env::current_dir()?;
@@ -2999,6 +3011,7 @@ fn run() -> Result<u8> {
             output,
         } => {
             let workspace = operations::Workspace::discover(crate::local_stores())?;
+            let default_scope = base.is_none() && commit.is_none() && !staged && !working_tree;
             let scope = operations::ScopeRequest::from_flags(base, commit, staged, working_tree)?;
             // A progress line on an interactive terminal only, so pipes, logs
             // and JSON output stay clean.
@@ -3037,6 +3050,7 @@ fn run() -> Result<u8> {
                 let report = vee_present::markdown::render(&vee_present::review_report(&out));
                 write_markdown_report(&path, report.as_bytes())?;
             }
+            let nothing_reviewed = nothing_reviewed_line(out.change_set.files.len(), default_scope);
             match output {
                 Output::Json => {
                     emit_json(&out)?;
@@ -3046,8 +3060,16 @@ fn run() -> Result<u8> {
                     if !out.unreviewed_paths.is_empty() {
                         eprintln!("Not reviewed: {}", out.unreviewed_paths.join(", "));
                     }
+                    if let Some(line) = nothing_reviewed {
+                        eprintln!("{line}");
+                    }
                 }
-                Output::Text => print_view(&out)?,
+                Output::Text => {
+                    print_view(&out)?;
+                    if let Some(line) = nothing_reviewed {
+                        println!("{line}");
+                    }
+                }
             }
             std::io::stdout().flush()?;
             Ok(if gate {
