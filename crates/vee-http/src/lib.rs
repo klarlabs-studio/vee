@@ -1745,6 +1745,8 @@ mod tests {
             reviewer_outcomes: vec![
                 vee_application::ReviewerOutcome {
                     detail: None,
+                    samples: Vec::new(),
+                    input_parts: None,
                     reviewer_id: "security".into(),
                     provider_id: "claude".into(),
                     provider_kind: vee_core::ProviderKind::ClaudeCli,
@@ -1756,10 +1758,13 @@ mod tests {
                         input_tokens: Some(120),
                         output_tokens: Some(45),
                         total_tokens: Some(165),
+                        ..Default::default()
                     }),
                 },
                 vee_application::ReviewerOutcome {
                     detail: None,
+                    samples: Vec::new(),
+                    input_parts: None,
                     reviewer_id: "security_unpriced".into(),
                     provider_id: "unknown_provider".into(),
                     provider_kind: vee_core::ProviderKind::Cli,
@@ -2100,6 +2105,8 @@ mod tests {
         ids.into_iter()
             .map(|reviewer_id| vee_application::ReviewerOutcome {
                 detail: None,
+                samples: Vec::new(),
+                input_parts: None,
                 reviewer_id,
                 provider_id: "fake".into(),
                 provider_kind: Default::default(),

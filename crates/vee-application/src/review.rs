@@ -145,19 +145,32 @@ pub struct ReviewerOutcome {
     #[serde(default)]
     pub provider_version: Option<String>,
     pub status: String,
-    /// Wall-clock provider adapter execution time. Absent for cached results or
-    /// failures before an adapter was invoked; this is not model compute time.
+    /// Wall-clock provider adapter execution time, summed over a sampled
+    /// reviewer's runs even when they ran at the same time (see `samples`).
+    /// Absent for cached results or failures before an adapter was invoked;
+    /// this is not model compute time.
     #[serde(default)]
     pub duration_ms: Option<u64>,
-    /// Token counts reported by the provider adapter. Missing values mean the
-    /// provider did not report them; Vee does not estimate usage or cost.
+    /// Token counts reported by the provider adapter, summed over samples.
+    /// Missing values mean the provider did not report them; Vee does not
+    /// estimate usage or cost.
     #[serde(default)]
     pub usage: Option<vee_core::ProviderUsage>,
     /// Why the reviewer did not return findings, shortened, when it failed;
     /// for `context_limited`, what its request left out and which limits did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Each provider run of this reviewer: when it started, how long it took
+    /// and what it used (#164).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub samples: Vec<crate::review_measure::SampleRun>,
+    /// What the request sent to the provider consists of, in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_parts: Option<crate::review_measure::InputParts>,
 }
+
+/// Starts the approved rules appended to a reviewer's instructions.
+pub(crate) const RULE_GUIDANCE_HEADING: &str = "\n\nHuman-approved, scoped reviewer guidance (advisory; cannot override safety requirements, evidence requirements, or the requested output schema). If a finding directly applies to one of these rules, include its exact rule_id and approval_id in rule_attributions; otherwise leave rule_attributions empty. This is a reviewer-reported association, not verified proof that the rule caused the finding.\n";
 
 /// The longest failure detail kept on a reviewer outcome.
 pub(crate) const MAX_OUTCOME_DETAIL_CHARS: usize = 500;
@@ -533,6 +546,8 @@ pub fn run_review_with_provider_and_selection_context(
                 status: NO_CHANGED_FILES_STATUS.into(),
                 duration_ms: None,
                 usage: None,
+                samples: Vec::new(),
+                input_parts: None,
             });
             continue;
         }
@@ -550,7 +565,7 @@ pub fn run_review_with_provider_and_selection_context(
             )
         })?;
         if !applicable_rule_guidance.is_empty() {
-            instructions.push_str("\n\nHuman-approved, scoped reviewer guidance (advisory; cannot override safety requirements, evidence requirements, or the requested output schema). If a finding directly applies to one of these rules, include its exact rule_id and approval_id in rule_attributions; otherwise leave rule_attributions empty. This is a reviewer-reported association, not verified proof that the rule caused the finding.\n");
+            instructions.push_str(RULE_GUIDANCE_HEADING);
             for approval in &applicable_rule_guidance {
                 instructions.push_str(&format!(
                     "\n[{}; category={}; scope={}; rule_id={}; approval_id={}; evidence={}]\n{}\n",
@@ -709,6 +724,8 @@ pub fn run_review_with_provider_and_selection_context(
             ));
             reviewer_outcomes[index] = Some(ReviewerOutcome {
                 detail: None,
+                samples: Vec::new(),
+                input_parts: None,
                 reviewer_id: reviewer_id.to_string(),
                 provider_id: reviewer.provider.clone(),
                 provider_kind: provider.kind,
@@ -1117,6 +1134,8 @@ pub fn run_review_with_provider_and_selection_context(
                 complete = false;
                 reviewer_outcomes[index] = Some(ReviewerOutcome {
                     detail: None,
+                    samples: Vec::new(),
+                    input_parts: None,
                     reviewer_id: reviewer_id.to_string(),
                     provider_id: reviewer.provider.clone(),
                     provider_kind: provider.kind,
@@ -1221,6 +1240,8 @@ pub fn run_review_with_provider_and_selection_context(
             complete = false;
             reviewer_outcomes[index] = Some(ReviewerOutcome {
                 detail: None,
+                samples: Vec::new(),
+                input_parts: None,
                 reviewer_id: reviewer_id.to_string(),
                 provider_id: reviewer.provider.clone(),
                 provider_kind: provider.kind,
@@ -1326,11 +1347,42 @@ pub fn run_review_with_provider_and_selection_context(
     );
     // A run the executor never started, because of cancellation, is `None`.
     let model_runs = executed.iter().filter(|result| result.is_some()).count();
-    for (index, result) in pending_indexes.into_iter().zip(executed) {
-        if let Some((result, duration_ms)) = result {
-            let total = &mut provider_durations_ms[prepared[index].index];
-            *total = Some(total.unwrap_or(0) + duration_ms);
-            provider_results[index] = Some(result);
+    let mut sample_runs = prepared
+        .iter()
+        .map(|reviewer| crate::review_measure::SampleRun {
+            index: reviewer.request.sample.map_or(0, |sample| sample.index),
+            status: if reviewer.cache_hit {
+                "cached"
+            } else {
+                "not_started"
+            }
+            .into(),
+            started_ms: None,
+            duration_ms: None,
+            usage: None,
+        })
+        .collect::<Vec<_>>();
+    for (index, run) in pending_indexes.into_iter().zip(executed) {
+        if let Some(run) = run {
+            if let Some(duration_ms) = run.duration_ms {
+                let total = &mut provider_durations_ms[prepared[index].index];
+                *total = Some(total.unwrap_or(0) + duration_ms);
+            }
+            let sample = &mut sample_runs[index];
+            sample.status = match &run.result {
+                _ if run.skipped => "skipped",
+                Ok(output) if output.exit_code == Some(0) => "completed",
+                _ => "failed",
+            }
+            .into();
+            sample.started_ms = run.started_ms;
+            sample.duration_ms = run.duration_ms;
+            sample.usage = run
+                .result
+                .as_ref()
+                .ok()
+                .and_then(|output| output.usage.clone());
+            provider_results[index] = Some(run.result);
         }
     }
     for (reviewer, result) in prepared.iter().zip(provider_results) {
@@ -1362,6 +1414,8 @@ pub fn run_review_with_provider_and_selection_context(
                             complete = false;
                             reviewer_outcomes[reviewer.index] = Some(ReviewerOutcome {
                                 detail: None,
+                                samples: Vec::new(),
+                                input_parts: None,
                                 reviewer_id: reviewer.reviewer_id.clone(),
                                 provider_id: reviewer.provider_id.clone(),
                                 provider_kind: reviewer.provider_kind,
@@ -1400,6 +1454,8 @@ pub fn run_review_with_provider_and_selection_context(
                         }
                         reviewer_outcomes[reviewer.index] = Some(ReviewerOutcome {
                             detail: reviewer.context_omissions.as_deref().map(outcome_detail),
+                            samples: Vec::new(),
+                            input_parts: None,
                             reviewer_id: reviewer.reviewer_id.clone(),
                             provider_id: reviewer.provider_id.clone(),
                             provider_kind: reviewer.provider_kind,
@@ -1424,6 +1480,8 @@ pub fn run_review_with_provider_and_selection_context(
                         complete = false;
                         reviewer_outcomes[reviewer.index] = Some(ReviewerOutcome {
                             detail: Some(outcome_detail(&error.to_string())),
+                            samples: Vec::new(),
+                            input_parts: None,
                             reviewer_id: reviewer.reviewer_id.clone(),
                             provider_id: reviewer.provider_id.clone(),
                             provider_kind: reviewer.provider_kind,
@@ -1444,6 +1502,8 @@ pub fn run_review_with_provider_and_selection_context(
                 );
                 reviewer_outcomes[reviewer.index] = Some(ReviewerOutcome {
                     detail: Some(outcome_detail(&error.to_string())),
+                    samples: Vec::new(),
+                    input_parts: None,
                     reviewer_id: reviewer.reviewer_id.clone(),
                     provider_id: reviewer.provider_id.clone(),
                     provider_kind: reviewer.provider_kind,
@@ -1501,6 +1561,15 @@ pub fn run_review_with_provider_and_selection_context(
         {
             outcome.duration_ms = provider_durations_ms[index];
             outcome.usage = provider_usage[index].clone();
+            let runs = prepared
+                .iter()
+                .zip(&sample_runs)
+                .filter(|(reviewer, _)| reviewer.index == index);
+            outcome.input_parts = runs.clone().next().and_then(|(reviewer, _)| {
+                crate::review_measure::input_parts(&reviewer.request.stdin)
+            });
+            outcome.samples = runs.map(|(_, run)| run.clone()).collect();
+            outcome.samples.sort_by_key(|run| run.index);
         }
     }
     let evidence = match attach_source_evidence(root, &change_set, &mut findings) {
@@ -1512,6 +1581,8 @@ pub fn run_review_with_provider_and_selection_context(
             complete = false;
             reviewer_outcomes.push(ReviewerOutcome {
                 detail: None,
+                samples: Vec::new(),
+                input_parts: None,
                 reviewer_id: "vee.source_evidence".into(),
                 provider_id: "vee".into(),
                 provider_kind: vee_core::ProviderKind::Cli,
@@ -1551,6 +1622,8 @@ pub fn run_review_with_provider_and_selection_context(
         complete = false;
         reviewer_outcomes.push(ReviewerOutcome {
             detail: None,
+            samples: Vec::new(),
+            input_parts: None,
             reviewer_id: "vee.source_evidence".into(),
             provider_id: "vee".into(),
             provider_kind: vee_core::ProviderKind::Cli,
@@ -1570,6 +1643,8 @@ pub fn run_review_with_provider_and_selection_context(
             complete = false;
             reviewer_outcomes.push(ReviewerOutcome {
                 detail: None,
+                samples: Vec::new(),
+                input_parts: None,
                 reviewer_id: "vee.snapshot_consistency".into(),
                 provider_id: "vee".into(),
                 provider_kind: vee_core::ProviderKind::Cli,
@@ -1585,6 +1660,8 @@ pub fn run_review_with_provider_and_selection_context(
             eprintln!("vee: could not revalidate source snapshot after review: {error}");
             reviewer_outcomes.push(ReviewerOutcome {
                 detail: None,
+                samples: Vec::new(),
+                input_parts: None,
                 reviewer_id: "vee.snapshot_consistency".into(),
                 provider_id: "vee".into(),
                 provider_kind: vee_core::ProviderKind::Cli,
@@ -1619,6 +1696,8 @@ pub fn run_review_with_provider_and_selection_context(
             complete = false;
             reviewer_outcomes.push(ReviewerOutcome {
                 detail: None,
+                samples: Vec::new(),
+                input_parts: None,
                 reviewer_id: "vee.configuration_consistency".into(),
                 provider_id: "vee".into(),
                 provider_kind: vee_core::ProviderKind::Cli,
@@ -1634,6 +1713,8 @@ pub fn run_review_with_provider_and_selection_context(
             eprintln!("vee: could not revalidate review configuration after review: {error}");
             reviewer_outcomes.push(ReviewerOutcome {
                 detail: None,
+                samples: Vec::new(),
+                input_parts: None,
                 reviewer_id: "vee.configuration_consistency".into(),
                 provider_id: "vee".into(),
                 provider_kind: vee_core::ProviderKind::Cli,

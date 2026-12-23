@@ -2586,6 +2586,49 @@ fn a_provider_usage_limit_skips_its_remaining_runs() {
         assert_eq!(outcome(id), "rate_limited", "{id}");
     }
     assert!(!review.analysis_complete);
+
+    // A skipped run is recorded as such, without times: no provider ran
+    // (#164). The run that hit the limit failed, with its times.
+    let samples = |id: &str| {
+        review
+            .reviewer_outcomes
+            .iter()
+            .find(|outcome| outcome.reviewer_id == id)
+            .unwrap()
+            .samples
+            .clone()
+    };
+    let sample_statuses = ["a", "b", "c", "d"].map(|id| {
+        samples(id)
+            .iter()
+            .map(|run| run.status.clone())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        sample_statuses
+            .iter()
+            .filter(|statuses| *statuses == &["skipped"])
+            .count(),
+        2,
+        "{sample_statuses:?}"
+    );
+    for id in ["a", "b", "c"] {
+        for run in samples(id) {
+            if run.status == "skipped" {
+                assert_eq!((run.started_ms, run.duration_ms), (None, None), "{id}");
+            } else {
+                assert_eq!(run.status, "failed", "{id}");
+                assert!(run.duration_ms.is_some(), "{id}");
+            }
+        }
+    }
+    // Start times count from the first run's own start.
+    let first = ["a", "b", "c", "d"]
+        .iter()
+        .flat_map(|id| samples(id))
+        .filter_map(|run| run.started_ms)
+        .min();
+    assert_eq!(first, Some(0));
 }
 
 #[test]

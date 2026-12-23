@@ -15,7 +15,16 @@ change configuration and output contracts.
   run. Such a reviewer's outcome is `no_changed_files`, shown neutrally and
   never as passed; for `required_reviewers` it counts as done, like a
   carried reviewer.
-
+- The review JSON says where a reviewer's time and input go. Each outcome
+  lists its provider runs under `samples`, with start, duration and usage,
+  so samples that ran at the same time show as such; `input_parts` splits
+  the request by part, in bytes; and usage carries the cached share of the
+  input and the number of tool calls where the provider reports them: Codex,
+  OpenAI-compatible endpoints and Gemini for the cached share, Codex for
+  tool calls (#164). The fields are additive to `review-output-v2`, as
+  `model_runs` was in #155; a consumer that validates against an older copy
+  of the schema, whose reviewer outcomes and usage allow no other fields,
+  rejects them until it takes the new copy.
 - Severity also weighs who can trigger a defect, judged by whose code or
   data it is rather than where it runs. What a pull request's code or
   build, a scanned project or a sandboxed program can reach keeps the full
