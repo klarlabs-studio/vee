@@ -6,6 +6,15 @@ change configuration and output contracts.
 
 ## Unreleased
 
+## 0.2.0-alpha.6 — 2026-12-23
+
+A sixth alpha of 0.2.0. Reviews with Codex work, and every OpenAI-compatible
+endpoint except Anthropic's gets a strict output schema. `vee ci run` says
+what it asked the model and what it carried over. A thread GitHub refuses
+to resolve is no longer silent, and the generated workflow lets the review
+job resolve one. `vee doctor --live` checks that a provider answers a real
+review request.
+
 ### Changes
 
 - `vee init --ci github` gives the review job `contents: write`, so Vee can

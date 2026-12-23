@@ -91,9 +91,16 @@ The installers check each archive against the checksum built into them. `VEE_DOW
 - **macOS:** the binaries are signed with a Developer ID and notarized, so Gatekeeper accepts them when they were downloaded in a browser. A prerelease is not signed, so macOS blocks one downloaded in a browser until the user allows it; the installers are not affected. Windows binaries are not code-signed, so SmartScreen may warn about them.
 - **Signatures:** a release is signed with a maintainer key once `sha256.sum.sig` is attached to it. Until a maintainer signs it, its integrity rests on GitHub's provenance attestations and the published checksums. The installers check checksums, not the signature.
 - **Hosted acceptance covers GitHub only.** Hosted CI runs on Linux, macOS and Windows. The GitHub lifecycle acceptance runbook passed against a real repository on 2026-12-02 ([record](acceptance/github-hosted-2026-12-02.md)). The other hosts (GitLab, Bitbucket Cloud and Data Center, Azure DevOps, Gerrit, Gitea and Forgejo) and the documentation, design and work-item connectors are tested against HTTP fixtures only; real-account acceptance for them is still open.
-- **0.2.0-alpha.5 is an alpha.** Its new features are tested against fixtures and fake providers, not yet against real accounts or models; configuration and JSON contracts may still change before 0.2.0.
+- **0.2.0-alpha.6 is an alpha.** Its new features are tested against fixtures and fake providers. The one exception is the strict output schema, which was checked with two real Codex requests (codex-cli 0.177.4); the OpenAI-compatible endpoints that get the same schema were not tried live. Configuration and JSON contracts may still change before 0.2.0.
 
 ## Latest clean-source acceptance
+
+Release candidate for 0.2.0-alpha.6, at `8fa981a`. `scripts/verify-clean-build.py` was **not** run: the release machine was short of disk space. What ran was the hosted CI on that commit ([run 51229803292](https://github.com/klarlabs-studio/vee/actions/runs/51229803292)), green on Linux, macOS and Windows. On Linux:
+- `npm ci` found 0 vulnerabilities, the rebuilt UI matched `web/dist`, and 55 browser tests passed.
+- Formatting and strict Clippy passed, and 1,200 locked workspace tests passed (1 ignored).
+- The installed binary returned `vee 0.2.0-alpha.6`, and `installed_cli_smoke.py`, `compare_historical_reviews.py` and `historical_review_benchmark.py` passed.
+
+That covers the script's steps except building from a source copy without `.git`, `.vee`, `target` and `node_modules`. Only this document changed after that commit. The local-overhead benchmark was not repeated.
 
 Release candidate for 0.2.0-alpha.5, checked on 2026-12-22 at `3403262` on macOS (arm64). `scripts/verify-clean-build.py` passed from a fresh source copy: `npm ci` found 0 vulnerabilities, the UI rebuilt byte-for-byte, 55 browser tests, formatting and strict Clippy passed, 1,172 locked workspace tests passed (1 ignored), and the installed binary returned `vee 0.2.0-alpha.5`. The acceptance scripts it runs also passed. Only this document changed after that commit. The local-overhead benchmark was not repeated.
 
