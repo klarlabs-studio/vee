@@ -86,6 +86,14 @@ change configuration and output contracts.
 
 ### Fixes
 
+- An incomplete review names each cause next to its status, in the text
+  output and in the stderr summary of `--output json`: `Incomplete:
+  reviewer correctness did not complete (rate_limited)`, or `Incomplete:
+  verification profile security has not run on this snapshot (vee verify
+  --profile security)`. A review whose reviewers all completed no longer
+  reads as a failed model review. The gate now lists every incomplete
+  cause: a review that did not complete and also lacks a required
+  verification gives both reasons, not only the first (#168).
 - The Claude CLI adapter counts the whole input: Claude Code's
   `usage.input_tokens` leaves out what was read from or written to the
   prompt cache, so a mostly cached review recorded a handful of input
