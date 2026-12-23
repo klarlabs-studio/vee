@@ -366,6 +366,20 @@ fn codex_jsonl_parser_counts_tool_calls_of_every_kind_and_reports_zero() {
     assert_eq!(reported.unwrap().tool_calls, Some(4));
 }
 
+/// Tool calls are reported even when Codex reports no token usage (#164).
+#[test]
+fn codex_jsonl_parser_keeps_tool_calls_without_token_usage() {
+    let events = concat!(
+        "{\"type\":\"item.completed\",\"item\":{\"type\":\"command_execution\"}}\n",
+        r#"{"type":"item.completed","item":{"type":"agent_message","text":"{\"schema_version\":1,\"findings\":[]}"}}"#,
+        "\n"
+    );
+    let (_, usage) = parse_codex_jsonl_output(events.as_bytes()).unwrap();
+    let usage = usage.expect("tool calls are usage");
+    assert_eq!(usage.tool_calls, Some(1));
+    assert_eq!(usage.input_tokens, None);
+}
+
 #[test]
 fn codex_jsonl_parser_rejects_malformed_or_incomplete_output() {
     assert!(parse_codex_jsonl_output(b"not json\n")

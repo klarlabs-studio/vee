@@ -145,6 +145,43 @@ mod tests {
         );
     }
 
+    /// Approved rules are appended to the reviewer's instructions under a
+    /// fixed heading; they count as rules, not as instructions.
+    #[test]
+    fn approved_rules_appended_to_the_instructions_count_as_rules() {
+        let own = "Review correctness.";
+        let rules = format!(
+            "{}\n[confirmed; category=correctness; scope=src/**; rule_id=r1; approval_id=a1; evidence=e]\nCheck bounds.\n",
+            crate::review::RULE_GUIDANCE_HEADING
+        );
+        let payload = serde_json::json!({"instructions": format!("{own}{rules}")});
+        let bytes = serde_json::to_vec(&payload).unwrap();
+        let parts = input_parts(&bytes).unwrap();
+        assert_eq!(
+            parts.instructions_bytes,
+            serde_json::to_string(own).unwrap().len() as u64
+        );
+        assert!(
+            parts.standards_and_rules_bytes >= rules.len() as u64,
+            "{parts:?}"
+        );
+        assert_eq!(
+            parts.instructions_bytes + parts.standards_and_rules_bytes + parts.other_bytes,
+            parts.total_bytes
+        );
+    }
+
+    #[test]
+    fn start_offsets_count_from_the_first_run_that_started() {
+        let base = std::time::Instant::now();
+        let later = |ms| Some(base + std::time::Duration::from_millis(ms));
+        assert_eq!(
+            offsets_from_first(&[later(40), None, later(15), later(15)]),
+            vec![Some(25), None, Some(0), Some(0)]
+        );
+        assert_eq!(offsets_from_first(&[None]), vec![None]);
+    }
+
     #[test]
     fn a_payload_that_is_not_a_json_object_has_no_parts() {
         assert_eq!(input_parts(b"not json"), None);
