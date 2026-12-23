@@ -438,6 +438,13 @@ reviewer instructions or provider version makes the next review a full one,
 as does `--full`, `full-review: true` in the Action, or an `@vee review`
 comment.
 
+Every run says what it asked the model, in one line in the job log and at
+the top of the check's summary, counts first, for example
+`1 model run; 1 file reviewed now, 2 files carried over from review rev_… at 4c4bdd3`.
+A run that asked nothing says so: `0 model runs; everything carried over
+from review … at …`, so a passing check from carried findings never reads as
+a fresh review. `--output json` gives the same figures as `review_scope`.
+
 Add `--approval` to also publish whether the change may be approved without
 a person ([ADR 0015](../adr/0015-layered-approval-eligibility.md)).
 

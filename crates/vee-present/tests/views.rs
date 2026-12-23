@@ -54,6 +54,7 @@ fn review(findings: Vec<Finding>, blocking: Vec<String>, complete: bool) -> Revi
     ReviewResult {
         standards_digest: None,
         carried: None,
+        model_runs: None,
         schema_version: 2,
         review_id: "rev_1".into(),
         snapshot_id: "sha256:snap".into(),

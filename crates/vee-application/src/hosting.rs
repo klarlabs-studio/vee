@@ -1069,11 +1069,14 @@ fn publish_to_azure_devops(
         &reviewed.findings,
         &reviewed.finding_history,
     );
-    let check = crate::publication::gate_check_run(
-        &reviewed.gate,
-        pull_request,
-        reviewed.review_id.clone(),
-        &reviewed.snapshot_id,
+    let check = scoped_check(
+        crate::publication::gate_check_run(
+            &reviewed.gate,
+            pull_request,
+            reviewed.review_id.clone(),
+            &reviewed.snapshot_id,
+        ),
+        reviewed,
     );
     let (check_id, thread_ids) = crate::publication::publish_with_thread_ledger(
         store,
@@ -1375,11 +1378,14 @@ fn publish_to_provider(
         &reviewed.findings,
         &reviewed.finding_history,
     );
-    let check = crate::publication::gate_check_run(
-        &reviewed.gate,
-        pull_request,
-        reviewed.review_id.clone(),
-        &reviewed.snapshot_id,
+    let check = scoped_check(
+        crate::publication::gate_check_run(
+            &reviewed.gate,
+            pull_request,
+            reviewed.review_id.clone(),
+            &reviewed.snapshot_id,
+        ),
+        reviewed,
     );
     let receipt = crate::publication::publish_with_thread_ledger(
         store,
@@ -1408,6 +1414,18 @@ fn publish_to_provider(
         receipt.resolution_refused,
         receipt.resulting_revision,
     ))
+}
+
+/// `check` with what the review sent to the model and what it carried over
+/// as its summary's first line (#144): counts first, since a host may cut
+/// the summary.
+fn scoped_check(
+    mut check: vee_hosting::CheckRun,
+    reviewed: &crate::ReviewResult,
+) -> vee_hosting::CheckRun {
+    let scope = crate::review_scope::ReviewScope::of(reviewed).line();
+    check.summary = format!("{scope}\n\n{}", check.summary);
+    check
 }
 
 fn published_review<'a>(

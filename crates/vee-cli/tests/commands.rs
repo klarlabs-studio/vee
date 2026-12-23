@@ -93,6 +93,8 @@ struct State {
     files: Option<serde_json::Value>,
     /// Every check run created: its name, and its conclusion or status.
     named_checks: Vec<(String, String)>,
+    /// The summary of every check run created, in order.
+    check_summaries: Vec<String>,
 }
 
 impl State {
@@ -326,6 +328,12 @@ fn respond(state: &Mutex<State>, line: &str, body: &str, base: &str, head: &str)
             state
                 .checks
                 .push(request["conclusion"].as_str().unwrap_or("").to_owned());
+            state.check_summaries.push(
+                request["output"]["summary"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned(),
+            );
             state.named_checks.push((
                 request["name"].as_str().unwrap_or("").to_owned(),
                 request["conclusion"]
@@ -1013,7 +1021,9 @@ fn a_push_reviews_only_the_files_it_changed_and_keeps_earlier_findings() {
         base.clone(),
         first_head.clone(),
     );
-    // Each run: the paths reviewers were sent, and the run's output.
+    // Each run: the paths reviewers were sent, and the run's output. The
+    // number of provider runs it made goes in `runs`.
+    let runs = std::cell::Cell::new(0usize);
     let run_ci = |head: &str, extra: &[&str]| {
         state.lock().unwrap().head = Some(head.to_owned());
         for entry in std::fs::read_dir(&log).unwrap() {
@@ -1039,14 +1049,40 @@ fn a_push_reviews_only_the_files_it_changed_and_keeps_earlier_findings() {
             .output()
             .unwrap();
         let mut sent = std::collections::BTreeSet::new();
+        let mut count = 0;
         for entry in std::fs::read_dir(&log).unwrap() {
+            count += 1;
             let request: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(entry.unwrap().path()).unwrap()).unwrap();
             for file in request["context_files"].as_array().unwrap() {
                 sent.insert(file["path"].as_str().unwrap().to_owned());
             }
         }
+        runs.set(count);
         (output, sent)
+    };
+    // What a run said about its scope: in its JSON, on stderr, and first in
+    // the check it published (#144).
+    let scope_of = |output: &std::process::Output| {
+        let run: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let line = stderr
+            .lines()
+            .find_map(|line| line.strip_prefix("Vee: "))
+            .unwrap_or_else(|| panic!("no scope line in the log: {stderr}"))
+            .to_owned();
+        let check = state
+            .lock()
+            .unwrap()
+            .check_summaries
+            .last()
+            .cloned()
+            .unwrap();
+        assert!(
+            check.starts_with(&line),
+            "the check opens with the line: {check}"
+        );
+        (run["review_scope"].clone(), line)
     };
     let summary = || {
         let state = state.lock().unwrap();
@@ -1070,6 +1106,17 @@ fn a_push_reviews_only_the_files_it_changed_and_keeps_earlier_findings() {
     );
     assert_eq!(sent, ["src/a.rs", "src/b.rs"].map(String::from).into());
     assert!(summary().contains("**blocked**"));
+    // A full review: every file reviewed now, and its runs counted.
+    let (scope, line) = scope_of(&output);
+    assert_eq!(scope["reviewed_files"], 2, "{scope}");
+    assert_eq!(scope["carried_files"], 0, "{scope}");
+    assert_eq!(scope["model_runs"], runs.get(), "{scope}");
+    assert!(runs.get() > 0);
+    assert!(
+        line.starts_with(&format!("{} model run", runs.get()))
+            && line.ends_with("2 files reviewed now"),
+        "{line}"
+    );
 
     // 1b. A rerun on the same head has nothing to ask: the finding still
     //     blocks, and the required reviewer counts as done.
@@ -1082,6 +1129,18 @@ fn a_push_reviews_only_the_files_it_changed_and_keeps_earlier_findings() {
     );
     assert!(sent.is_empty(), "{sent:?}");
     assert!(summary().contains("**blocked**"));
+    // Fully carried: the log and the check say plainly that the model was
+    // not asked (#144).
+    let (scope, line) = scope_of(&output);
+    assert_eq!(scope["model_runs"], 0, "{scope}");
+    assert_eq!(scope["reviewed_files"], 0, "{scope}");
+    assert_eq!(scope["carried_files"], 2, "{scope}");
+    assert_eq!(scope["carried_from_head"], first_head.as_str());
+    assert!(
+        line.starts_with("0 model runs; everything carried over from review ")
+            && line.contains(&first_head[..7]),
+        "{line}"
+    );
 
     // 2. A push that changes only b.rs: reviewers see only b.rs, and the
     //    finding on a.rs still blocks.
@@ -1094,6 +1153,17 @@ fn a_push_reviews_only_the_files_it_changed_and_keeps_earlier_findings() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(sent, ["src/b.rs"].map(String::from).into());
+    // Partly carried: one file reviewed now, one carried over.
+    let (scope, line) = scope_of(&output);
+    assert_eq!(scope["reviewed_files"], 1, "{scope}");
+    assert_eq!(scope["carried_files"], 1, "{scope}");
+    assert_eq!(scope["model_runs"], runs.get(), "{scope}");
+    assert!(runs.get() > 0);
+    assert!(
+        line.contains("1 file reviewed now, 1 file carried over from review ")
+            && line.contains(&first_head[..7]),
+        "{line}"
+    );
     let text = summary();
     assert!(text.contains("carried over"), "{text}");
     assert!(text.contains(&first_head[..7]), "{text}");
