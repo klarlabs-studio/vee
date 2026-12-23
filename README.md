@@ -55,7 +55,7 @@ The installers put `vee` in `~/.local/bin` (set `VEE_INSTALL_DIR` to change it) 
 
 ## Reviews while you work
 
-The Claude Code plugin reviews an agent's changes before the agent finishes its turn, and keeps the agent working on blocking findings (`VEE_AGENT_REVIEW=off` turns this off). `vee hooks install` adds an optional `pre-push` hook that stops a push the gate blocks. Both act only in repositories with a `.vee.yaml`. See [using Vee day to day](docs/guides/daily-use.md) and [ADR 0021](docs/adr/0021-reviews-at-hand-off-points.md).
+The Claude Code plugin reviews an agent's changes before the agent finishes its turn, and keeps the agent working on blocking findings (`VEE_AGENT_REVIEW=off` turns this off). `vee hooks install` adds an optional `pre-push` hook that stops a push the gate blocks. Both act only in repositories with a `.vee.yaml`, and local use needs only a provider login or key, never a GitHub token ([what local use and CI need](docs/guides/pull-requests.md#what-local-use-and-ci-need)). See [using Vee day to day](docs/guides/daily-use.md) and [ADR 0021](docs/adr/0021-reviews-at-hand-off-points.md).
 
 ## The steward
 

@@ -44,6 +44,7 @@ mod providers;
 pub mod publication;
 pub mod pull_request_analytics;
 pub mod quorum;
+mod remote_fetch;
 pub mod repository_index;
 pub mod repository_map;
 mod review;

@@ -8,6 +8,14 @@ change configuration and output contracts.
 
 ### Changes
 
+- `vee init --ci github` gives the review job `contents: write`, so Vee can
+  resolve the thread of a fixed finding, and checks out with
+  `persist-credentials: false`, so no later step finds the token on disk.
+  Vee authenticates its own fetches from `origin` (signed reviews, a missing
+  base commit) with the job's token, passed to git in the environment and
+  scoped to the remote's URL. A failure to fetch signed reviews is now a
+  warning instead of a silently skipped reuse. The `--forks` workflow keeps
+  `contents: read`, and says what that costs (#148).
 - `vee doctor --live` sends each configured provider one small real review
   request (a one-line sample and the reviewer's instructions) and is ready
   only when the answer is a valid review, so "ready" means a review can
