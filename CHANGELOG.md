@@ -23,9 +23,11 @@ change configuration and output contracts.
   so when it starts (#149).
 - `vee ci run` says what it asked the model: one line in the job log and
   at the top of the check's summary, counts first, with the model runs, the
-  files reviewed now and the files carried over from an earlier review. A
-  run that asked nothing says "0 model runs; everything carried over from
-  …", so a pass from carried findings never reads as a fresh review. The
+  files reviewed now, the files carried over from an earlier review, and
+  the changed files no reviewer received (excluded by configuration, or left
+  out by the context limit). A run that asked nothing says so ("0 model
+  runs; everything carried over from …"), so a pass never reads as a fresh
+  review. The
   JSON result has the same figures as `review_scope`, and a review records
   its `model_runs` (#144).
 

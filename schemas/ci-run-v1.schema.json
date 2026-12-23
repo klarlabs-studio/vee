@@ -31,11 +31,14 @@
       "type": "object",
       "description": "What this run sent to the model and what it carried over from an earlier review of the pull request (#144). The job log and the check's summary say the same in one line.",
       "additionalProperties": false,
-      "required": ["reviewed_files", "carried_files", "partially_carried_files", "model_runs"],
+      "required": ["reviewed_files", "carried_files", "partially_carried_files", "not_reviewed_files", "excluded_files", "left_out_files", "model_runs"],
       "properties": {
-        "reviewed_files": { "type": "integer", "minimum": 0, "description": "Changed files sent to reviewers in this run." },
+        "reviewed_files": { "type": "integer", "minimum": 0, "description": "Changed files at least one reviewer received in this run, as full source or as a bounded diff." },
         "carried_files": { "type": "integer", "minimum": 0, "description": "Changed files not sent again; their earlier findings were carried over." },
         "partially_carried_files": { "type": "integer", "minimum": 0, "description": "Of reviewed_files, those whose unchanged hunks kept their earlier findings (ADR 0036)." },
+        "not_reviewed_files": { "type": "integer", "minimum": 0, "description": "Changed files no reviewer received and that were not carried over: excluded_files plus left_out_files." },
+        "excluded_files": { "type": "integer", "minimum": 0, "description": "Of not_reviewed_files, those the review's or every reviewer's include and exclude rules filtered out." },
+        "left_out_files": { "type": "integer", "minimum": 0, "description": "Of not_reviewed_files, those left out for another reason: the context limit, or only their metadata was sent." },
         "carried_from_head": { "type": "string", "description": "The head the carried findings were reviewed at." },
         "carried_from_review": { "type": "string", "description": "The review the carried findings came from." },
         "model_runs": { "type": ["integer", "null"], "minimum": 0, "description": "Provider runs started: each reviewer sample once; cached answers and carried files none. Null when not recorded." }

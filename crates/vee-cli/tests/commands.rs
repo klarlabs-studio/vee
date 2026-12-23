@@ -1110,6 +1110,7 @@ fn a_push_reviews_only_the_files_it_changed_and_keeps_earlier_findings() {
     let (scope, line) = scope_of(&output);
     assert_eq!(scope["reviewed_files"], 2, "{scope}");
     assert_eq!(scope["carried_files"], 0, "{scope}");
+    assert_eq!(scope["not_reviewed_files"], 0, "{scope}");
     assert_eq!(scope["model_runs"], runs.get(), "{scope}");
     assert!(runs.get() > 0);
     assert!(

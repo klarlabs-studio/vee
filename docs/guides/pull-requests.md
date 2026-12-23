@@ -468,9 +468,14 @@ comment.
 Every run says what it asked the model, in one line in the job log and at
 the top of the check's summary, counts first, for example
 `1 model run; 1 file reviewed now, 2 files carried over from review rev_… at 4c4bdd3`.
-A run that asked nothing says so: `0 model runs; everything carried over
-from review … at …`, so a passing check from carried findings never reads as
-a fresh review. `--output json` gives the same figures as `review_scope`.
+A file counts as reviewed when a reviewer received it, as full source or as
+a bounded diff. Changed files no reviewer received are counted apart, as
+excluded by the include and exclude rules or left out (the context limit, or
+metadata only): `3 model runs; 2 files reviewed now, 1 not reviewed
+(excluded)`. A run that asked nothing says so: `0 model runs; everything
+carried over from review … at …`, or `0 model runs; nothing was sent to the
+model: …` with what it was instead, so a passing check never reads as a
+fresh review. `--output json` gives the same figures as `review_scope`.
 
 Add `--approval` to also publish whether the change may be approved without
 a person ([ADR 0015](../adr/0015-layered-approval-eligibility.md)).
