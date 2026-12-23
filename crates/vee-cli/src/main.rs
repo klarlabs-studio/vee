@@ -3037,6 +3037,7 @@ fn run() -> Result<u8> {
                         .map(|sink| sink as &dyn vee_application::ReviewProgressSink),
                     carried: None,
                     pull_request_history: None,
+                    judged_earlier: Vec::new(),
                     linked_items: Vec::new(),
                     context_pages,
                 },

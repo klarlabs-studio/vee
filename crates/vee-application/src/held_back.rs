@@ -1,0 +1,286 @@
+//! Findings held back by a dismissal given earlier on the same pull request
+//! (#169): the same complaint about code a person already judged, raised
+//! again at another line of the same function after an unrelated edit.
+//!
+//! A finding is held back only when all of these hold:
+//! - it is medium or below and does not block; high and critical findings
+//!   are held back only by their exact fingerprint, as before;
+//! - a standing dismissal, given on a known head, dismissed a finding of the
+//!   same category in the same file and the same function;
+//! - the line that dismissed finding named is still in that function,
+//!   unchanged: the code the person judged is still there;
+//! - the lines the new finding names are unchanged since the head the
+//!   dismissal was given on. A finding on new or changed lines comes back.
+//!
+//! Everything earlier comes from Vee's own record on the pull request. A
+//! missing, unreadable or foreign record holds nothing back, and neither
+//! does a record whose dismissed finding no longer matches its source.
+
+use crate::incremental::ReviewRecord;
+use crate::pr_commands::PullRequestDismissal;
+use std::collections::BTreeSet;
+use vee_core::{Finding, Severity};
+
+/// A finding a person on the pull request dismissed, with their reason,
+/// for the reviewer's prompt (#169). The reason is untrusted text.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct JudgedEarlier {
+    pub finding_id: String,
+    pub category: String,
+    pub path: Option<String>,
+    pub line: Option<u32>,
+    pub reason: String,
+}
+
+/// What people on the pull request judged earlier: each standing dismissal
+/// whose finding is in Vee's record of the last review.
+pub(crate) fn judged_earlier(
+    dismissals: &[PullRequestDismissal],
+    earlier: Option<&ReviewRecord>,
+) -> Vec<JudgedEarlier> {
+    let Some(earlier) = earlier else {
+        return Vec::new();
+    };
+    dismissals
+        .iter()
+        .filter_map(|dismissal| {
+            let finding = earlier
+                .findings
+                .iter()
+                .find(|finding| finding.fingerprint == dismissal.fingerprint)?;
+            Some(JudgedEarlier {
+                finding_id: dismissal.finding_id.clone(),
+                category: finding.category.clone(),
+                path: finding.path.clone(),
+                line: finding.line,
+                reason: dismissal.reason.clone(),
+            })
+        })
+        .collect()
+}
+
+/// A finding held back, and the dismissal it leans on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldBack {
+    pub finding: Finding,
+    pub dismissed_finding_id: String,
+    pub dismissed_by: String,
+    pub reason: String,
+}
+
+/// What this needs of the repository: a file at a commit, and which of its
+/// lines at `to` are new or changed since `from`. `None` when either is
+/// unavailable, which holds nothing back.
+pub(crate) trait SourceHistory {
+    fn file_at(&self, oid: &str, path: &str) -> Option<String>;
+    fn changed_lines(&self, from: &str, to: &str, path: &str) -> Option<BTreeSet<u32>>;
+}
+
+/// The findings of a review held back by standing dismissals. `findings`
+/// are the review's findings at `head_oid`, `blocking` the IDs of those that
+/// block, and `earlier` Vee's record of the last review on the pull request.
+pub(crate) fn held_back(
+    source: &dyn SourceHistory,
+    findings: &[Finding],
+    blocking: &[String],
+    dismissals: &[PullRequestDismissal],
+    earlier: Option<&ReviewRecord>,
+    head_oid: &str,
+) -> Vec<HeldBack> {
+    let Some(earlier) = earlier else {
+        return Vec::new();
+    };
+    let judged: Vec<Judged> = dismissals
+        .iter()
+        .filter_map(|dismissal| Judged::resolve(source, dismissal, earlier))
+        .collect();
+    if judged.is_empty() {
+        return Vec::new();
+    }
+    let exactly_dismissed: BTreeSet<&str> = dismissals
+        .iter()
+        .map(|dismissal| dismissal.fingerprint.as_str())
+        .collect();
+    findings
+        .iter()
+        .filter(|finding| {
+            matches!(
+                finding.severity,
+                Severity::Medium | Severity::Low | Severity::Info
+            ) && !blocking.contains(&finding.id)
+                && !exactly_dismissed.contains(finding.fingerprint.as_str())
+        })
+        .filter_map(|finding| {
+            let judged = judged
+                .iter()
+                .find(|judged| judged.holds_back(source, finding, head_oid))?;
+            Some(HeldBack {
+                finding: finding.clone(),
+                dismissed_finding_id: judged.dismissal.finding_id.clone(),
+                dismissed_by: judged.dismissal.author.clone(),
+                reason: judged.dismissal.reason.clone(),
+            })
+        })
+        .collect()
+}
+
+/// A dismissal resolved against the record: what the person judged, where.
+struct Judged<'a> {
+    dismissal: &'a PullRequestDismissal,
+    dismissal_head: String,
+    category: String,
+    path: String,
+    function: String,
+    /// The dismissed line's text, whitespace-normalized.
+    judged_line: String,
+}
+
+impl<'a> Judged<'a> {
+    fn resolve(
+        source: &dyn SourceHistory,
+        dismissal: &'a PullRequestDismissal,
+        earlier: &ReviewRecord,
+    ) -> Option<Self> {
+        let dismissal_head = dismissal.head_oid.clone()?;
+        let dismissed = earlier
+            .findings
+            .iter()
+            .find(|finding| finding.fingerprint == dismissal.fingerprint)?;
+        let path = dismissed.path.clone()?;
+        let line = dismissed.line?;
+        let text = source.file_at(&earlier.head_oid, &path)?;
+        let judged_line = normalized(text.lines().nth(line.checked_sub(1)? as usize)?);
+        // The record must agree with its source: the fingerprint is made
+        // from this very line, so a damaged record matches nothing.
+        if judged_line.is_empty()
+            || vee_core::fingerprint(&dismissed.category, Some(&path), &judged_line)
+                != dismissal.fingerprint
+        {
+            return None;
+        }
+        let (function, _, _) = enclosing_function(&path, &text, line)?;
+        Some(Self {
+            dismissal,
+            dismissal_head,
+            category: dismissed.category.trim().to_lowercase(),
+            path,
+            function,
+            judged_line,
+        })
+    }
+
+    fn holds_back(&self, source: &dyn SourceHistory, finding: &Finding, head_oid: &str) -> bool {
+        let (Some(path), Some(line)) = (finding.path.as_deref(), finding.line) else {
+            return false;
+        };
+        if path != self.path || finding.category.trim().to_lowercase() != self.category {
+            return false;
+        }
+        let Some(text) = source.file_at(head_oid, path) else {
+            return false;
+        };
+        let Some((function, start, end)) = enclosing_function(path, &text, line) else {
+            return false;
+        };
+        if function != self.function {
+            return false;
+        }
+        // The code the person judged is still in the function, unchanged.
+        let still_judged = text
+            .lines()
+            .skip(start - 1)
+            .take(end + 1 - start)
+            .any(|candidate| normalized(candidate) == self.judged_line);
+        if !still_judged {
+            return false;
+        }
+        // The lines the new finding names are unchanged since the dismissal.
+        source
+            .changed_lines(&self.dismissal_head, head_oid, path)
+            .is_some_and(|changed| !changed.contains(&line))
+    }
+}
+
+fn normalized(line: &str) -> String {
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The top-level declaration enclosing 1-based `line` of `text`: its name
+/// and its first and last line, the last being the line before the next
+/// declaration.
+fn enclosing_function(path: &str, text: &str, line: u32) -> Option<(String, usize, usize)> {
+    let line = line as usize;
+    let count = text.lines().count();
+    let declarations = crate::impact::declaration_lines(path, text);
+    let index = declarations
+        .iter()
+        .rposition(|(declared, _)| *declared < line)?;
+    let (declared, symbol) = &declarations[index];
+    let end = declarations.get(index + 1).map_or(count, |(next, _)| *next);
+    Some((symbol.clone(), declared + 1, end))
+}
+
+/// The repository's own history, through Git.
+pub(crate) struct GitHistory<'a> {
+    pub root: &'a std::path::Path,
+}
+
+impl SourceHistory for GitHistory<'_> {
+    fn file_at(&self, oid: &str, path: &str) -> Option<String> {
+        vee_git::validate_revision(oid).ok()?;
+        let bytes = vee_git::read_tree_file(self.root, oid, std::path::Path::new(path))
+            .ok()
+            .flatten()?;
+        String::from_utf8(bytes).ok()
+    }
+
+    fn changed_lines(&self, from: &str, to: &str, path: &str) -> Option<BTreeSet<u32>> {
+        vee_git::validate_revision(from).ok()?;
+        vee_git::validate_revision(to).ok()?;
+        vee_git::changed_new_lines(self.root, from, to, std::path::Path::new(path)).ok()
+    }
+}
+
+/// The summary's section listing what was held back, each collapsed with its
+/// severity, line, first sentence and the dismissal it leans on. The
+/// dismissal's reason is text from the pull request, so it is neutralized.
+pub(crate) fn summary_section(held_back: &[HeldBack]) -> Option<String> {
+    if held_back.is_empty() {
+        return None;
+    }
+    let mut text = format!(
+        "<details><summary>{} finding(s) held back by earlier dismissals</summary>\n\nThe same kind of finding, in the same function as one a person dismissed, on lines unchanged since. Reply on the dismissal if one of these is a different defect.\n",
+        held_back.len()
+    );
+    for item in held_back {
+        let finding = &item.finding;
+        let first_sentence = finding
+            .rationale
+            .split_inclusive(". ")
+            .next()
+            .unwrap_or(&finding.rationale)
+            .trim();
+        // The path and the finding ID come from the pull request: one code
+        // span each, on one line, so neither can reach Vee's record below.
+        let location = format!(
+            "{}:{}",
+            finding.path.as_deref().unwrap_or(""),
+            finding.line.unwrap_or(0)
+        );
+        text.push_str(&format!(
+            "\n- **{}** {}: {} (leans on the dismissal of {} by {}: {})",
+            finding.severity.as_str(),
+            crate::posted_text::code_span(&location),
+            crate::posted_text::neutralize(first_sentence),
+            crate::posted_text::code_span(&item.dismissed_finding_id),
+            crate::posted_text::neutralize(&item.dismissed_by),
+            crate::posted_text::neutralize(&item.reason),
+        ));
+    }
+    text.push_str("\n\n</details>");
+    Some(text)
+}
+
+#[cfg(test)]
+#[path = "tests/held_back.rs"]
+mod tests;

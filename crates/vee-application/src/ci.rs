@@ -632,6 +632,23 @@ pub(crate) fn review(
         .ok(),
         _ => None,
     };
+    // What people already judged on this pull request, for the reviewer's
+    // prompt as untrusted text (#169). Without it the review goes ahead.
+    let judged_earlier = match &conversation {
+        Some((host, comments)) => decisions_on_pull_request(
+            root,
+            pull_request,
+            &**host,
+            comments,
+            actor_login.as_deref().unwrap_or_default(),
+        )
+        .map(|decisions| crate::held_back::judged_earlier(&decisions.dismissals, earlier.as_ref()))
+        .unwrap_or_else(|error| {
+            eprintln!("warning: earlier dismissals are not shown to reviewers: {error:#}");
+            Vec::new()
+        }),
+        None => Vec::new(),
+    };
     let linked_items = if options.linked_context {
         linked_items(pull_request).unwrap_or_else(|error| {
             // Linked items are background, so the review goes ahead without them.
@@ -660,6 +677,7 @@ pub(crate) fn review(
             progress: None,
             carried,
             pull_request_history,
+            judged_earlier,
             linked_items,
             context_pages: Vec::new(),
         },
@@ -857,6 +875,22 @@ pub(crate) fn publish(
         None => Default::default(),
     };
     apply_waivers(workspace, &review, &pull_request, &decisions)?;
+    // The same complaint about code a person already judged opens no thread
+    // again; the summary lists it instead (#169).
+    let held_back = crate::held_back::held_back(
+        &crate::held_back::GitHistory { root },
+        &review.findings,
+        &review.gate.blocking_findings,
+        &decisions.dismissals,
+        earlier_record.as_ref(),
+        &pull_request.head_oid,
+    );
+    let mut dismissed_fingerprints = decisions.dismissed_fingerprints();
+    dismissed_fingerprints.extend(
+        held_back
+            .iter()
+            .map(|item| item.finding.fingerprint.clone()),
+    );
     let publication = crate::hosting::publish_review(
         workspace,
         crate::hosting::PublishRequest {
@@ -870,7 +904,7 @@ pub(crate) fn publish(
             },
             approval: options.approval,
             pull_request_threads,
-            dismissed_fingerprints: decisions.dismissed_fingerprints(),
+            dismissed_fingerprints,
         },
     )?;
     if let Some(warning) = refused_resolution_warning(
@@ -968,6 +1002,7 @@ pub(crate) fn publish(
                 walkthrough: walkthrough.as_ref(),
                 self_review: self_review_on
                     .then(|| (pull_request.author.clone(), confirmed.clone())),
+                held_back: crate::held_back::summary_section(&held_back),
             },
         ) {
             // The next review is then a full one.
@@ -1411,6 +1446,8 @@ struct SummaryUpdate<'a> {
     /// With `self_review: true`: the pull request's author and their
     /// confirmation for this head, if given (ADR 0059).
     self_review: Option<(Option<String>, Option<crate::incremental::SelfReview>)>,
+    /// The findings held back by earlier dismissals, collapsed (#169).
+    held_back: Option<String>,
 }
 
 fn publish_summary(
@@ -1426,6 +1463,7 @@ fn publish_summary(
         existing,
         walkthrough,
         self_review,
+        held_back,
     } = update;
     let self_review_section = self_review.as_ref().map(|(author, confirmed)| {
         crate::self_review::section(
@@ -1462,8 +1500,11 @@ fn publish_summary(
         &pull_request.head_oid,
         approval,
         encoded.clone(),
-        None,
-        self_review_section.as_deref(),
+        SummarySections {
+            walkthrough: None,
+            self_review: self_review_section.as_deref(),
+            held_back: held_back.as_deref(),
+        },
     );
     let walkthrough = walkthrough.and_then(|inputs| {
         let budget = MAX_SUMMARY_CHARS.saturating_sub(without.chars().count() + 4);
@@ -1485,8 +1526,11 @@ fn publish_summary(
             &pull_request.head_oid,
             approval,
             encoded,
-            Some(&section),
-            self_review_section.as_deref(),
+            SummarySections {
+                walkthrough: Some(&section),
+                self_review: self_review_section.as_deref(),
+                held_back: held_back.as_deref(),
+            },
         ),
         None => without,
     };
@@ -1502,15 +1546,28 @@ fn publish_summary(
     }
 }
 
+/// The optional sections of Vee's summary comment.
+#[derive(Clone, Copy, Default)]
+struct SummarySections<'a> {
+    walkthrough: Option<&'a str>,
+    self_review: Option<&'a str>,
+    /// The findings held back by earlier dismissals (#169).
+    held_back: Option<&'a str>,
+}
+
 fn summary_text(
     review: &crate::ReviewResult,
     gate: vee_core::GateStatus,
     head_oid: &str,
     approval: Option<&crate::incremental::ApprovalVerdict>,
     record: Option<String>,
-    walkthrough: Option<&str>,
-    self_review: Option<&str>,
+    sections: SummarySections<'_>,
 ) -> String {
+    let SummarySections {
+        walkthrough,
+        self_review,
+        held_back,
+    } = sections;
     let short = |oid: &str| oid.chars().take(7).collect::<String>();
     let verdict = match gate {
         vee_core::GateStatus::Pass => "passed",
@@ -1554,6 +1611,10 @@ fn summary_text(
     if let Some(self_review) = self_review {
         text.push_str("\n\n");
         text.push_str(self_review);
+    }
+    if let Some(held_back) = held_back {
+        text.push_str("\n\n");
+        text.push_str(held_back);
     }
     text.push_str(
         "\n\n<sub>Vee updates this comment after each review. Comment `@vee review` to review the whole change again.</sub>\n\n",

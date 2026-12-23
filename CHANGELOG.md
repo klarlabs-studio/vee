@@ -8,6 +8,21 @@ change configuration and output contracts.
 
 ### Changes
 
+- A dismissal on a pull request now also holds back the same complaint
+  raised again elsewhere in the code the person judged. A later finding is
+  held back, opening no thread, only when it is medium or lower and does
+  not block, has the dismissed finding's category, file and function, names
+  lines unchanged since the head the dismissal was given on, and the line
+  the person judged is still in the function, unchanged. A finding on new
+  or changed lines, or a high or critical one, comes back; only its exact
+  fingerprint dismisses those, as before. The summary lists each finding
+  held back, collapsed, with its severity, line, first sentence and the
+  dismissal it leans on. Only Vee's own record counts; a missing, foreign
+  or damaged one holds nothing back, and neither do dismissals acknowledged
+  before Vee recorded their head, which it now does. Reviewers also get the
+  dismissed findings and their reasons as untrusted text, and begin the
+  rationale of a finding that is the one judged earlier with "Judged
+  earlier:" (#169).
 - `VEE_STORE=main`, set in the environment, keeps a linked Git worktree's
   reviews in the main worktree's `.vee/vee.sqlite` (the Git directory's
   `vee/` in a bare repository), so removing the worktree no longer removes
