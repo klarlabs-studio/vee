@@ -634,7 +634,14 @@ pub fn run_review_with_provider_and_selection_context(
             let (source_text, source_is_binary) = as_text(source_bytes);
             let lfs = base_is_lfs_pointer || file.status == "lfs_pointer";
             if lfs || base_is_binary || source_is_binary {
-                // Only the textual side, if any, is sent, so only it is charged.
+                // Only the textual side, if any, is sent, so only it is
+                // charged; and only as review.context allows: never the old
+                // side but under `whole`, and nothing whole under `diff`.
+                let (base_text, source_text) = match config.review.changed_files() {
+                    vee_core::ChangedFilesContext::Whole => (base_text, source_text),
+                    vee_core::ChangedFilesContext::HeadAndDiff => (None, source_text),
+                    vee_core::ChangedFilesContext::Diff => (None, None),
+                };
                 let sent = base_text.as_ref().map_or(0, String::len)
                     + source_text.as_ref().map_or(0, String::len);
                 omissions.changed(if lfs {

@@ -50,6 +50,11 @@
           "minimum": 1,
           "maximum": 16777216
         },
+        "finding_grouping": {
+          "enum": ["fingerprint", "meaning"],
+          "default": "fingerprint",
+          "description": "How the findings of all reviewers are combined: fingerprint merges identical findings only; meaning also merges findings that restate one defect (ADR 0064)."
+        },
         "context": {
           "type": "object",
           "additionalProperties": false,
