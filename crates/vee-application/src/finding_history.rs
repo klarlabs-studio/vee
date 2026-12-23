@@ -197,6 +197,7 @@ mod tests {
 
     fn finding(id: &str, category: &str) -> Finding {
         Finding {
+            known: None,
             restated_fingerprints: Vec::new(),
             id: id.into(),
             fingerprint: format!("sha256:{id}"),

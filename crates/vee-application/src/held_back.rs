@@ -21,6 +21,14 @@ use crate::pr_commands::PullRequestDismissal;
 use std::collections::BTreeSet;
 use vee_core::{Finding, Severity};
 
+/// The pull request's own title and description, as its author wrote them,
+/// for the reviewer's prompt (#169). Untrusted text.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct PullRequestText {
+    pub title: String,
+    pub body: String,
+}
+
 /// A finding a person on the pull request dismissed, with their reason,
 /// for the reviewer's prompt (#169). The reason is untrusted text.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -279,6 +287,31 @@ pub(crate) fn summary_section(held_back: &[HeldBack]) -> Option<String> {
     }
     text.push_str("\n\n</details>");
     Some(text)
+}
+
+/// The findings the pull request's own text names as known limits (#169):
+/// a reviewer marked them `stated_limit`, and the words it quotes are in the
+/// title or description. The text is untrusted, so it only moves a finding
+/// of medium or lower that does not block to its own list; a blocking,
+/// high or critical finding opens its thread whatever the text says.
+pub(crate) fn stated_limits(
+    findings: &[Finding],
+    blocking: &[String],
+    text: Option<&PullRequestText>,
+) -> Vec<Finding> {
+    // Red first (#169, part 2): not built yet.
+    let _ = (findings, blocking, text);
+    Vec::new()
+
+}
+
+/// The summary's section listing the findings the pull request names as
+/// known limits, collapsed, each with the words it quotes (#169).
+pub(crate) fn stated_limits_section(findings: &[Finding]) -> Option<String> {
+    // Red first (#169, part 2): not built yet.
+    let _ = findings;
+    None
+
 }
 
 /// The findings that open no thread because their confidence is below

@@ -45,6 +45,16 @@
               },
               "additionalProperties": false
             }
+          },
+          "known": {
+            "type": ["object", "null"],
+            "description": "Set only when the pull request's own title or description names this defect as a known or accepted limit: kind stated_limit, with quote the words of that text that name it, copied exactly. Still report the finding and rate it by the severity rules. Otherwise omit it or use null.",
+            "required": ["kind", "quote"],
+            "properties": {
+              "kind": {"enum": ["stated_limit"]},
+              "quote": {"type": "string", "minLength": 1, "maxLength": 500}
+            },
+            "additionalProperties": false
           }
         },
         "additionalProperties": false

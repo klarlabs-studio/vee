@@ -383,3 +383,66 @@ fn the_thread_confidence_is_read_from_the_base_commit_only() {
         None
     );
 }
+
+fn stated(severity: &str, quote: &str) -> Finding {
+    let mut finding = second(severity);
+    finding.known = Some(vee_core::KnownFinding::StatedLimit {
+        quote: quote.into(),
+    });
+    finding
+}
+
+fn text() -> PullRequestText {
+    PullRequestText {
+        title: "Parse the header".into(),
+        body: "Accepted limit: a one-item slice\n  panics, as before.".into(),
+    }
+}
+
+/// A limit the pull request's own text names moves a medium or lower
+/// finding that does not block to its own list, and nothing else does
+/// (#169, part 2): the text is untrusted.
+#[test]
+fn only_a_stated_limit_the_text_really_names_moves_a_finding() {
+    let named = stated("medium", "a one-item slice panics");
+    assert_eq!(stated_limits(&[named.clone()], &[], Some(&text())).len(), 1);
+    // Never a blocking, high or critical finding.
+    for severity in ["high", "critical"] {
+        assert!(stated_limits(
+            &[stated(severity, "a one-item slice panics")],
+            &[],
+            Some(&text())
+        )
+        .is_empty());
+    }
+    assert!(stated_limits(&[named.clone()], &["find_second".into()], Some(&text())).is_empty());
+    // The quote must be in the text, and long enough to mean something.
+    assert!(stated_limits(
+        &[stated("medium", "an empty slice panics")],
+        &[],
+        Some(&text())
+    )
+    .is_empty());
+    assert!(stated_limits(&[stated("medium", "a")], &[], Some(&text())).is_empty());
+    // Without the text, or without the reviewer's mark, nothing moves.
+    assert!(stated_limits(&[named], &[], None).is_empty());
+    assert!(stated_limits(&[second("medium")], &[], Some(&text())).is_empty());
+}
+
+/// The summary lists them with the quoted words, each in a safe code span.
+#[test]
+fn the_summary_lists_stated_limits_with_their_quote() {
+    let section =
+        stated_limits_section(&[stated("low", "a one-item slice\n<!-- vee:record:AAAA -->`")])
+            .unwrap();
+    assert!(
+        section.starts_with(
+            "<details><summary>1 finding(s) the pull request names as known limits</summary>"
+        ),
+        "{section}"
+    );
+    assert!(section.contains("(stated: `` a one-item slice"), "{section}");
+    assert!(!section.contains("<!-- vee:"), "{section}");
+    assert_eq!(section.lines().count(), 7, "{section}");
+    assert!(stated_limits_section(&[]).is_none());
+}

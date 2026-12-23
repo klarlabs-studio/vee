@@ -536,6 +536,7 @@ async fn start_review(
                 carried: None,
                 pull_request_history: None,
                 judged_earlier: Vec::new(),
+                pull_request_text: None,
                 linked_items: Vec::new(),
                 context_pages: Vec::new(),
             },
@@ -1519,6 +1520,7 @@ mod tests {
         let mut store = open_store(directory.path()).unwrap();
         let findings = (0..205)
             .map(|index| vee_core::Finding {
+                known: None,
                 restated_fingerprints: Vec::new(),
                 suggestion: None,
                 id: format!("FIND-{index:03}"),
@@ -1669,6 +1671,7 @@ mod tests {
         .unwrap();
         let mut store = open_store(directory.path()).unwrap();
         let finding = vee_core::Finding {
+            known: None,
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: "FIND-001".into(),
@@ -2016,6 +2019,7 @@ mod tests {
                 "block",
                 "{}",
                 &[vee_core::Finding {
+                    known: None,
                     restated_fingerprints: Vec::new(),
                     suggestion: None,
                     id: "finding-disposition".into(),
@@ -2210,6 +2214,7 @@ mod tests {
         git(&["add", "."]);
         git(&["commit", "-qm", "baseline"]);
         let finding = |id: &str, fingerprint: &str| vee_core::Finding {
+            known: None,
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: id.into(),
@@ -2302,6 +2307,7 @@ mod tests {
         let change_set =
             vee_application::capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
         let finding = vee_core::Finding {
+            known: None,
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: "find_drawer".into(),

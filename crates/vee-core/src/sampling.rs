@@ -351,6 +351,7 @@ mod tests {
 
     fn finding(fingerprint: &str, path: &str, line: Option<u32>, severity: Severity) -> Finding {
         Finding {
+            known: None,
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: format!("find_{fingerprint}"),
@@ -373,6 +374,7 @@ mod tests {
 
     fn said(fingerprint: &str, line: u32, category: &str, rationale: &str) -> Finding {
         Finding {
+            known: None,
             category: category.into(),
             rationale: rationale.into(),
             ..finding(fingerprint, "src/lib.rs", Some(line), Severity::High)
