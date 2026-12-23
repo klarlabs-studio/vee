@@ -1,4 +1,3 @@
-#![allow(dead_code)] // red first: unused until excerpt_reference is built
 //! Excerpts of an impact reference (#164): instead of the whole file, its
 //! header, the top-level declaration around each line that uses a changed
 //! symbol, and a one-line outline of its other declarations. Line numbers
@@ -70,15 +69,95 @@ struct Range {
 /// edge has, or past the end are ignored: such a reference gets its header
 /// and outline only.
 pub(crate) fn excerpt_reference(
-    _path: &str,
-    _text: &str,
-    _evidence_lines: &[u32],
+    path: &str,
+    text: &str,
+    evidence_lines: &[u32],
 ) -> ReferenceExcerpts {
-    // Red first: not built yet.
-    ReferenceExcerpts {
-        excerpts: Vec::new(),
-        outline: Vec::new(),
+    let lines: Vec<&str> = text.split_inclusive('\n').collect();
+    let count = lines.len();
+    // 1-based declaring lines, in order.
+    let declarations: Vec<(usize, String)> = crate::impact::declaration_lines(path, text)
+        .into_iter()
+        .map(|(index, symbol)| (index + 1, symbol))
+        .collect();
+    let mut ranges = Vec::new();
+    let first_declaration = declarations.first().map_or(count + 1, |(line, _)| *line);
+    let header_end = (first_declaration - 1).min(HEADER_LINES).min(count);
+    if header_end >= 1 {
+        ranges.push(Range {
+            start: 1,
+            end: header_end,
+            symbol: None,
+            truncated: false,
+        });
     }
+    let mut evidence: Vec<usize> = evidence_lines
+        .iter()
+        .map(|line| *line as usize)
+        .filter(|line| (1..=count).contains(line))
+        .collect();
+    evidence.sort_unstable();
+    evidence.dedup();
+    for line in evidence {
+        let window = |symbol: Option<String>, low: usize, high: usize| Range {
+            start: line.saturating_sub(WINDOW_LINES).max(low),
+            end: (line + WINDOW_LINES).min(high),
+            symbol,
+            truncated: true,
+        };
+        let enclosing = declarations
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, (start, _))| *start <= line);
+        ranges.push(match enclosing {
+            Some((index, (start, symbol))) => {
+                let end = declarations
+                    .get(index + 1)
+                    .map_or(count, |(next, _)| next - 1);
+                if end + 1 - start > MAX_DECLARATION_LINES {
+                    window(Some(symbol.clone()), *start, end)
+                } else {
+                    Range {
+                        start: *start,
+                        end,
+                        symbol: Some(symbol.clone()),
+                        truncated: false,
+                    }
+                }
+            }
+            None => window(None, 1, count),
+        });
+    }
+    let ranges = merge(ranges);
+    let shown = |line: usize| {
+        ranges
+            .iter()
+            .any(|range| (range.start..=range.end).contains(&line))
+    };
+    let outline = declarations
+        .iter()
+        .filter(|(line, _)| !shown(*line))
+        .map(|(line, _)| OutlineEntry {
+            line: *line,
+            text: lines[line - 1]
+                .trim()
+                .chars()
+                .take(OUTLINE_LINE_CHARS)
+                .collect(),
+        })
+        .collect();
+    let excerpts = ranges
+        .into_iter()
+        .map(|range| Excerpt {
+            text: lines[range.start - 1..range.end].concat(),
+            start_line: range.start,
+            end_line: range.end,
+            symbol: range.symbol,
+            truncated: range.truncated,
+        })
+        .collect();
+    ReferenceExcerpts { excerpts, outline }
 }
 
 /// Overlapping or adjacent ranges become one; the first keeps its symbol.
