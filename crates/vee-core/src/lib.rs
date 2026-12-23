@@ -3675,7 +3675,7 @@ policy_profiles:
     fn review_context_defaults_to_a_diff_and_a_64_kib_reference_cap() {
         let unset = ReviewConfig::default();
         assert_eq!(unset.changed_files(), ChangedFilesContext::Diff);
-        assert_eq!(unset.max_reference_bytes(), Some(65_536));
+        assert_eq!(unset.max_reference_bytes(), 65_536);
         let only_whole = ReviewConfig {
             context: Some(ReviewContextConfig {
                 changed_files: Some(ChangedFilesContext::Whole),
@@ -3684,7 +3684,7 @@ policy_profiles:
             ..ReviewConfig::default()
         };
         assert_eq!(only_whole.changed_files(), ChangedFilesContext::Whole);
-        assert_eq!(only_whole.max_reference_bytes(), Some(65_536));
+        assert_eq!(only_whole.max_reference_bytes(), 65_536);
         assert!(!serde_json::to_string(&unset).unwrap().contains("context"));
     }
 
@@ -4663,8 +4663,13 @@ pub struct ReviewConfig {
     pub context: Option<ReviewContextConfig>,
 }
 
+/// The most bytes of impact references a reviewer receives when
+/// `review.context.max_reference_bytes` is unset: the cap stage 1 of #164
+/// measured.
+pub const DEFAULT_MAX_REFERENCE_BYTES: usize = 64 * 1024;
+
 impl ReviewConfig {
-    /// How changed files are sent; whole files unless configured.
+    /// How changed files are sent; a bounded diff unless configured.
     pub fn changed_files(&self) -> ChangedFilesContext {
         self.context
             .as_ref()
@@ -4672,11 +4677,15 @@ impl ReviewConfig {
             .unwrap_or_default()
     }
 
-    /// The most bytes of impact references a reviewer receives, if limited.
-    pub fn max_reference_bytes(&self) -> Option<usize> {
+    /// The most bytes of impact references a reviewer receives:
+    /// [`DEFAULT_MAX_REFERENCE_BYTES`] unless configured. A cap no smaller
+    /// than `max_context_bytes` never binds, which is how references shared
+    /// the whole budget before.
+    pub fn max_reference_bytes(&self) -> usize {
         self.context
             .as_ref()
             .and_then(|context| context.max_reference_bytes)
+            .unwrap_or(DEFAULT_MAX_REFERENCE_BYTES)
     }
 }
 
@@ -4684,11 +4693,11 @@ impl ReviewConfig {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewContextConfig {
-    /// How a changed file is sent; `whole` when unset.
+    /// How a changed file is sent; `diff` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_files: Option<ChangedFilesContext>,
     /// The most bytes of impact references (files the change may affect)
-    /// each reviewer receives; within `max_context_bytes` when unset.
+    /// each reviewer receives; 64 KiB when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_reference_bytes: Option<usize>,
 }
@@ -4698,13 +4707,16 @@ pub struct ReviewContextConfig {
 #[serde(rename_all = "snake_case")]
 pub enum ChangedFilesContext {
     /// The file before and after the change, in full, while the context
-    /// budget allows; otherwise a bounded diff.
-    #[default]
+    /// budget allows; otherwise a bounded diff. The default before stage 1
+    /// of #164.
     Whole,
     /// The file after the change in full and a bounded diff in place of the
     /// file before it.
     HeadAndDiff,
     /// A bounded diff only: the changed lines with 40 lines around them.
+    /// The default: stage 1 of #164 found the same labeled defects with
+    /// about half the input tokens.
+    #[default]
     Diff,
 }
 
@@ -5837,11 +5849,7 @@ impl RepositoryConfig {
         if !(1..=16 * 1024 * 1024).contains(&config.review.max_context_bytes) {
             return Err("review.max_context_bytes must be in 1..=16777216".into());
         }
-        if config
-            .review
-            .max_reference_bytes()
-            .is_some_and(|bytes| bytes > 16 * 1024 * 1024)
-        {
+        if config.review.max_reference_bytes() > 16 * 1024 * 1024 {
             return Err("review.context.max_reference_bytes must be in 0..=16777216".into());
         }
         if !(1..=200).contains(&config.review.exploration.max_tool_calls) {

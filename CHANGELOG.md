@@ -8,13 +8,21 @@ change configuration and output contracts.
 
 ### Changes
 
+- Reviewers now get a bounded diff of each changed file and at most 64 KiB
+  of impact references by default, in place of whole files before and after
+  the change. On 16 historical defect cases, 3 repeats each, this found the
+  same labeled defects (32 against 31 of 57) with 52% fewer input tokens and,
+  on a quiet machine, 20% less wait per review. The earlier request stays available:
+  `review.context.changed_files: whole` with `max_reference_bytes` no
+  smaller than `max_context_bytes` (such as 524288 with the default budget).
+  Measured with one provider and setting; see #164 for the limits.
+
 - `review.context.changed_files` (`whole`, `head_and_diff` or `diff`) and
   `review.context.max_reference_bytes` choose how much of a change and its
-  surroundings reviewers receive. Today a changed file goes in whole, before
-  and after the change, and impact references fill the context budget,
-  which keeps a review's input near the budget whatever the change's size.
-  Both settings are off by default until a benchmark shows they keep the
-  same real findings (#164).
+  surroundings reviewers receive. Before, a changed file went in whole,
+  before and after the change, and impact references filled the context
+  budget, which kept a review's input near the budget whatever the change's
+  size (#164). Their defaults are below.
 
 - A reviewer whose include and exclude leave it no changed file is no
   longer asked. Every enabled reviewer used to get a request, even with
