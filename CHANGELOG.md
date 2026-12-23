@@ -8,6 +8,14 @@ change configuration and output contracts.
 
 ### Changes
 
+- The severity rule says that a defect gives an outside party nothing when
+  that party could do the same directly: a pull request that could just
+  change the test, the build script or the workflow with the defect, such
+  as a test helper following a link in its own fixture. Such a defect is
+  low at most. A trusted job that runs a pull request's files with secrets
+  or write access, or outside a sandbox, keeps the full severity. Prompt
+  and findings schema change in the same words, so cached reviews are not
+  reused once (#173).
 - Reviewers now get a bounded diff of each changed file and at most 64 KiB
   of impact references by default, in place of whole files before and after
   the change. On 16 historical defect cases, 3 repeats each, this found the
