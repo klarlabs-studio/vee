@@ -491,6 +491,13 @@ pub enum KnownFinding {
         /// The words of the pull request's text that name it, quoted.
         quote: String,
     },
+    /// The base branch has the same defect: the change did not bring it.
+    /// Vee keeps this claim only when `quote` is a line of the base version
+    /// of the finding's file.
+    InBase {
+        /// The line of the base version that has the same defect.
+        quote: String,
+    },
 }
 
 /// Replace lines `line..=end_line` of the finding's file with `replacement`.
@@ -1148,8 +1155,15 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
         .iter()
         .map(|waiver| waiver.finding_fingerprint.as_str())
         .collect();
+    // A defect the base branch has too, as Vee verified, blocks only when it
+    // is high or critical after the severity floors (#169).
+    let in_base_below_high = |f: &Finding| {
+        matches!(f.known, Some(KnownFinding::InBase { .. }))
+            && !policy.blocks_at(&[Severity::High, Severity::Critical], f)
+    };
     let meets_blocking_policy = |f: &Finding| {
         !f.advisory
+            && (true || !in_base_below_high(f))
             && f.meets_sample_quorum()
             && (policy.blocks_at(&policy.block_severities, f)
                 && f.confidence.unwrap_or(0) >= policy.minimum_confidence
@@ -1900,6 +1914,63 @@ mod tests {
                 .all(|reason| !reason.contains("lack a source path")),
             "an advisory minority finding without a line does not make the gate incomplete: {:?}",
             decision.reasons
+        );
+    }
+
+    /// A defect the base has too blocks only when it is high or critical,
+    /// after the severity floors (#169, part 4).
+    #[test]
+    fn a_defect_the_base_has_too_blocks_only_when_high_or_critical() {
+        let policy = Policy {
+            block_severities: vec![Severity::Critical, Severity::High, Severity::Medium],
+            minimum_confidence: 0,
+            required_review_complete: true,
+            required_verifications: vec![],
+            analyzer_block_levels: Default::default(),
+            severity_floors: Vec::new(),
+        };
+        let in_base = |id: &str, severity| {
+            let mut finding = finding(id, severity, Some(90));
+            finding.known = Some(KnownFinding::InBase {
+                quote: "let x = items[0];".into(),
+            });
+            finding
+        };
+        let mut findings = vec![
+            in_base("medium-in-base", Severity::Medium),
+            in_base("high-in-base", Severity::High),
+            finding("medium-new", Severity::Medium, Some(90)),
+        ];
+        let evidence = observed_test_evidence(&mut findings);
+        let decision = evaluate_gate(
+            "snapshot",
+            "config",
+            "policy",
+            &findings,
+            &policy,
+            true,
+            GateEvidence {
+                verification_runs: &[],
+                source_evidence: &evidence,
+                analyzer_reports: &[],
+            },
+        );
+        let blocking: Vec<&str> = decision
+            .blocking_findings
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert!(
+            !blocking.iter().any(|id| id.contains("medium-in-base")),
+            "{blocking:?}"
+        );
+        assert!(
+            blocking.iter().any(|id| id.contains("high-in-base")),
+            "{blocking:?}"
+        );
+        assert!(
+            blocking.iter().any(|id| id.contains("medium-new")),
+            "{blocking:?}"
         );
     }
 

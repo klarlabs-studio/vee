@@ -48,10 +48,10 @@
           },
           "known": {
             "type": ["object", "null"],
-            "description": "Only when the pull request's own text names this defect as a known limit: kind stated_limit, quote its words exactly. Otherwise omit.",
+            "description": "Only when the defect is already known. stated_limit: the pull request's own text names it; quote its words. in_base: the base version of the file has it too; quote that line. Quote exactly. Otherwise omit.",
             "required": ["kind", "quote"],
             "properties": {
-              "kind": {"enum": ["stated_limit"]},
+              "kind": {"enum": ["stated_limit", "in_base"]},
               "quote": {"type": "string", "minLength": 1, "maxLength": 500}
             },
             "additionalProperties": false

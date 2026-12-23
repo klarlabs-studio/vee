@@ -289,6 +289,37 @@ pub(crate) fn summary_section(held_back: &[HeldBack]) -> Option<String> {
     Some(text)
 }
 
+/// Keep a reviewer's claim that the base has the same defect only when the
+/// line it quotes is a line of the base version of the finding's file; drop
+/// the claim otherwise, so the finding counts as the change's own (#169).
+pub(crate) fn verify_in_base_claims(
+    root: &std::path::Path,
+    change_set: &vee_core::ChangeSet,
+    findings: &mut [Finding],
+) {
+    // Red first (#169, part 4): not built yet.
+    let _ = (root, change_set, findings);
+
+}
+
+/// The findings the base branch has too, as Vee verified: medium or lower
+/// and not blocking, so they open no thread (#169).
+pub(crate) fn in_base(findings: &[Finding], blocking: &[String]) -> Vec<Finding> {
+    // Red first (#169, part 4): not built yet.
+    let _ = (findings, blocking);
+    Vec::new()
+
+}
+
+/// The summary's section listing the findings the base has too, collapsed,
+/// each with the base line it quotes (#169).
+pub(crate) fn in_base_section(findings: &[Finding]) -> Option<String> {
+    // Red first (#169, part 4): not built yet.
+    let _ = findings;
+    None
+
+}
+
 /// The findings the pull request's own text names as known limits (#169):
 /// a reviewer marked them `stated_limit`, and the words it quotes are in the
 /// title or description. The text is untrusted, so it only moves a finding
