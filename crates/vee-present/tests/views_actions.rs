@@ -265,6 +265,8 @@ fn passing_review() -> ReviewResult {
         verification_runs: vec![],
         reviewer_outcomes: vec![ReviewerOutcome {
             detail: None,
+            samples: Vec::new(),
+            input_parts: None,
             reviewer_id: "correctness".into(),
             provider_id: "local".into(),
             provider_kind: vee_core::ProviderKind::OllamaNative,

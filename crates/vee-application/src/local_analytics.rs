@@ -621,6 +621,8 @@ mod next_action_tests {
     fn outcome(reviewer: &str, status: &str) -> crate::ReviewerOutcome {
         crate::ReviewerOutcome {
             detail: None,
+            samples: Vec::new(),
+            input_parts: None,
             reviewer_id: reviewer.into(),
             provider_id: "provider".into(),
             provider_kind: Default::default(),
