@@ -3,7 +3,7 @@
 //! and hosted-provider delivery state, in `.vee/vee.sqlite`.
 
 use rusqlite::OptionalExtension;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use vee_core::ports::*;
 use vee_core::*;
 
@@ -1910,14 +1910,61 @@ fn finding_record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FindingR
     })
 }
 
-/// Opens `.vee/vee.sqlite` inside a repository checkout. The state
+/// Opens `.vee/vee.sqlite` of a repository. In a linked Git worktree that
+/// is the main worktree's, so reviews outlive the worktree (#165). The state
 /// directory must be a real directory and the database a regular file, so a
 /// symlink cannot redirect reads to another repository's state.
 pub struct SqliteRepositoryStores;
 
+impl SqliteRepositoryStores {
+    /// Where the review store of the checkout at `root` is.
+    pub fn store_path(root: &Path) -> Result<PathBuf, String> {
+        Ok(store_directory(root)?.join("vee.sqlite"))
+    }
+}
+
+/// The directory holding the review store for the checkout at `root`: its
+/// own `.vee`, or, in a linked worktree, the main worktree's `.vee` (the
+/// Git directory's `vee` in a bare repository). Read from Git's own files,
+/// which a change cannot carry: `.git` is never part of a commit.
+fn store_directory(root: &Path) -> Result<PathBuf, String> {
+    // Red first (#165): not built yet.
+    if true {
+        return Ok(root.join(".vee"));
+    }
+    let dot_git = root.join(".git");
+    let is_file = std::fs::symlink_metadata(&dot_git)
+        .map(|metadata| metadata.file_type().is_file())
+        .unwrap_or(false);
+    if !is_file {
+        return Ok(root.join(".vee"));
+    }
+    let pointer = std::fs::read_to_string(&dot_git)
+        .map_err(|error| format!("reading {}: {error}", dot_git.display()))?;
+    let git_dir = pointer
+        .strip_prefix("gitdir:")
+        .map(str::trim)
+        .ok_or_else(|| format!("{} does not name a Git directory", dot_git.display()))?;
+    let git_dir = root.join(git_dir);
+    let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(common) => git_dir.join(common.trim()),
+        // A submodule's `.git` file points at its own Git directory, with
+        // no common one: the checkout is not a linked worktree.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(root.join(".vee")),
+        Err(error) => return Err(format!("reading {}: {error}", git_dir.display())),
+    };
+    let common = common
+        .canonicalize()
+        .map_err(|error| format!("resolving {}: {error}", common.display()))?;
+    match (common.file_name(), common.parent()) {
+        (Some(name), Some(main)) if name == ".git" => Ok(main.join(".vee")),
+        _ => Ok(common.join("vee")),
+    }
+}
+
 impl RepositoryStores for SqliteRepositoryStores {
     fn open(&self, root: &Path) -> Result<Box<dyn Repositories>, String> {
-        let metadata_dir = root.join(".vee");
+        let metadata_dir = store_directory(root)?;
         if let Err(error) = std::fs::create_dir(&metadata_dir) {
             if error.kind() != std::io::ErrorKind::AlreadyExists {
                 return Err(format!("creating {}: {error}", metadata_dir.display()));
@@ -1932,7 +1979,7 @@ impl RepositoryStores for SqliteRepositoryStores {
     }
 
     fn open_existing(&self, root: &Path) -> Result<Option<Box<dyn Repositories>>, String> {
-        let metadata_dir = root.join(".vee");
+        let metadata_dir = store_directory(root)?;
         match std::fs::symlink_metadata(&metadata_dir) {
             Ok(metadata) if metadata.file_type().is_dir() => {}
             Ok(_) => {
@@ -1953,11 +2000,86 @@ impl RepositoryStores for SqliteRepositoryStores {
         }
         Ok(Some(Box::new(ReviewStore::open(&database)?)))
     }
+
+    fn location(&self, root: &Path) -> Option<PathBuf> {
+        Self::store_path(root).ok()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn git(directory: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(directory)
+            .args([
+                "-c",
+                "user.email=vee@example.invalid",
+                "-c",
+                "user.name=Vee test",
+            ])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// A linked worktree keeps its reviews with the main repository, so
+    /// removing the worktree does not remove them (#165).
+    #[test]
+    fn a_linked_worktree_keeps_its_store_with_the_main_repository() {
+        let directory = tempfile::tempdir().unwrap();
+        let main = directory.path().join("main");
+        let linked = directory.path().join("linked");
+        std::fs::create_dir(&main).unwrap();
+        git(&main, &["init", "-q"]);
+        std::fs::write(main.join("a.txt"), "a\n").unwrap();
+        git(&main, &["add", "."]);
+        git(&main, &["commit", "-qm", "initial"]);
+        git(&main, &["worktree", "add", "-q", linked.to_str().unwrap()]);
+
+        SqliteRepositoryStores.open(&linked).unwrap();
+        assert!(main.join(".vee/vee.sqlite").is_file());
+        assert!(!linked.join(".vee/vee.sqlite").exists());
+        assert_eq!(
+            SqliteRepositoryStores::store_path(&linked)
+                .unwrap()
+                .canonicalize()
+                .unwrap(),
+            main.join(".vee/vee.sqlite").canonicalize().unwrap()
+        );
+        assert_eq!(
+            SqliteRepositoryStores::store_path(&main).unwrap(),
+            main.join(".vee/vee.sqlite")
+        );
+
+        git(&main, &["worktree", "remove", linked.to_str().unwrap()]);
+        assert!(SqliteRepositoryStores
+            .open_existing(&main)
+            .unwrap()
+            .is_some());
+    }
+
+    /// Reviews in several worktrees share one store, so a writer waits for
+    /// another instead of failing with "database is locked" (#165).
+    #[test]
+    fn a_second_writer_waits_for_the_first() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("vee.sqlite");
+        let first = ReviewStore::open(&path).unwrap();
+        let mut second = ReviewStore::open(&path).unwrap();
+        first.connection.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            first.connection.execute_batch("COMMIT").unwrap();
+        });
+        second
+            .save("review-1", "snapshot-1", "sha256:config", "completed", "{}")
+            .unwrap();
+        holder.join().unwrap();
+    }
 
     fn finding(id: &str, severity: Severity, confidence: Option<u8>) -> Finding {
         Finding {

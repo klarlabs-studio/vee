@@ -43,6 +43,10 @@
     "user_config_exists": {
       "type": "boolean"
     },
+    "review_store": {
+      "type": "string",
+      "description": "Where this checkout's reviews are kept; in a linked Git worktree, the main repository's store (#165)."
+    },
     "offline": {
       "type": "boolean"
     },
@@ -108,7 +112,10 @@
               "null"
             ]
           },
-          "live": { "type": "string", "description": "What the provider answered to one small real request, with `vee doctor --live`; absent without it." }
+          "live": {
+            "type": "string",
+            "description": "What the provider answered to one small real request, with `vee doctor --live`; absent without it."
+          }
         }
       }
     },

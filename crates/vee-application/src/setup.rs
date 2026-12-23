@@ -1542,6 +1542,10 @@ pub struct DoctorReport {
     pub config_error: Option<String>,
     pub user_config: Option<String>,
     pub user_config_exists: bool,
+    /// Where this checkout's reviews are kept; in a linked Git worktree,
+    /// with the main repository (#165).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_store: Option<String>,
     pub offline: bool,
     pub reviewers: Vec<ReviewerCheck>,
     pub detection: DetectionReport,
@@ -1619,6 +1623,7 @@ pub fn doctor(probe: &dyn SystemProbe, root: &Path, user_config: Option<&Path>) 
         config_error: None,
         user_config: user_config.map(|path| path.display().to_string()),
         user_config_exists: user_config.is_some_and(Path::exists),
+        review_store: None,
         offline: false,
         reviewers: Vec::new(),
         detection,
@@ -1937,6 +1942,7 @@ mod tests {
             config_error: None,
             user_config: None,
             user_config_exists: false,
+            review_store: None,
             offline: false,
             reviewers: vec![
                 reviewer("correctness", "default", true, true),

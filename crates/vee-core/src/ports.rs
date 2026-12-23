@@ -252,4 +252,9 @@ pub trait RepositoryStores {
 
     /// The store of the checkout at `root`, or `None` when it has no Vee state yet.
     fn open_existing(&self, root: &Path) -> Result<Option<Box<dyn Repositories>>, String>;
+
+    /// Where the store of the checkout at `root` is, when it is a file.
+    fn location(&self, _root: &Path) -> Option<std::path::PathBuf> {
+        None
+    }
 }

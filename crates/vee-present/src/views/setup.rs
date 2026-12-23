@@ -93,6 +93,13 @@ impl ToView for DoctorReport {
                     },
                 ),
                 (
+                    "Review store".into(),
+                    match &self.review_store {
+                        Some(path) => Cell::code(path),
+                        None => Cell::muted("not a local file"),
+                    },
+                ),
+                (
                     "Offline mode".into(),
                     if self.offline {
                         Cell::plain("on: network providers are rejected")
