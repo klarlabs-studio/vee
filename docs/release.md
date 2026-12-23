@@ -81,6 +81,8 @@ dist signs each macOS binary with `codesign` before archiving it ([ADR 0040](adr
 
 The workflow loads them only on the macOS runners of a final release, and fails if one is missing. They cannot be set to an empty value instead: dist would try to import it as a certificate. To check a downloaded binary: `codesign --verify --strict --verbose=2 vee` and `codesign -dv vee 2>&1 | grep Authority`. `python3 scripts/notarize-macos.py --check-only --directory <dir>` runs the same checks on archives without notarizing them.
 
+**Before the first final release, or after changing these secrets,** run the `macOS signing check` workflow by hand from main (Actions › macOS signing check › Run workflow). It publishes nothing. It reports the certificate's name, SHA-1 and expiry date, and whether `CODESIGN_IDENTITY` matches it, and warns 30 days before the certificate expires. It then signs a test binary in a temporary keychain, which is always deleted, and has Apple notarize it with `scripts/notarize-macos.py`. The certificate password reaches `openssl` only through the environment.
+
 Pull requests run `dist plan`, which checks the release configuration without building.
 
 The installers check each archive against the checksum built into them. `VEE_DOWNLOAD_URL` points them at a mirror of the release files.
