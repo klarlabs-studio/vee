@@ -18,6 +18,11 @@ change configuration and output contracts.
 
 ### Fixes
 
+- A review against `--base` that finds no merge base says why and what to
+  do, instead of only naming the failed git command. In a shallow clone,
+  which CI checks out by default, it says to fetch the history with
+  `git fetch --unshallow` or `fetch-depth: 0`. A base that isn't in the
+  clone, or that shares no history with `HEAD`, is named as such (#161).
 - The lock file moves off yanked releases: serde, serde_core and
   serde_derive 1.0.229 to 1.0.230, and pin-project-lite 0.2.17 to 0.2.19,
   which fixes a soundness bug in its macro. No advisory is published for
