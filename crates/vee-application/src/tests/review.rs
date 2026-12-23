@@ -80,6 +80,22 @@ fn the_prompt_and_the_schema_rate_reachability_in_the_same_words() {
     ] {
         assert!(SEVERITY_REACHABILITY_RULE.contains(phrase), "{phrase}");
     }
+    // A party that could do the same directly gains nothing from the
+    // defect: a pull request that could just change the test, build script
+    // or workflow. A trusted job running untrusted content keeps the full
+    // severity (#173).
+    for phrase in [
+        "could do the same directly",
+        "the test, the build script or the workflow",
+        "low at most",
+        "a trusted job runs untrusted content",
+        "secrets or write access",
+    ] {
+        assert!(SEVERITY_REACHABILITY_RULE.contains(phrase), "{phrase}");
+    }
+    // A reviewer rates lower but never keeps a defect to itself: leaving
+    // a finding out is the gate's or the user's choice (#173).
+    assert!(!SEVERITY_REACHABILITY_RULE.contains("leave it out"));
     // The rules that were there stay.
     assert!(prompt.contains("is at least medium"));
     assert!(severity.contains("is at least medium"));

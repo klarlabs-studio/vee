@@ -8,6 +8,15 @@ change configuration and output contracts.
 
 ### Changes
 
+- The severity rule says that a defect gives an outside party nothing when
+  that party could do the same directly: a pull request that could just
+  change the test, the build script or the workflow with the defect, such
+  as a test helper following a link in its own fixture. Such a defect is
+  low at most; the reviewer still reports it, and leaving it out stays the
+  gate's or the user's choice. A trusted job that runs a pull request's files with secrets
+  or write access, or outside a sandbox, keeps the full severity. Prompt
+  and findings schema change in the same words, so cached reviews are not
+  reused once (#173).
 - `review.context.references: excerpts` sends each impact reference as
   excerpts instead of the whole file: its header, the top-level declaration
   around each line that uses a symbol changed in that reviewer's files, with
@@ -85,6 +94,15 @@ change configuration and output contracts.
   reads as a failed model review. The gate now lists every incomplete
   cause: a review that did not complete and also lacks a required
   verification gives both reasons, not only the first (#168).
+- The Claude CLI adapter counts the whole input: Claude Code's
+  `usage.input_tokens` leaves out what was read from or written to the
+  prompt cache, so a mostly cached review recorded a handful of input
+  tokens for a request of several hundred kilobytes. Vee now adds
+  `cache_read_input_tokens` and `cache_creation_input_tokens`, and reports
+  the cache reads as `cached_input_tokens`, as the Codex adapter does. Cost
+  estimates still price all input at `input_usd_per_million`, so Claude
+  estimates rise to what the full input costs at that rate; cache reads
+  cost less at Anthropic, so they are now an upper bound (#167).
 - A reviewer that sees only part of a change is told which changed files
   it does not see, and why: outside its include and exclude, excluded by
   the repository's review filter, carried from an earlier review, or left
