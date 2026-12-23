@@ -386,6 +386,11 @@ pub(crate) fn fit_review_payload_to_provider_budget(
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0);
     let mut estimated = estimate_provider_input_tokens(payload, instructions, provider_kind)?;
+    // The hint about changed files the reviewer does not see must never cost
+    // the review: its paths go first, its counts and note stay (#179).
+    if estimated > max_input_tokens && crate::review::drop_unseen_paths(payload) {
+        estimated = estimate_provider_input_tokens(payload, instructions, provider_kind)?;
+    }
     while estimated > max_input_tokens {
         let Some(files) = payload
             .get_mut("context_files")
