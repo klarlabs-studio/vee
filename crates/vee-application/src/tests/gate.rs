@@ -159,6 +159,30 @@ fn reviewer_context_file_content_is_bound_to_effective_config_digest() {
     );
 }
 
+/// The digest binds what reviewers were sent, not how the configuration is
+/// spelled: an unset `review.context` and its explicit default values give
+/// one digest, `changed_files: whole` another. So a review, gate decision or
+/// carried finding made before the default changed is no longer current
+/// after it (#164).
+#[test]
+fn effective_review_context_is_bound_to_the_config_digest() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let config_path = root.join(".vee.yaml");
+    let digest_with = |review: &str| {
+        std::fs::write(&config_path, format!("version: 1\n{review}")).unwrap();
+        let config = RepositoryConfig::load(&config_path).unwrap();
+        effective_config_digest(&config, root, &[]).unwrap()
+    };
+    let unset = digest_with("");
+    let explicit_default = digest_with(
+        "review:\n  context:\n    changed_files: diff\n    max_reference_bytes: 65536\n",
+    );
+    let whole = digest_with("review:\n  context:\n    changed_files: whole\n");
+    assert_eq!(unset, explicit_default);
+    assert_ne!(unset, whole);
+}
+
 #[test]
 fn analytics_only_provider_pricing_does_not_change_review_config_digest() {
     let directory = tempfile::tempdir().unwrap();

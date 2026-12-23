@@ -354,6 +354,7 @@ def main() -> int:
         assert excluded_case["state"] == "incomplete"
         assert excluded_case["incomplete_reason"] == "labeled_paths_not_fully_supplied_to_completed_reviewer"
         assert excluded_case["label_context_coverage"][0]["full_source_reviewer_ids"] == []
+        assert excluded_case["label_context_coverage"][0]["diff_reviewer_ids"] == []
         excluded_review = json.loads((output / excluded_case["review_json_path"]).read_text())
         excluded_manifest = excluded_review["reviewer_context"][0]
         excluded_entry = next(entry for entry in excluded_manifest["files"] if entry["path"] == "src/unreviewed.rs")
@@ -444,7 +445,11 @@ def main() -> int:
         saved_review = json.loads(review_path.read_text(encoding="utf-8"))
         assert saved_review["reviewer_context"][0]["reviewer_id"] == "correctness"
         supplied = next(entry for entry in saved_review["reviewer_context"][0]["files"] if entry["path"] == "src/bug.rs")
-        assert supplied["status"] == "full_source"
+        # Under the default review.context a changed file goes as a bounded
+        # diff; the label counts because its lines are inside the hunks.
+        assert supplied["status"] == "bounded_diff", supplied
+        coverage = case["label_context_coverage"][0]
+        assert coverage["full_source_reviewer_ids"] == [] and coverage["diff_reviewer_ids"] == ["correctness"], coverage
         assert supplied["artifact_digest"].startswith("sha256:")
         assert report["benchmark_config_digest"] == "sha256:" + hashlib.sha256(config.read_bytes()).hexdigest()
         assert external_config.read_text(encoding="utf-8") == "preserve me"

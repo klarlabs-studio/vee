@@ -836,12 +836,13 @@ fn a_text_file_replaced_by_binary_sends_no_old_text_unless_whole() {
         context_file(&request, "data.txt").unwrap().clone()
     };
 
-    let whole = request_under("");
+    let whole = request_under("  context:\n    changed_files: whole\n");
     assert_eq!(
         whole["base_content"],
         "old text that must not travel whole\n"
     );
     for context in [
+        "",
         "  context:\n    changed_files: diff\n",
         "  context:\n    changed_files: head_and_diff\n",
     ] {
@@ -850,6 +851,33 @@ fn a_text_file_replaced_by_binary_sends_no_old_text_unless_whole() {
         assert!(file["content"].is_null(), "{context}: {file}");
         assert!(file["note"].as_str().is_some(), "{context}: {file}");
     }
+}
+
+/// Stage 1 of #164 met its rule, so unset `review.context` sends the lean
+/// request: a bounded diff of each changed file and at most 64 KiB of
+/// references. The old request stays one setting away: `changed_files:
+/// whole`, and a reference cap no smaller than `max_context_bytes`.
+#[test]
+fn unset_review_context_sends_the_lean_request_and_explicit_values_the_old_one() {
+    let unset = request_under_review_settings("");
+    let changed = context_file(&unset, "src/lib.rs").unwrap();
+    assert!(changed["content"].is_null(), "{changed}");
+    assert!(changed["base_content"].is_null(), "{changed}");
+    let text = changed["diff"].as_str().unwrap();
+    assert!(text.contains("+pub fn changed() { new(); }"), "{text}");
+    assert!(
+        context_file(&unset, "src/caller.rs").is_some(),
+        "a small reference fits the default cap"
+    );
+
+    let old = request_under_review_settings(
+        "  context:\n    changed_files: whole\n    max_reference_bytes: 524288\n",
+    );
+    let changed = context_file(&old, "src/lib.rs").unwrap();
+    assert_eq!(changed["base_content"], "pub fn changed() { old(); }\n");
+    assert_eq!(changed["content"], "pub fn changed() { new(); }\n");
+    assert!(changed.get("diff").is_none(), "{changed}");
+    assert!(context_file(&old, "src/caller.rs").is_some());
 }
 
 /// A reviewer whose include or exclude leaves out part of a change must be
@@ -1106,10 +1134,10 @@ fn unseen_paths_are_dropped_before_the_review_misses_its_input_budget() {
 }
 
 /// `review.context` (#164): how changed files are sent, and how many bytes
-/// of impact references a reviewer gets. Unset, nothing changes.
+/// of impact references a reviewer gets.
 #[test]
 fn review_context_settings_choose_how_changed_files_and_references_are_sent() {
-    let whole = request_under_review_settings("");
+    let whole = request_under_review_settings("  context:\n    changed_files: whole\n");
     let changed = context_file(&whole, "src/lib.rs").unwrap();
     assert_eq!(changed["base_content"], "pub fn changed() { old(); }\n");
     assert_eq!(changed["content"], "pub fn changed() { new(); }\n");
@@ -1548,7 +1576,7 @@ fn omitted_optional_impact_context_does_not_incomplete_a_full_source_review() {
     std::fs::write(root.join("src/lib.rs"), "pub fn changed() { new(); }\n").unwrap();
     std::fs::write(
             root.join(".vee.yaml"),
-            "version: 1\nreview:\n  include: [src/lib.rs]\n  max_context_files: 1\nproviders:\n  p: { kind: cli, executable: unused }\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    include: [src/lib.rs]\npolicy:\n  on_incomplete: block\n",
+            "version: 1\nreview:\n  context:\n    changed_files: whole\n  include: [src/lib.rs]\n  max_context_files: 1\nproviders:\n  p: { kind: cli, executable: unused }\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    include: [src/lib.rs]\npolicy:\n  on_incomplete: block\n",
         )
         .unwrap();
     let config = RepositoryConfig::load(&root.join(".vee.yaml")).unwrap();
@@ -1920,7 +1948,7 @@ fn review_application_uses_provider_port_and_preserves_domain_decisions() {
     std::fs::write(root.join("reviewer.md"), "Review correctness.\n").unwrap();
     std::fs::write(
             root.join(".vee.yaml"),
-            "version: 1\nreview:\n  include: [\"**/*.rs\"]\n  exclude: [\"**/generated/**\"]\nproviders:\n  p: { kind: cli, executable: unused }\nreviewers:\n  correctness: { provider: p, instructions_file: reviewer.md }\npolicy:\n  block_severities: [high]\n  minimum_confidence: 80\n",
+            "version: 1\nreview:\n  context:\n    changed_files: whole\n  include: [\"**/*.rs\"]\n  exclude: [\"**/generated/**\"]\nproviders:\n  p: { kind: cli, executable: unused }\nreviewers:\n  correctness: { provider: p, instructions_file: reviewer.md }\npolicy:\n  block_severities: [high]\n  minimum_confidence: 80\n",
         )
         .unwrap();
     let config = RepositoryConfig::load(&root.join(".vee.yaml")).unwrap();

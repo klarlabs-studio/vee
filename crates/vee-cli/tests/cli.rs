@@ -9668,7 +9668,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"command_execution","comm
     fs::write(
         root.join(".vee.yaml"),
         format!(
-            "version: 1\nproviders:\n  codex:\n    kind: codex_cli\n    executable: {}\nreviewers:\n  correctness:\n    provider: codex\n    instructions_file: reviewer.md\n    samples: 3\n",
+            "version: 1\nreview:\n  context:\n    changed_files: whole\nproviders:\n  codex:\n    kind: codex_cli\n    executable: {}\nreviewers:\n  correctness:\n    provider: codex\n    instructions_file: reviewer.md\n    samples: 3\n",
             provider.display()
         ),
     )
@@ -10364,7 +10364,7 @@ fn reviews_list_and_show_return_persisted_review_records() {
     fs::write(
         root.join(".vee.yaml"),
         format!(
-            "version: 1\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\npolicy:\n  required_reviewers: [correctness]\n  on_incomplete: block\n",
+            "version: 1\nreview:\n  context:\n    changed_files: whole\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\npolicy:\n  required_reviewers: [correctness]\n  on_incomplete: block\n",
             provider.display()
         ),
     )
@@ -13501,7 +13501,7 @@ fn commit_review_covers_a_submodule_pointer() {
     fs::write(
         root.join(".vee.yaml"),
         format!(
-            "version: 1\nproviders:\n  fake:\n    kind: cli\n    executable: {}\nreviewers:\n  correctness:\n    provider: fake\n    instructions_file: reviewer.md\n",
+            "version: 1\nreview:\n  context:\n    changed_files: whole\nproviders:\n  fake:\n    kind: cli\n    executable: {}\nreviewers:\n  correctness:\n    provider: fake\n    instructions_file: reviewer.md\n",
             provider.display()
         ),
     )

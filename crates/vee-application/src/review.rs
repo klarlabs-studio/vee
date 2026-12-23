@@ -1114,9 +1114,8 @@ pub fn run_review_with_provider_and_selection_context(
                     if bytes.len() > config.review.max_context_file_bytes
                         || context_bytes.saturating_add(bytes.len())
                             > config.review.max_context_bytes
-                        || config.review.max_reference_bytes().is_some_and(|limit| {
-                            impact_context_bytes.saturating_add(bytes.len()) > limit
-                        })
+                        || impact_context_bytes.saturating_add(bytes.len())
+                            > config.review.max_reference_bytes()
                     {
                         omitted_impact_context_count += 1;
                         continue;
