@@ -49,6 +49,7 @@ pub mod repository_index;
 pub mod repository_map;
 mod review;
 pub mod review_progress;
+pub mod review_scope;
 mod review_standards;
 mod risk;
 pub mod rule_candidates;

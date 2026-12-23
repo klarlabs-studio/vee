@@ -1733,6 +1733,7 @@ mod tests {
         let saved_review = vee_application::ReviewResult {
             standards_digest: None,
             carried: None,
+            model_runs: None,
             schema_version: 2,
             review_id: "rev_dimensions".into(),
             snapshot_id: "snapshot_dimensions".into(),
@@ -2122,6 +2123,7 @@ mod tests {
         let review = ReviewResult {
             standards_digest: None,
             carried: None,
+            model_runs: None,
             schema_version: 2,
             review_id: review_id.into(),
             snapshot_id: format!("{}-{review_id}", change_set.digest),
@@ -2311,6 +2313,7 @@ mod tests {
         let review = ReviewResult {
             standards_digest: None,
             carried: None,
+            model_runs: None,
             schema_version: 2,
             review_id: "rev_drawer".into(),
             snapshot_id: change_set.digest.clone(),
@@ -2417,6 +2420,7 @@ mod tests {
         let review = ReviewResult {
             standards_digest: None,
             carried: None,
+            model_runs: None,
             schema_version: 2,
             review_id: "rev_saved".into(),
             snapshot_id: change_set.digest.clone(),

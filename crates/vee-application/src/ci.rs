@@ -417,6 +417,8 @@ pub struct CiRun {
     pub review_id: String,
     pub gate: vee_core::GateStatus,
     pub publication: crate::hosting::ReviewPublication,
+    /// What this run sent to the model and what it carried over (#144).
+    pub review_scope: crate::review_scope::ReviewScope,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -878,6 +880,10 @@ pub(crate) fn publish(
     ) {
         eprintln!("{warning}");
     }
+    // Every run says whether it asked the model, so a pass from carried
+    // findings never reads as a fresh review (#144).
+    let review_scope = crate::review_scope::ReviewScope::of(&review);
+    eprintln!("Vee: {}", review_scope.line());
     let gate = publication.gate.unwrap_or(review.gate.status);
     // The author's confirmation that they read the findings, kept only for
     // the head it was given for (ADR 0059).
@@ -1004,6 +1010,7 @@ pub(crate) fn publish(
         review_id: review.review_id,
         pull_request,
         publication,
+        review_scope,
         labels,
         approval_review_id,
         reused_review: reused,

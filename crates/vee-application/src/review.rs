@@ -65,6 +65,11 @@ pub struct ReviewResult {
     /// What this review took from an earlier review of the same change.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carried: Option<crate::incremental::CarriedSummary>,
+    /// Provider runs this review started: each reviewer sample counts once;
+    /// answers from Vee's cache and carried files count none (#144). Absent
+    /// from reviews saved before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_runs: Option<u32>,
     /// Digest of the repository standards reviewers received (ADR 0028);
     /// absent when they received none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1282,6 +1287,8 @@ pub fn run_review_with_provider_and_selection_context(
         cancellation,
         &|position, succeeded| progress.mark_finished(pending_indexes[position], succeeded),
     );
+    // A run the executor never started, because of cancellation, is `None`.
+    let model_runs = executed.iter().filter(|result| result.is_some()).count();
     for (index, result) in pending_indexes.into_iter().zip(executed) {
         if let Some((result, duration_ms)) = result {
             let total = &mut provider_durations_ms[prepared[index].index];
@@ -1767,6 +1774,7 @@ pub fn run_review_with_provider_and_selection_context(
         work_item,
         work_item_token_env,
         carried: carried_summary,
+        model_runs: Some(u32::try_from(model_runs).unwrap_or(u32::MAX)),
         standards_digest,
     };
     let payload = serde_json::to_string(&result).map_err(|error| error.to_string())?;
