@@ -8,6 +8,20 @@ change configuration and output contracts.
 
 ### Changes
 
+- `VEE_STORE=main`, set in the environment, keeps a linked Git worktree's
+  reviews in the main worktree's `.vee/vee.sqlite` (the Git directory's
+  `vee/` in a bare repository), so removing the worktree no longer removes
+  them and analytics and rule mining see every worktree's reviews. It is
+  meant for long-lived worktrees that get deleted when their work is done,
+  not for throwaway sandboxes or benchmarks. The default is unchanged: each
+  checkout keeps its own `.vee`, and `.vee.yaml` cannot change that. The
+  main store is found only through Git's own files and only when they agree
+  (a real Git directory that lists the worktree); otherwise, or for an
+  unknown value, Vee says so on stderr and in `vee doctor` and uses the
+  checkout's own `.vee`. `vee doctor` names the store in use, as
+  `review_store` and `review_store_warning` in doctor-report-v1 (additive).
+  The historical-review benchmark removes `VEE_STORE` from the environment
+  it gives Vee (#165).
 - The severity rule says that a defect gives an outside party nothing when
   that party could do the same directly: a pull request that could just
   change the test, the build script or the workflow with the defect, such

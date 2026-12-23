@@ -93,6 +93,13 @@ impl ToView for DoctorReport {
                     },
                 ),
                 (
+                    "Review store".into(),
+                    match &self.review_store {
+                        Some(path) => Cell::code(path),
+                        None => Cell::muted("not a local file"),
+                    },
+                ),
+                (
                     "Offline mode".into(),
                     if self.offline {
                         Cell::plain("on: network providers are rejected")
@@ -103,6 +110,9 @@ impl ToView for DoctorReport {
             ]);
         if let Some(error) = &self.config_error {
             view = view.note(Tone::Danger, error.as_str());
+        }
+        if let Some(warning) = &self.review_store_warning {
+            view = view.note(Tone::Warning, warning.as_str());
         }
         view = view.section("Reviewers");
         if self.reviewers.is_empty() {

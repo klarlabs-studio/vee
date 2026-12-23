@@ -108,6 +108,8 @@ fn doctor(reviewers: Vec<ReviewerCheck>) -> DoctorReport {
         config_error: None,
         user_config: Some("~/.config/vee/config.yaml".into()),
         user_config_exists: true,
+        review_store: None,
+        review_store_warning: None,
         offline: false,
         reviewers,
         detection: DetectionReport {

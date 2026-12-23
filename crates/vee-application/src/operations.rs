@@ -2431,11 +2431,17 @@ pub fn detect_providers() -> crate::setup::DetectionReport {
 /// Whether the repository's configured reviewers can run on this machine.
 pub fn doctor(workspace: &Workspace) -> Result<crate::setup::DoctorReport> {
     let user_config = user_config_location().ok();
-    Ok(crate::setup::doctor(
+    let mut report = crate::setup::doctor(
         &crate::setup::LocalSystem,
         workspace.root(),
         user_config.as_deref(),
-    ))
+    );
+    report.review_store = workspace
+        .stores
+        .location(workspace.root())
+        .map(|path| path.display().to_string());
+    report.review_store_warning = workspace.stores.location_warning(workspace.root());
+    Ok(report)
 }
 
 /// What `vee doctor --live` sends each provider: a one-line sample to
@@ -3236,4 +3242,32 @@ pub fn export_trace(
         destination: destination.into(),
         target,
     })
+}
+
+#[cfg(test)]
+mod doctor_tests {
+    use super::*;
+
+    /// `vee doctor` says where the checkout's reviews are kept (#165).
+    #[test]
+    fn doctor_names_the_review_store() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = Workspace::new(
+            directory.path().to_path_buf(),
+            std::sync::Arc::new(vee_store_sqlite::SqliteRepositoryStores),
+        );
+        let report = doctor(&workspace).unwrap();
+        assert_eq!(
+            report.review_store.as_deref(),
+            Some(
+                directory
+                    .path()
+                    .join(".vee")
+                    .join("vee.sqlite")
+                    .display()
+                    .to_string()
+                    .as_str()
+            )
+        );
+    }
 }

@@ -3,7 +3,8 @@
 //! and hosted-provider delivery state, in `.vee/vee.sqlite`.
 
 use rusqlite::OptionalExtension;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use vee_core::paths::CanonicalPath as _;
 use vee_core::ports::*;
 use vee_core::*;
 
@@ -1910,54 +1911,380 @@ fn finding_record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FindingR
     })
 }
 
-/// Opens `.vee/vee.sqlite` inside a repository checkout. The state
-/// directory must be a real directory and the database a regular file, so a
-/// symlink cannot redirect reads to another repository's state.
+/// Opens `.vee/vee.sqlite` of a checkout. With [`STORE_ENV`] set to `main`
+/// in a linked Git worktree, it is the main worktree's instead, so reviews
+/// outlive the worktree (#165). The state directory must be a real directory
+/// and the database a regular file, so a symlink cannot redirect reads to
+/// another repository's state.
 pub struct SqliteRepositoryStores;
+
+/// The environment variable that chooses a linked worktree's review store:
+/// `main` keeps it with the main repository; unset or `checkout`, the
+/// default, keeps it in the checkout. It is read only from the environment,
+/// never from the repository's configuration, which a change could carry.
+pub const STORE_ENV: &str = "VEE_STORE";
+
+/// Where a checkout's review store is, and why it is not where
+/// [`STORE_ENV`] asked for, if it is not.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoreLocation {
+    pub directory: PathBuf,
+    pub warning: Option<String>,
+}
+
+impl SqliteRepositoryStores {
+    /// Where the review store of the checkout at `root` is, as
+    /// [`STORE_ENV`] chooses it now.
+    pub fn store_path(root: &Path) -> Result<PathBuf, String> {
+        Ok(store_location(root, store_mode().as_deref())?
+            .directory
+            .join("vee.sqlite"))
+    }
+}
+
+fn store_mode() -> Option<String> {
+    std::env::var(STORE_ENV).ok()
+}
+
+/// Where the review store of the checkout at `root` is under `mode`, the
+/// value of [`STORE_ENV`]. Only `main` reads Git's files; the default never
+/// leaves the checkout.
+pub fn store_location(root: &Path, mode: Option<&str>) -> Result<StoreLocation, String> {
+    let own = |warning: Option<String>| StoreLocation {
+        directory: root.join(".vee"),
+        warning,
+    };
+    match mode {
+        None | Some("" | "checkout") => Ok(own(None)),
+        Some("main") => Ok(match main_store_directory(root) {
+            MainStore::NotLinked => own(None),
+            MainStore::Found(directory) => StoreLocation {
+                directory,
+                warning: None,
+            },
+            MainStore::Refused(reason) => own(Some(format!(
+                "{STORE_ENV}=main is set, but {reason}; using this checkout's .vee"
+            ))),
+        }),
+        Some(other) => Ok(own(Some(format!(
+            "{STORE_ENV}={other} is not a known value (main or checkout); using this checkout's .vee"
+        )))),
+    }
+}
+
+enum MainStore {
+    /// The checkout is not a linked worktree: its own store is the main one.
+    NotLinked,
+    Found(PathBuf),
+    /// Git's files do not agree on a main repository.
+    Refused(String),
+}
+
+/// The main repository's store directory for a linked worktree at `root`:
+/// the main worktree's `.vee`, or the Git directory's `vee` in a bare
+/// repository. Read from Git's own files, which a change cannot carry
+/// (`.git` is never part of a commit), and only when they agree: the common
+/// directory is a real Git directory, it lists this worktree, and with a
+/// working tree its `.git` is that directory.
+fn main_store_directory(root: &Path) -> MainStore {
+    let dot_git = root.join(".git");
+    let is_file = std::fs::symlink_metadata(&dot_git)
+        .map(|metadata| metadata.file_type().is_file())
+        .unwrap_or(false);
+    if !is_file {
+        return MainStore::NotLinked;
+    }
+    let refused = |reason: &str| MainStore::Refused(format!("{} {reason}", dot_git.display()));
+    let Ok(pointer) = std::fs::read_to_string(&dot_git) else {
+        return refused("could not be read");
+    };
+    let Some(git_dir) = pointer.strip_prefix("gitdir:").map(str::trim) else {
+        return refused("does not name a Git directory");
+    };
+    let git_dir = root.join(git_dir);
+    let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(common) => git_dir.join(common.trim()),
+        // A submodule's `.git` file points at its own Git directory, with
+        // no common one: the checkout is not a linked worktree.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return MainStore::NotLinked,
+        Err(_) => return refused("names a Git directory whose commondir could not be read"),
+    };
+    let (Ok(common), Ok(git_dir)) = (common.canonical(), git_dir.canonical()) else {
+        return refused("names a Git directory that does not resolve");
+    };
+    if !is_git_directory(&common) {
+        return refused("leads to a common directory that is not a Git directory");
+    }
+    if git_dir.parent() != Some(common.join("worktrees").as_path()) {
+        return refused("names a Git directory its common directory does not list");
+    }
+    match (common.file_name(), common.parent()) {
+        (Some(name), Some(main)) if name == ".git" => {
+            let main_git = main.join(".git");
+            let is_main = std::fs::symlink_metadata(&main_git)
+                .is_ok_and(|metadata| metadata.file_type().is_dir())
+                && main_git.canonical().is_ok_and(|path| path == common);
+            if is_main {
+                MainStore::Found(main.join(".vee"))
+            } else {
+                refused(
+                    "leads to a repository whose main worktree's .git is not that Git directory",
+                )
+            }
+        }
+        _ => MainStore::Found(common.join("vee")),
+    }
+}
+
+/// The store directory for `root` as [`STORE_ENV`] chooses it, saying once
+/// per process on stderr why, when it is not where the variable asked for.
+fn store_directory(root: &Path) -> Result<PathBuf, String> {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    let location = store_location(root, store_mode().as_deref())?;
+    if let Some(warning) = &location.warning {
+        WARNED.call_once(|| eprintln!("warning: {warning}"));
+    }
+    Ok(location.directory)
+}
+
+/// Whether `path` is a real directory with what every Git directory has.
+fn is_git_directory(path: &Path) -> bool {
+    let real_directory = |path: &Path| {
+        std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_dir())
+    };
+    real_directory(path)
+        && real_directory(&path.join("objects"))
+        && real_directory(&path.join("refs"))
+        && std::fs::symlink_metadata(path.join("HEAD"))
+            .is_ok_and(|metadata| metadata.file_type().is_file())
+}
+
+/// The store in `metadata_dir`, creating it on first use.
+fn open_at(metadata_dir: &Path) -> Result<Box<dyn Repositories>, String> {
+    if let Err(error) = std::fs::create_dir(metadata_dir) {
+        if error.kind() != std::io::ErrorKind::AlreadyExists {
+            return Err(format!("creating {}: {error}", metadata_dir.display()));
+        }
+    }
+    match open_existing_at(metadata_dir)? {
+        Some(store) => Ok(store),
+        None => Ok(Box::new(ReviewStore::open(
+            &metadata_dir.join("vee.sqlite"),
+        )?)),
+    }
+}
+
+/// The store in `metadata_dir`, or `None` when there is none yet.
+fn open_existing_at(metadata_dir: &Path) -> Result<Option<Box<dyn Repositories>>, String> {
+    match std::fs::symlink_metadata(metadata_dir) {
+        Ok(metadata) if metadata.file_type().is_dir() => {}
+        Ok(_) => {
+            return Err(format!(
+                "{} must be a real directory",
+                metadata_dir.display()
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    }
+    let database = metadata_dir.join("vee.sqlite");
+    match std::fs::symlink_metadata(&database) {
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        Ok(_) => return Err(format!("{} must be a regular file", database.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    }
+    Ok(Some(Box::new(ReviewStore::open(&database)?)))
+}
 
 impl RepositoryStores for SqliteRepositoryStores {
     fn open(&self, root: &Path) -> Result<Box<dyn Repositories>, String> {
-        let metadata_dir = root.join(".vee");
-        if let Err(error) = std::fs::create_dir(&metadata_dir) {
-            if error.kind() != std::io::ErrorKind::AlreadyExists {
-                return Err(format!("creating {}: {error}", metadata_dir.display()));
-            }
-        }
-        match self.open_existing(root)? {
-            Some(store) => Ok(store),
-            None => Ok(Box::new(ReviewStore::open(
-                &metadata_dir.join("vee.sqlite"),
-            )?)),
-        }
+        open_at(&store_directory(root)?)
     }
 
     fn open_existing(&self, root: &Path) -> Result<Option<Box<dyn Repositories>>, String> {
-        let metadata_dir = root.join(".vee");
-        match std::fs::symlink_metadata(&metadata_dir) {
-            Ok(metadata) if metadata.file_type().is_dir() => {}
-            Ok(_) => {
-                return Err(format!(
-                    "{} must be a real directory",
-                    metadata_dir.display()
-                ))
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.to_string()),
-        }
-        let database = metadata_dir.join("vee.sqlite");
-        match std::fs::symlink_metadata(&database) {
-            Ok(metadata) if metadata.file_type().is_file() => {}
-            Ok(_) => return Err(format!("{} must be a regular file", database.display())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.to_string()),
-        }
-        Ok(Some(Box::new(ReviewStore::open(&database)?)))
+        open_existing_at(&store_directory(root)?)
+    }
+
+    fn location(&self, root: &Path) -> Option<PathBuf> {
+        Self::store_path(root).ok()
+    }
+
+    fn location_warning(&self, root: &Path) -> Option<String> {
+        store_location(root, store_mode().as_deref())
+            .ok()
+            .and_then(|location| location.warning)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn git(directory: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(directory)
+            .args([
+                "-c",
+                "user.email=vee@example.invalid",
+                "-c",
+                "user.name=Vee test",
+            ])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// A repository with a commit and a detached linked worktree of it.
+    fn repository_with_worktree(directory: &Path) -> (PathBuf, PathBuf) {
+        let main = directory.join("main");
+        let linked = directory.join("linked");
+        std::fs::create_dir(&main).unwrap();
+        git(&main, &["init", "-q"]);
+        std::fs::write(main.join("a.txt"), "a\n").unwrap();
+        git(&main, &["add", "."]);
+        git(&main, &["commit", "-qm", "initial"]);
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                linked.to_str().unwrap(),
+            ],
+        );
+        (main, linked)
+    }
+
+    /// Without `VEE_STORE`, a detached worktree, as a benchmark or a sandbox
+    /// makes, keeps its store and never touches the main one (#165).
+    #[test]
+    fn a_detached_worktree_without_the_variable_never_touches_the_main_store() {
+        let directory = tempfile::tempdir().unwrap();
+        let (main, linked) = repository_with_worktree(directory.path());
+        for mode in [None, Some(""), Some("checkout")] {
+            let location = store_location(&linked, mode).unwrap();
+            assert_eq!(
+                location,
+                StoreLocation {
+                    directory: linked.join(".vee"),
+                    warning: None
+                }
+            );
+        }
+        open_at(&store_location(&linked, None).unwrap().directory).unwrap();
+        assert!(linked.join(".vee/vee.sqlite").is_file());
+        assert!(!main.join(".vee").exists());
+    }
+
+    /// With `VEE_STORE=main`, a linked worktree keeps its reviews with the
+    /// main repository, so removing the worktree does not remove them (#165).
+    #[test]
+    fn with_vee_store_main_a_linked_worktree_keeps_its_store_with_the_main_repository() {
+        let directory = tempfile::tempdir().unwrap();
+        let (main, linked) = repository_with_worktree(directory.path());
+        let location = store_location(&linked, Some("main")).unwrap();
+        assert_eq!(location.warning, None);
+        assert_eq!(
+            location
+                .directory
+                .canonical()
+                .unwrap_or(location.directory.clone()),
+            main.canonical().unwrap().join(".vee")
+        );
+        open_at(&location.directory).unwrap();
+        assert!(main.join(".vee/vee.sqlite").is_file());
+        assert!(!linked.join(".vee").exists());
+        // In the main worktree itself the variable changes nothing.
+        assert_eq!(
+            store_location(&main, Some("main")).unwrap().directory,
+            main.join(".vee")
+        );
+
+        git(&main, &["worktree", "remove", linked.to_str().unwrap()]);
+        assert!(open_existing_at(&main.join(".vee")).unwrap().is_some());
+    }
+
+    /// An unknown value keeps the checkout's own store and says so.
+    #[test]
+    fn an_unknown_vee_store_value_keeps_the_checkouts_store_and_says_so() {
+        let directory = tempfile::tempdir().unwrap();
+        let (_, linked) = repository_with_worktree(directory.path());
+        let location = store_location(&linked, Some("shared")).unwrap();
+        assert_eq!(location.directory, linked.join(".vee"));
+        let warning = location.warning.unwrap();
+        assert!(
+            warning.contains("VEE_STORE=shared is not a known value"),
+            "{warning}"
+        );
+    }
+
+    /// The main repository's store is found only through Git's own files,
+    /// and only when they agree: with `VEE_STORE=main`, a worktree whose
+    /// `commondir` points at a directory that is not a Git directory, or at
+    /// another repository that does not list it, keeps its own `.vee`
+    /// instead of writing anywhere else, and says so (review of #182).
+    #[test]
+    fn a_worktree_whose_commondir_points_elsewhere_keeps_its_own_store() {
+        let directory = tempfile::tempdir().unwrap();
+        let (_, linked) = repository_with_worktree(directory.path());
+        let other = directory.path().join("other");
+        let plain = directory.path().join("plain/.git");
+        std::fs::create_dir(&other).unwrap();
+        git(&other, &["init", "-q"]);
+        std::fs::create_dir_all(&plain).unwrap();
+        let pointer = std::fs::read_to_string(linked.join(".git")).unwrap();
+        let git_dir = PathBuf::from(pointer.trim().strip_prefix("gitdir:").unwrap().trim());
+        let git_dir = if git_dir.is_absolute() {
+            git_dir
+        } else {
+            linked.join(git_dir)
+        };
+
+        for target in [plain.clone(), other.join(".git")] {
+            std::fs::write(git_dir.join("commondir"), format!("{}\n", target.display())).unwrap();
+            let location = store_location(&linked, Some("main")).unwrap();
+            assert_eq!(
+                location.directory,
+                linked.join(".vee"),
+                "{}",
+                target.display()
+            );
+            let warning = location.warning.unwrap();
+            assert!(
+                warning.starts_with("VEE_STORE=main is set, but "),
+                "{warning}"
+            );
+            assert!(warning.ends_with("using this checkout's .vee"), "{warning}");
+            open_at(&location.directory).unwrap();
+            assert!(
+                !target.join("vee").exists() && !target.parent().unwrap().join(".vee").exists()
+            );
+        }
+        assert!(linked.join(".vee/vee.sqlite").is_file());
+    }
+
+    /// Reviews in several worktrees share one store, so a writer waits for
+    /// another instead of failing with "database is locked" (#165).
+    #[test]
+    fn a_second_writer_waits_for_the_first() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("vee.sqlite");
+        let first = ReviewStore::open(&path).unwrap();
+        let mut second = ReviewStore::open(&path).unwrap();
+        first.connection.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            first.connection.execute_batch("COMMIT").unwrap();
+        });
+        second
+            .save("review-1", "snapshot-1", "sha256:config", "completed", "{}")
+            .unwrap();
+        holder.join().unwrap();
+    }
 
     fn finding(id: &str, severity: Severity, confidence: Option<u8>) -> Finding {
         Finding {
