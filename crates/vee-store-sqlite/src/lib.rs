@@ -4,6 +4,7 @@
 
 use rusqlite::OptionalExtension;
 use std::path::{Path, PathBuf};
+use vee_core::paths::CanonicalPath as _;
 use vee_core::ports::*;
 use vee_core::*;
 
@@ -2008,7 +2009,7 @@ fn main_store_directory(root: &Path) -> MainStore {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return MainStore::NotLinked,
         Err(_) => return refused("names a Git directory whose commondir could not be read"),
     };
-    let (Ok(common), Ok(git_dir)) = (common.canonicalize(), git_dir.canonicalize()) else {
+    let (Ok(common), Ok(git_dir)) = (common.canonical(), git_dir.canonical()) else {
         return refused("names a Git directory that does not resolve");
     };
     if !is_git_directory(&common) {
@@ -2022,7 +2023,7 @@ fn main_store_directory(root: &Path) -> MainStore {
             let main_git = main.join(".git");
             let is_main = std::fs::symlink_metadata(&main_git)
                 .is_ok_and(|metadata| metadata.file_type().is_dir())
-                && main_git.canonicalize().is_ok_and(|path| path == common);
+                && main_git.canonical().is_ok_and(|path| path == common);
             if is_main {
                 MainStore::Found(main.join(".vee"))
             } else {
@@ -2190,9 +2191,9 @@ mod tests {
         assert_eq!(
             location
                 .directory
-                .canonicalize()
+                .canonical()
                 .unwrap_or(location.directory.clone()),
-            main.canonicalize().unwrap().join(".vee")
+            main.canonical().unwrap().join(".vee")
         );
         open_at(&location.directory).unwrap();
         assert!(main.join(".vee/vee.sqlite").is_file());
