@@ -205,7 +205,7 @@ pub(crate) fn validate_provider_task_output(
 /// `severity` description of provider-findings-v1 (#154).
 macro_rules! severity_reachability_rule {
     () => {
-        "Then ask who can trigger the defect, judged by whose code or data it is, not by where it runs: a pull request's code or build, a scanned or reviewed project, a sandboxed program, another tenant or a network peer is an outside party, even on the same machine, and what it can write, change or race keeps the full severity. Rate critical only what such an outside party can trigger, or what happens on a normal path with no attacker. A defect that only someone who already controls this machine or account can trigger, such as through its own git configuration, environment or home directory, or by winning a race against its own processes, is at most high, and medium when that control already gives as much as the defect would."
+        "Then ask who can trigger the defect, judged by whose code or data it is, not by where it runs: a pull request's code or build, a scanned or reviewed project, a sandboxed program, another tenant or a network peer is an outside party, even on the same machine, and what it can write, change or race keeps the full severity. Rate critical only what such an outside party can trigger, or what happens on a normal path with no attacker. A defect that only someone who already controls this machine or account can trigger, such as through its own git configuration, environment or home directory, or by winning a race against its own processes, is at most high, and medium when that control already gives as much as the defect would. A defect gives an outside party nothing when that party could do the same directly: if the same pull request could just change the test, the build script or the workflow to the same effect, as with a test helper that follows a link in its own fixture or writes where its own environment variable points, rate it low at most. This does not hold where a trusted job runs untrusted content: a test or script that reads a pull request's files with secrets or write access, or outside a sandbox, keeps the full severity."
     };
 }
 
@@ -1883,17 +1883,26 @@ pub(crate) fn execute_claude_cli(
         .ok_or_else(|| "Claude CLI JSON output has no structured_output".to_string())?;
     result.stdout = serde_json::to_vec(structured).map_err(|error| error.to_string())?;
     result.usage = envelope.get("usage").and_then(|usage| {
+        let field = |name: &str| usage.get(name).and_then(serde_json::Value::as_u64);
+        // Claude Code counts in `input_tokens` only the input that was
+        // neither read from nor written to the prompt cache; the whole input
+        // adds both (#167), as other adapters report it.
+        let cache_read = field("cache_read_input_tokens");
+        let cache_creation = field("cache_creation_input_tokens");
+        let input_tokens = match (field("input_tokens"), cache_read, cache_creation) {
+            (None, None, None) => None,
+            (uncached, read, creation) => Some(
+                uncached
+                    .unwrap_or(0)
+                    .saturating_add(read.unwrap_or(0))
+                    .saturating_add(creation.unwrap_or(0)),
+            ),
+        };
         let usage = vee_core::ProviderUsage {
-            input_tokens: usage
-                .get("input_tokens")
-                .and_then(serde_json::Value::as_u64),
-            output_tokens: usage
-                .get("output_tokens")
-                .and_then(serde_json::Value::as_u64),
-            total_tokens: usage
-                .get("total_tokens")
-                .and_then(serde_json::Value::as_u64),
-            cached_input_tokens: None,
+            input_tokens,
+            output_tokens: field("output_tokens"),
+            total_tokens: field("total_tokens"),
+            cached_input_tokens: cache_read,
             tool_calls: None,
         };
         (usage.input_tokens.is_some()

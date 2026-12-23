@@ -540,10 +540,13 @@ fn claude_cli_adapter_uses_restricted_schema_validated_json_contract() {
     assert_eq!(extracted["findings"], serde_json::json!([]));
     assert_eq!(
         result.usage,
+        // The whole input: uncached 81, read from the cache 21, written to
+        // it 8; the cache reads also on their own (#167).
         Some(vee_core::ProviderUsage {
-            input_tokens: Some(81),
+            input_tokens: Some(110),
             output_tokens: Some(13),
             total_tokens: None,
+            cached_input_tokens: Some(21),
             ..Default::default()
         })
     );

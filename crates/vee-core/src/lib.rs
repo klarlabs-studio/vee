@@ -1012,6 +1012,13 @@ where
     normalize_provider_findings_with_anchor(findings, repository_root, resolve_anchor)
 }
 
+/// The gate reason for a review whose required reviewers did not complete.
+pub const INCOMPLETE_REVIEW_REASON: &str = "required review did not complete";
+/// The start of the gate reason for required verification profiles that
+/// have not run on the snapshot; the profile IDs follow, comma-separated.
+pub const MISSING_VERIFICATION_REASON: &str =
+    "required verification profiles incomplete for snapshot: ";
+
 pub fn evaluate_gate(
     snapshot_id: &str,
     effective_config_digest: &str,
@@ -1254,19 +1261,22 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
         )
     };
     let verification_complete = missing_verifications.is_empty();
+    let verification_reason = (!verification_complete).then(|| {
+        format!(
+            "{MISSING_VERIFICATION_REASON}{}",
+            missing_verifications.join(", ")
+        )
+    });
     let (status, mut reasons) = if !complete && policy.required_review_complete {
+        // Every incomplete cause, so the next step for each is clear (#168).
         (
             GateStatus::Incomplete,
-            vec!["required review did not complete".to_string()],
+            std::iter::once(INCOMPLETE_REVIEW_REASON.to_string())
+                .chain(verification_reason)
+                .collect(),
         )
-    } else if !verification_complete {
-        (
-            GateStatus::Incomplete,
-            vec![format!(
-                "required verification profiles incomplete for snapshot: {}",
-                missing_verifications.join(", ")
-            )],
-        )
+    } else if let Some(reason) = verification_reason {
+        (GateStatus::Incomplete, vec![reason])
     } else if !unlocated_blockers.is_empty() {
         (
             GateStatus::Incomplete,
@@ -1903,6 +1913,41 @@ mod tests {
         );
         assert_eq!(decision.status, GateStatus::Pass, "{:?}", decision.reasons);
         assert!(decision.blocking_findings.is_empty());
+    }
+
+    /// An incomplete review that also lacks a required verification names
+    /// both causes, so the next step for each is clear (#168).
+    #[test]
+    fn an_incomplete_gate_names_every_cause() {
+        let policy = Policy {
+            block_severities: vec![Severity::High],
+            minimum_confidence: 80,
+            required_review_complete: true,
+            required_verifications: vec!["security".into()],
+            analyzer_block_levels: Default::default(),
+            severity_floors: Vec::new(),
+        };
+        let decision = evaluate_gate(
+            "snapshot",
+            "config",
+            "policy",
+            &[],
+            &policy,
+            false,
+            GateEvidence {
+                verification_runs: &[],
+                source_evidence: &[],
+                analyzer_reports: &[],
+            },
+        );
+        assert_eq!(decision.status, GateStatus::Incomplete);
+        assert_eq!(
+            decision.reasons,
+            [
+                "required review did not complete",
+                "required verification profiles incomplete for snapshot: security",
+            ]
+        );
     }
 
     #[test]
@@ -3676,10 +3721,12 @@ policy_profiles:
         let unset = ReviewConfig::default();
         assert_eq!(unset.changed_files(), ChangedFilesContext::Diff);
         assert_eq!(unset.max_reference_bytes(), 65_536);
+        assert_eq!(unset.references(), ReferencesContext::Whole);
         let only_whole = ReviewConfig {
             context: Some(ReviewContextConfig {
                 changed_files: Some(ChangedFilesContext::Whole),
                 max_reference_bytes: None,
+                references: None,
             }),
             ..ReviewConfig::default()
         };
@@ -4678,6 +4725,14 @@ impl ReviewConfig {
             .unwrap_or_default()
     }
 
+    /// How impact references are sent; whole files unless configured.
+    pub fn references(&self) -> ReferencesContext {
+        self.context
+            .as_ref()
+            .and_then(|context| context.references)
+            .unwrap_or_default()
+    }
+
     /// The most bytes of impact references a reviewer receives:
     /// [`DEFAULT_MAX_REFERENCE_BYTES`] unless configured. A cap no smaller
     /// than `max_context_bytes` never binds, which is how references shared
@@ -4701,6 +4756,21 @@ pub struct ReviewContextConfig {
     /// each reviewer receives; 64 KiB when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_reference_bytes: Option<usize>,
+    /// How an impact reference is sent; `whole` when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub references: Option<ReferencesContext>,
+}
+
+/// How an impact reference (a file the change may affect) reaches a reviewer.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReferencesContext {
+    /// The whole file.
+    #[default]
+    Whole,
+    /// Its header, the top-level declaration around each line that uses a
+    /// changed symbol, and a one-line outline of its other declarations.
+    Excerpts,
 }
 
 /// How a changed file reaches a reviewer.

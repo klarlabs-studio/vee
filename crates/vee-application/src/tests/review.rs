@@ -80,6 +80,22 @@ fn the_prompt_and_the_schema_rate_reachability_in_the_same_words() {
     ] {
         assert!(SEVERITY_REACHABILITY_RULE.contains(phrase), "{phrase}");
     }
+    // A party that could do the same directly gains nothing from the
+    // defect: a pull request that could just change the test, build script
+    // or workflow. A trusted job running untrusted content keeps the full
+    // severity (#173).
+    for phrase in [
+        "could do the same directly",
+        "the test, the build script or the workflow",
+        "low at most",
+        "a trusted job runs untrusted content",
+        "secrets or write access",
+    ] {
+        assert!(SEVERITY_REACHABILITY_RULE.contains(phrase), "{phrase}");
+    }
+    // A reviewer rates lower but never keeps a defect to itself: leaving
+    // a finding out is the gate's or the user's choice (#173).
+    assert!(!SEVERITY_REACHABILITY_RULE.contains("leave it out"));
     // The rules that were there stay.
     assert!(prompt.contains("is at least medium"));
     assert!(severity.contains("is at least medium"));
@@ -690,6 +706,26 @@ fn captured_provider_request(
 /// settings, in a repository where `src/caller.rs` calls the changed
 /// function, so impact analysis adds it as a reference.
 fn request_under_review_settings(review: &str) -> serde_json::Value {
+    request_and_review_under_settings(review, "pub fn entry() { crate::changed(); }\n").0
+}
+
+/// The request a reviewer gets, and the saved review, with `review` as the
+/// configuration's `review:` body and `caller` as `src/caller.rs`, which
+/// uses the changed function.
+fn request_and_review_under_settings(
+    review: &str,
+    caller: &str,
+) -> (serde_json::Value, ReviewResult) {
+    request_and_review_with_changes(review, caller, false)
+}
+
+/// As [`request_and_review_under_settings`]; with `foreign_change`, the
+/// change also edits `src/other.rs`, which the reviewer does not get.
+fn request_and_review_with_changes(
+    review: &str,
+    caller: &str,
+    foreign_change: bool,
+) -> (serde_json::Value, ReviewResult) {
     use std::sync::{Arc, Mutex};
 
     struct CapturingProvider(Arc<Mutex<Option<serde_json::Value>>>);
@@ -725,15 +761,15 @@ fn request_under_review_settings(review: &str) -> serde_json::Value {
     git(&["config", "user.name", "Vee test"]);
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src/lib.rs"), "pub fn changed() { old(); }\n").unwrap();
-    std::fs::write(
-        root.join("src/caller.rs"),
-        "pub fn entry() { crate::changed(); }\n",
-    )
-    .unwrap();
+    std::fs::write(root.join("src/other.rs"), "pub fn elsewhere() { old(); }\n").unwrap();
+    std::fs::write(root.join("src/caller.rs"), caller).unwrap();
     std::fs::write(root.join("reviewer.md"), "Review changed behavior.\n").unwrap();
     git(&["add", "."]);
     git(&["commit", "-qm", "initial"]);
     std::fs::write(root.join("src/lib.rs"), "pub fn changed() { new(); }\n").unwrap();
+    if foreign_change {
+        std::fs::write(root.join("src/other.rs"), "pub fn elsewhere() { new(); }\n").unwrap();
+    }
     std::fs::write(
         root.join(".vee.yaml"),
         format!("version: 1\nreview:\n{review}providers:\n  p: {{ kind: cli, executable: fake }}\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    include: ['src/lib.rs']\n"),
@@ -744,7 +780,7 @@ fn request_under_review_settings(review: &str) -> serde_json::Value {
     std::fs::create_dir_all(root.join(".vee")).unwrap();
     let mut store = ReviewStore::open(&root.join(".vee/vee.sqlite")).unwrap();
     let captured = Arc::new(Mutex::new(None));
-    run_review_with_provider(
+    let review = run_review_with_provider(
         root,
         snapshot,
         &config,
@@ -754,7 +790,126 @@ fn request_under_review_settings(review: &str) -> serde_json::Value {
     )
     .unwrap();
     let request = captured.lock().unwrap().clone().unwrap();
-    request
+    (request, review)
+}
+
+/// Excerpts follow only the edges from this reviewer's changed files: a
+/// use of a symbol changed in a file the reviewer does not get must not
+/// spend its reference budget (review of #178).
+#[test]
+fn excerpts_follow_only_edges_from_the_reviewers_own_changed_files() {
+    let mut caller = String::from("use std::fmt::Write as _;\n\n");
+    for (name, call) in [
+        ("own", "crate::changed();"),
+        ("foreign", "crate::elsewhere();"),
+    ] {
+        caller.push_str(&format!("pub fn {name}() -> u8 {{\n"));
+        for line in 0..20 {
+            caller.push_str(&format!("    let _{name}_{line} = {line};\n"));
+        }
+        caller.push_str(&format!("    {call}\n    0\n}}\n\n"));
+    }
+    let (request, _) =
+        request_and_review_with_changes("  context:\n    references: excerpts\n", &caller, true);
+    let reference = context_file(&request, "src/caller.rs").expect("the reference is sent");
+    // The setup holds: the impact analysis links the reference to both changes.
+    assert!(
+        reference["impact_edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["source_path"] == "src/other.rs"),
+        "{reference}"
+    );
+    let symbols: Vec<&str> = reference["excerpts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|excerpt| excerpt["symbol"].as_str())
+        .collect();
+    assert_eq!(symbols, ["own"], "{reference}");
+    let text: String = reference["excerpts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|excerpt| excerpt["text"].as_str().unwrap())
+        .collect();
+    assert!(!text.contains("_foreign_"), "{text}");
+}
+
+/// `review.context.references: excerpts` (#164): a reference sends its
+/// header, the declaration around the line that uses the change with its
+/// real line numbers, and an outline of its other declarations; the
+/// manifest says `excerpt`. Unset, the whole file goes as before.
+#[test]
+fn references_can_be_sent_as_excerpts() {
+    let mut caller = String::from("use std::fmt::Write as _;\n\n");
+    for name in ["before", "uses", "after"] {
+        caller.push_str(&format!("pub fn {name}() -> u8 {{\n"));
+        for line in 0..20 {
+            caller.push_str(&format!("    let _{name}_{line} = {line};\n"));
+        }
+        if name == "uses" {
+            caller.push_str("    crate::changed();\n");
+        }
+        caller.push_str("    0\n}\n\n");
+    }
+    let call_line = caller
+        .lines()
+        .position(|line| line.contains("crate::changed();"))
+        .unwrap()
+        + 1;
+
+    let (request, review) =
+        request_and_review_under_settings("  context:\n    references: excerpts\n", &caller);
+    let reference = context_file(&request, "src/caller.rs").expect("the reference is sent");
+    assert!(reference["content"].is_null(), "{reference}");
+    assert_eq!(reference["excerpted"], true);
+    let excerpts = reference["excerpts"].as_array().unwrap();
+    let uses = excerpts
+        .iter()
+        .find(|excerpt| excerpt["symbol"] == "uses")
+        .unwrap_or_else(|| panic!("no excerpt of `uses`: {reference}"));
+    let start = uses["start_line"].as_u64().unwrap() as usize;
+    let end = uses["end_line"].as_u64().unwrap() as usize;
+    assert!((start..=end).contains(&call_line), "{uses}");
+    assert_eq!(
+        uses["text"].as_str().unwrap().lines().next(),
+        caller.lines().nth(start - 1)
+    );
+    let text: String = excerpts
+        .iter()
+        .map(|excerpt| excerpt["text"].as_str().unwrap())
+        .collect();
+    assert!(
+        !text.contains("_before_") && !text.contains("_after_"),
+        "{text}"
+    );
+    let outline: Vec<&str> = reference["outline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        outline,
+        ["pub fn before() -> u8 {", "pub fn after() -> u8 {"]
+    );
+    assert!(request["impact_context_note"]
+        .as_str()
+        .unwrap()
+        .contains("not evidence"));
+    let entry = review.reviewer_context[0]
+        .files
+        .iter()
+        .find(|file| file.path == "src/caller.rs")
+        .unwrap();
+    assert_eq!(entry.status, "excerpt");
+
+    let (whole, _) = request_and_review_under_settings("", &caller);
+    let reference = context_file(&whole, "src/caller.rs").unwrap();
+    assert_eq!(reference["content"], caller.as_str());
+    assert!(reference.get("excerpts").is_none(), "{reference}");
 }
 
 fn context_file<'a>(request: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {

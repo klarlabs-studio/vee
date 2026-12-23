@@ -71,6 +71,11 @@
               "maximum": 16777216,
               "default": 65536,
               "description": "The most bytes of impact references (files the change may affect) each reviewer receives; 0 sends none, 64 KiB when unset. A cap no smaller than max_context_bytes lets references share the whole budget, as before #164's stage 1."
+            },
+            "references": {
+              "enum": ["whole", "excerpts"],
+              "default": "whole",
+              "description": "How an impact reference is sent. whole: the file. excerpts: its header, the top-level declaration around each line that uses a changed symbol (cut to 40 lines on each side past 120), and a one-line outline of its other declarations, with the file's own line numbers; charged by the bytes sent."
             }
           }
         },

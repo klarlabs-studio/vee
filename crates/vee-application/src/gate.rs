@@ -360,6 +360,7 @@ pub fn effective_config_digest(
             serde_json::json!({
                 "changed_files": config.review.changed_files(),
                 "max_reference_bytes": config.review.max_reference_bytes(),
+                "references": config.review.references(),
             }),
         );
     }

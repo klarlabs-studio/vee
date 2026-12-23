@@ -248,3 +248,63 @@ fn markdown_report_adds_full_finding_details_without_an_interactive_next_step() 
         "{shared}"
     );
 }
+
+/// An incomplete review says what is missing, one line per cause: a
+/// verification profile that has not run, a reviewer that did not complete,
+/// or both (#168).
+#[test]
+fn an_incomplete_review_names_each_cause() {
+    let mut verification = review(vec![], vec![], true);
+    verification.status = "incomplete".into();
+    verification.gate.status = GateStatus::Incomplete;
+    verification.reasons =
+        vec!["required verification profiles incomplete for snapshot: security".into()];
+    verification.gate.reasons = verification.reasons.clone();
+    let expected = "verification profile security has not run on this snapshot (vee verify --profile security)";
+    assert_eq!(
+        vee_application::incomplete_causes(&verification),
+        [expected]
+    );
+    let text = ansi::render(&verification.to_view(), false);
+    assert!(text.contains(&format!("Incomplete: {expected}")), "{text}");
+
+    let mut reviewer = review(vec![], vec![], false);
+    reviewer.status = "incomplete".into();
+    reviewer.reviewer_outcomes[0].status = "rate_limited".into();
+    assert_eq!(
+        vee_application::incomplete_causes(&reviewer),
+        ["reviewer correctness did not complete (rate_limited)"]
+    );
+
+    let mut both = reviewer.clone();
+    both.reasons = vec![
+        "required review did not complete".into(),
+        "required verification profiles incomplete for snapshot: lint, security".into(),
+    ];
+    assert_eq!(
+        vee_application::incomplete_causes(&both),
+        [
+            "reviewer correctness did not complete (rate_limited)",
+            "verification profile lint has not run on this snapshot (vee verify --profile lint)",
+            "verification profile security has not run on this snapshot (vee verify --profile security)",
+        ]
+    );
+
+    assert!(vee_application::incomplete_causes(&review(vec![], vec![], true)).is_empty());
+
+    // Incomplete, but every listed reviewer completed (no reviewer ran, a
+    // planned reviewer is missing from the outcomes, or a cancelled run):
+    // the general reason stays, so the cause is never empty.
+    let mut unexplained = review(vec![], vec![], false);
+    unexplained.status = "incomplete".into();
+    assert_eq!(unexplained.reviewer_outcomes[0].status, "completed");
+    assert_eq!(
+        vee_application::incomplete_causes(&unexplained),
+        ["required review did not complete"]
+    );
+    unexplained.reviewer_outcomes.clear();
+    assert_eq!(
+        vee_application::incomplete_causes(&unexplained),
+        ["required review did not complete"]
+    );
+}
