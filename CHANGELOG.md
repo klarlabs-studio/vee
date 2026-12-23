@@ -8,6 +8,14 @@ change configuration and output contracts.
 
 ### Changes
 
+- A reviewer whose include and exclude leave it no changed file is no
+  longer asked. Every enabled reviewer used to get a request, even with
+  nothing in it; replaying Vee's last nine pull requests under its own
+  configuration, 51 of 72 requests held no changed file, each a full model
+  run. Such a reviewer's outcome is `no_changed_files`, shown neutrally and
+  never as passed; for `required_reviewers` it counts as done, like a
+  carried reviewer.
+
 - Severity also weighs who can trigger a defect, judged by whose code or
   data it is rather than where it runs. What a pull request's code or
   build, a scanned project or a sandboxed program can reach keeps the full
