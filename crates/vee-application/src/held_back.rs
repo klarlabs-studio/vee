@@ -299,19 +299,63 @@ pub(crate) fn stated_limits(
     blocking: &[String],
     text: Option<&PullRequestText>,
 ) -> Vec<Finding> {
-    // Red first (#169, part 2): not built yet.
-    let _ = (findings, blocking, text);
-    Vec::new()
-
+    let Some(text) = text else {
+        return Vec::new();
+    };
+    let stated = normalized(&format!("{}\n{}", text.title, text.body)).to_lowercase();
+    findings
+        .iter()
+        .filter(|finding| {
+            matches!(
+                finding.severity,
+                Severity::Medium | Severity::Low | Severity::Info
+            ) && !blocking.contains(&finding.id)
+                && matches!(
+                    &finding.known,
+                    Some(vee_core::KnownFinding::StatedLimit { quote })
+                        if normalized(quote).chars().count() >= 8
+                            && stated.contains(&normalized(quote).to_lowercase())
+                )
+        })
+        .cloned()
+        .collect()
 }
 
 /// The summary's section listing the findings the pull request names as
 /// known limits, collapsed, each with the words it quotes (#169).
 pub(crate) fn stated_limits_section(findings: &[Finding]) -> Option<String> {
-    // Red first (#169, part 2): not built yet.
-    let _ = findings;
-    None
-
+    if findings.is_empty() {
+        return None;
+    }
+    let mut text = format!(
+        "<details><summary>{} finding(s) the pull request names as known limits</summary>\n\nMedium or lower and not blocking, so they open no thread. The quoted words are the pull request's own.\n",
+        findings.len()
+    );
+    for finding in findings {
+        let Some(vee_core::KnownFinding::StatedLimit { quote }) = &finding.known else {
+            continue;
+        };
+        let first_sentence = finding
+            .rationale
+            .split_inclusive(". ")
+            .next()
+            .unwrap_or(&finding.rationale)
+            .trim();
+        let location = format!(
+            "{}:{}",
+            finding.path.as_deref().unwrap_or(""),
+            finding.line.unwrap_or(0)
+        );
+        text.push_str(&format!(
+            "\n- **{}** {}: {} (stated: {})",
+            finding.severity.as_str(),
+            crate::posted_text::code_span(&location),
+            crate::posted_text::neutralize(first_sentence),
+            crate::posted_text::code_span(quote),
+        ));
+    }
+    text.push_str("\n\n</details>");
+    Some(text)
 }
 
 /// The findings that open no thread because their confidence is below
