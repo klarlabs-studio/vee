@@ -46,12 +46,15 @@ impl RemoteFetchAuth {
 
     fn for_remote(remote_url: String, token: String, host: &str) -> Option<Self> {
         let parsed = url::Url::parse(&remote_url).ok()?;
+        // `host` is `name` or `name:port`, as CI gives it; a missing port
+        // and 443 are the same, and any other port must match (#152).
+        let expected = url::Url::parse(&format!("https://{host}/")).ok()?;
         if parsed.scheme() != "https"
             || !parsed.username().is_empty()
             || parsed.password().is_some()
-            || !parsed
-                .host_str()
-                .is_some_and(|remote| remote.eq_ignore_ascii_case(host))
+            || parsed.host_str().is_none()
+            || parsed.host_str() != expected.host_str()
+            || parsed.port_or_known_default() != expected.port_or_known_default()
         {
             return None;
         }
@@ -92,6 +95,20 @@ impl RemoteFetchAuth {
     }
 }
 
+/// The `git fetch` process for [`fetch`].
+fn git_fetch_command(root: &Path, auth: Option<&RemoteFetchAuth>, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(root).arg("fetch").args(args);
+    // Never ask on a terminal: a CI job has none, and a prompt would hang.
+    command.env("GIT_TERMINAL_PROMPT", "0");
+    // git's messages in English, so that a missing ref is recognised (#152).
+    command.env("LC_ALL", "C");
+    if let Some(auth) = auth {
+        auth.apply(&mut command);
+    }
+    command
+}
+
 /// Run `git fetch` with `args` in `root`, authenticated by `auth` when
 /// given. The error holds git's message, with any secret taken out.
 pub(crate) fn fetch(
@@ -99,14 +116,7 @@ pub(crate) fn fetch(
     auth: Option<&RemoteFetchAuth>,
     args: &[&str],
 ) -> Result<(), String> {
-    let mut command = Command::new("git");
-    command.arg("-C").arg(root).arg("fetch").args(args);
-    // Never ask on a terminal: a CI job has none, and a prompt would hang.
-    command.env("GIT_TERMINAL_PROMPT", "0");
-    if let Some(auth) = auth {
-        auth.apply(&mut command);
-    }
-    let output = command
+    let output = git_fetch_command(root, auth, args)
         .output()
         .map_err(|error| format!("running git: {error}"))?;
     if output.status.success() {
@@ -144,6 +154,92 @@ mod tests {
         ] {
             assert!(auth(remote, host).is_none(), "{remote}");
         }
+    }
+
+    /// GitHub Enterprise on its own port: `GITHUB_SERVER_URL` gives
+    /// `host:port`. The port must match; none and 443 are the same (#152).
+    #[test]
+    fn the_port_of_the_ci_host_must_match_the_origins() {
+        for (remote, host) in [
+            (
+                "https://git.example.com:8443/team/repo.git",
+                "git.example.com:8443",
+            ),
+            ("https://git.example.com/team/repo.git", "git.example.com"),
+            (
+                "https://git.example.com:443/team/repo.git",
+                "git.example.com",
+            ),
+            (
+                "https://git.example.com/team/repo.git",
+                "git.example.com:443",
+            ),
+        ] {
+            assert!(auth(remote, host).is_some(), "{remote} on {host}");
+        }
+        for (remote, host) in [
+            (
+                "https://git.example.com:9443/team/repo.git",
+                "git.example.com:8443",
+            ),
+            (
+                "https://git.example.com/team/repo.git",
+                "git.example.com:8443",
+            ),
+            (
+                "https://git.example.com:8443/team/repo.git",
+                "git.example.com",
+            ),
+        ] {
+            assert!(auth(remote, host).is_none(), "{remote} on {host}");
+        }
+    }
+
+    /// git's "couldn't find remote ref" is read in English, whatever the
+    /// runner's locale (#152).
+    #[test]
+    fn git_answers_in_english() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let bare = root.join("remote.git");
+        assert!(Command::new("git")
+            .args(["init", "-q", "--bare"])
+            .arg(&bare)
+            .status()
+            .unwrap()
+            .success());
+        let clone = root.join("clone");
+        std::fs::create_dir_all(&clone).unwrap();
+        for args in [
+            vec!["init", "-q"],
+            vec!["remote", "add", "origin", bare.to_str().unwrap()],
+        ] {
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&clone)
+                .args(&args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let mut command = git_fetch_command(&clone, None, &["origin", "refs/notes/none"]);
+        let environment: Vec<(String, Option<String>)> = command
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert!(environment.contains(&("LC_ALL".into(), Some("C".into()))));
+        let output = command.env("LANG", "de_DE.UTF-8").output().unwrap();
+        assert!(!output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("couldn't find remote ref"),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]
@@ -201,7 +297,7 @@ mod tests {
         let auth = RemoteFetchAuth::for_remote(
             "https://127.0.0.1:9/team/repo.git".into(),
             "ghs_secret-token".into(),
-            "127.0.0.1",
+            "127.0.0.1:9",
         )
         .unwrap();
         let basic =
