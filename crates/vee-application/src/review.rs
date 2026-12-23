@@ -208,9 +208,14 @@ impl ReviewerOutcome {
     /// complete review, whose findings stand (ADR 0022), or no changed file
     /// was in its scope.
     pub fn completes_review(&self) -> bool {
-        self.succeeded()
-            || self.status == CARRIED_REVIEWER_STATUS
-            || self.status == NO_CHANGED_FILES_STATUS
+        self.succeeded() || self.was_not_asked()
+    }
+
+    /// Whether no provider was asked for this reviewer in this review: every
+    /// file it would see was carried from an earlier review, or none was in
+    /// its scope. Such an outcome is not a provider run.
+    pub fn was_not_asked(&self) -> bool {
+        self.status == CARRIED_REVIEWER_STATUS || self.status == NO_CHANGED_FILES_STATUS
     }
 }
 
@@ -1752,23 +1757,32 @@ pub fn run_review_with_provider_and_selection_context(
             manifest.exploration = Some(summary);
         }
     }
+    // Standards were supplied only to reviewers that were asked.
+    let not_asked = reviewer_outcomes
+        .iter()
+        .filter(|outcome| outcome.was_not_asked())
+        .map(|outcome| outcome.reviewer_id.clone())
+        .collect::<std::collections::BTreeSet<_>>();
     for manifest in &mut reviewer_context {
-        manifest
-            .files
-            .extend(review_standards.iter().map(|standard| {
-                ReviewerContextFile {
-                    path: standard.path.clone(),
-                    role: "repository_standard".into(),
-                    status: if standard.truncated {
-                        "truncated_source"
-                    } else {
-                        "full_source"
-                    }
-                    .into(),
-                    reason: Some(standard.scope.clone()),
-                    artifact_digest: Some(standard.content_digest.clone()),
+        let standards = if not_asked.contains(&manifest.reviewer_id) {
+            &[][..]
+        } else {
+            &review_standards[..]
+        };
+        manifest.files.extend(standards.iter().map(|standard| {
+            ReviewerContextFile {
+                path: standard.path.clone(),
+                role: "repository_standard".into(),
+                status: if standard.truncated {
+                    "truncated_source"
+                } else {
+                    "full_source"
                 }
-            }));
+                .into(),
+                reason: Some(standard.scope.clone()),
+                artifact_digest: Some(standard.content_digest.clone()),
+            }
+        }));
         for file in &mut manifest.files {
             if file.role == "changed_file" && carried_paths.contains(&file.path) {
                 file.status = CARRIED_STATUS.into();

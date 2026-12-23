@@ -204,7 +204,11 @@ pub fn summarize(
             continue;
         };
         for outcome in review.reviewer_outcomes {
-            if outcome.provider_id.is_empty() || outcome.provider_id == "vee" {
+            // A reviewer that was not asked started no provider run.
+            if outcome.provider_id.is_empty()
+                || outcome.provider_id == "vee"
+                || outcome.was_not_asked()
+            {
                 continue;
             }
             if outcome.status == "failed" {

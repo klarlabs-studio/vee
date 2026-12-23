@@ -251,7 +251,11 @@ pub fn build(root: &Path, store: &dyn Repositories) -> Result<LocalAnalytics, St
             continue;
         };
         for outcome in saved.reviewer_outcomes {
-            if outcome.provider_id.is_empty() || outcome.provider_id == "vee" {
+            // A reviewer that was not asked started no provider run.
+            if outcome.provider_id.is_empty()
+                || outcome.provider_id == "vee"
+                || outcome.was_not_asked()
+            {
                 continue;
             }
             let total = provider_cost_totals
