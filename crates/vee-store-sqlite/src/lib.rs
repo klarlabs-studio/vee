@@ -1949,13 +1949,42 @@ fn store_directory(root: &Path) -> Result<PathBuf, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(root.join(".vee")),
         Err(error) => return Err(format!("reading {}: {error}", git_dir.display())),
     };
-    let common = common
-        .canonicalize()
-        .map_err(|error| format!("resolving {}: {error}", common.display()))?;
+    // Only when Git's files agree: the common directory is a real Git
+    // directory, it lists this worktree, and in a repository with a working
+    // tree its `.git` is that directory. Otherwise the worktree keeps its
+    // own store rather than writing anywhere else (#165).
+    let (Ok(common), Ok(git_dir)) = (common.canonicalize(), git_dir.canonicalize()) else {
+        return Ok(root.join(".vee"));
+    };
+    if !is_git_directory(&common) || git_dir.parent() != Some(common.join("worktrees").as_path()) {
+        return Ok(root.join(".vee"));
+    }
     match (common.file_name(), common.parent()) {
-        (Some(name), Some(main)) if name == ".git" => Ok(main.join(".vee")),
+        (Some(name), Some(main)) if name == ".git" => {
+            let main_git = main.join(".git");
+            let is_main = std::fs::symlink_metadata(&main_git)
+                .is_ok_and(|metadata| metadata.file_type().is_dir())
+                && main_git.canonicalize().is_ok_and(|path| path == common);
+            Ok(if is_main {
+                main.join(".vee")
+            } else {
+                root.join(".vee")
+            })
+        }
         _ => Ok(common.join("vee")),
     }
+}
+
+/// Whether `path` is a real directory with what every Git directory has.
+fn is_git_directory(path: &Path) -> bool {
+    let real_directory = |path: &Path| {
+        std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_dir())
+    };
+    real_directory(path)
+        && real_directory(&path.join("objects"))
+        && real_directory(&path.join("refs"))
+        && std::fs::symlink_metadata(path.join("HEAD"))
+            .is_ok_and(|metadata| metadata.file_type().is_file())
 }
 
 impl RepositoryStores for SqliteRepositoryStores {

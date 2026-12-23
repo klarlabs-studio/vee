@@ -12,8 +12,11 @@ change configuration and output contracts.
   `.vee/vee.sqlite` (the Git directory's `vee/` in a bare repository), so
   removing the worktree no longer removes them and analytics and rule
   mining see every worktree's reviews. A store a worktree made before stays
-  in that worktree and is no longer read. `vee doctor` names the store, as
-  `review_store` in doctor-report-v1 (additive) (#165).
+  in that worktree and is no longer read. The main store is found only
+  through Git's own files, and only when they agree (a real Git directory
+  that lists the worktree); otherwise the worktree keeps its own
+  `.vee`. `vee doctor` names the store, as `review_store` in
+  doctor-report-v1 (additive) (#165).
 - Reviewers now get a bounded diff of each changed file and at most 64 KiB
   of impact references by default, in place of whole files before and after
   the change. On 16 historical defect cases, 3 repeats each, this found the
