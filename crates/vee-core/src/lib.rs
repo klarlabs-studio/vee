@@ -6470,6 +6470,14 @@ pub struct ProviderUsage {
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
+    /// Of `input_tokens`, how many the provider served from its prompt cache;
+    /// absent when it does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u64>,
+    /// Tools the provider called while answering, such as shell commands or
+    /// searches; absent when it does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<u64>,
 }
 #[derive(Clone, Debug)]
 pub struct ProviderRequest {
@@ -6540,6 +6548,8 @@ impl ProviderUsage {
         self.input_tokens = add(self.input_tokens, other.input_tokens);
         self.output_tokens = add(self.output_tokens, other.output_tokens);
         self.total_tokens = add(self.total_tokens, other.total_tokens);
+        self.cached_input_tokens = add(self.cached_input_tokens, other.cached_input_tokens);
+        self.tool_calls = add(self.tool_calls, other.tool_calls);
     }
 }
 

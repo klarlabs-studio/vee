@@ -9541,6 +9541,112 @@ printf '%s\n' '{{"type":"item.completed","item":{{"type":"agent_message","text":
     assert!(!findings.contains("insecure.example"), "{findings}");
 }
 
+/// Where a review's time and input go (#164): each sample is recorded with
+/// when it started, how long it took and what it used, including the cached
+/// share and tool calls, and the request's input is split by part.
+#[cfg(unix)]
+#[test]
+fn a_sampled_review_records_each_sample_and_its_input_by_part() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    let root = root.as_path();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    fs::write(root.join("tracked.rs"), "fn main() {}\n").unwrap();
+    git(&["add", "tracked.rs"]);
+    git(&["commit", "-qm", "initial"]);
+    fs::write(root.join("tracked.rs"), "fn main() { let value = 1; }\n").unwrap();
+    fs::write(root.join("reviewer.md"), "Review correctness.\n").unwrap();
+    let provider = dir.path().join("fake-codex");
+    fs::write(
+        &provider,
+        r##"#!/bin/sh
+if [ "$1" = '--version' ]; then printf '%s\n' 'codex-cli 0.99.1-test'; exit 0; fi
+cat >/dev/null
+printf '%s\n' '{"type":"item.completed","item":{"type":"command_execution","command":"rg main"}}' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"schema_version\":1,\"findings\":[]}"}}' '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":8}}'
+"##,
+    )
+    .unwrap();
+    let mut permissions = fs::metadata(&provider).unwrap().permissions();
+    permissions.set_mode(0o755);
+    fs::set_permissions(&provider, permissions).unwrap();
+    fs::write(
+        root.join(".vee.yaml"),
+        format!(
+            "version: 1\nproviders:\n  codex:\n    kind: codex_cli\n    executable: {}\nreviewers:\n  correctness:\n    provider: codex\n    instructions_file: reviewer.md\n    samples: 3\n",
+            provider.display()
+        ),
+    )
+    .unwrap();
+
+    let output = vee()
+        .args(["review", "--working-tree", "--output", "json"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    let review: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+    let outcome = &review["reviewer_outcomes"][0];
+    assert_eq!(outcome["status"], "completed", "{outcome}");
+    assert_eq!(outcome["usage"]["input_tokens"], 300, "{outcome}");
+    assert_eq!(outcome["usage"]["cached_input_tokens"], 180, "{outcome}");
+    assert_eq!(outcome["usage"]["tool_calls"], 3, "{outcome}");
+
+    let samples = outcome["samples"].as_array().expect("samples");
+    let mut indexes = samples
+        .iter()
+        .map(|sample| sample["index"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    indexes.sort_unstable();
+    assert_eq!(indexes, [0, 1, 2], "{outcome}");
+    for sample in samples {
+        assert_eq!(sample["status"], "completed", "{sample}");
+        assert!(sample["started_ms"].is_u64(), "{sample}");
+        assert!(sample["duration_ms"].is_u64(), "{sample}");
+        assert_eq!(sample["usage"]["input_tokens"], 100, "{sample}");
+        assert_eq!(sample["usage"]["cached_input_tokens"], 60, "{sample}");
+        assert_eq!(sample["usage"]["tool_calls"], 1, "{sample}");
+    }
+
+    let parts = &outcome["input_parts"];
+    let bytes = |name: &str| {
+        parts[name]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{name}: {parts}"))
+    };
+    assert!(bytes("instructions_bytes") >= "Review correctness.".len() as u64);
+    assert!(bytes("changed_source_bytes") >= "fn main() { let value = 1; }".len() as u64);
+    assert!(bytes("changed_base_bytes") >= "fn main() {}".len() as u64);
+    assert!(bytes("output_schema_bytes") > 0, "{parts}");
+    let named = [
+        "instructions_bytes",
+        "output_schema_bytes",
+        "changed_source_bytes",
+        "changed_base_bytes",
+        "diff_bytes",
+        "reference_bytes",
+        "standards_and_rules_bytes",
+        "other_bytes",
+    ]
+    .iter()
+    .map(|name| bytes(name))
+    .sum::<u64>();
+    assert_eq!(named, bytes("total_bytes"), "{parts}");
+}
+
 #[cfg(unix)]
 #[test]
 fn configured_codex_cli_provider_completes_a_schema_bound_review() {

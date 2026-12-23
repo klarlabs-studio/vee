@@ -71,6 +71,8 @@ fn review(findings: Vec<Finding>, blocking: Vec<String>, complete: bool) -> Revi
         verification_runs: vec![],
         reviewer_outcomes: vec![ReviewerOutcome {
             detail: None,
+            samples: Vec::new(),
+            input_parts: None,
             reviewer_id: "correctness".into(),
             provider_id: "local".into(),
             provider_kind: vee_core::ProviderKind::OllamaNative,
@@ -82,6 +84,7 @@ fn review(findings: Vec<Finding>, blocking: Vec<String>, complete: bool) -> Revi
                 input_tokens: Some(1200),
                 output_tokens: Some(80),
                 total_tokens: None,
+                ..Default::default()
             }),
         }],
         reviewer_arbitration: vec![],
