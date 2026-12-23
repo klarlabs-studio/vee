@@ -75,13 +75,11 @@ pub(crate) fn excerpt_reference(
 ) -> ReferenceExcerpts {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let count = lines.len();
-    // 1-based declaring lines, in order.
-    let declarations: Vec<(usize, String)> = crate::impact::declaration_lines(path, text)
-        .into_iter()
-        .map(|(index, symbol)| (index + 1, symbol))
-        .collect();
+    let declarations = declarations(path, text, &lines);
     let mut ranges = Vec::new();
-    let first_declaration = declarations.first().map_or(count + 1, |(line, _)| *line);
+    let first_declaration = declarations
+        .first()
+        .map_or(count + 1, |declaration| declaration.start);
     let header_end = (first_declaration - 1).min(HEADER_LINES).min(count);
     if header_end >= 1 {
         ranges.push(Range {
@@ -102,31 +100,33 @@ pub(crate) fn excerpt_reference(
         let window = |symbol: Option<String>, low: usize, high: usize| Range {
             start: line.saturating_sub(WINDOW_LINES).max(low),
             end: (line + WINDOW_LINES).min(high),
+            // A window before any declaration cuts none.
+            truncated: symbol.is_some(),
             symbol,
-            truncated: true,
         };
         let enclosing = declarations
             .iter()
             .enumerate()
             .rev()
-            .find(|(_, (start, _))| *start <= line);
+            .find(|(_, declaration)| declaration.start <= line);
         ranges.push(match enclosing {
-            Some((index, (start, symbol))) => {
+            Some((index, declaration)) => {
                 let end = declarations
                     .get(index + 1)
-                    .map_or(count, |(next, _)| next - 1);
-                if end + 1 - start > MAX_DECLARATION_LINES {
-                    window(Some(symbol.clone()), *start, end)
+                    .map_or(count, |next| next.start - 1);
+                let symbol = Some(declaration.symbol.clone());
+                if end + 1 - declaration.start > MAX_DECLARATION_LINES {
+                    window(symbol, declaration.start, end)
                 } else {
                     Range {
-                        start: *start,
+                        start: declaration.start,
                         end,
-                        symbol: Some(symbol.clone()),
+                        symbol,
                         truncated: false,
                     }
                 }
             }
-            None => window(None, 1, count),
+            None => window(None, 1, first_declaration - 1),
         });
     }
     let ranges = merge(ranges);
@@ -137,10 +137,10 @@ pub(crate) fn excerpt_reference(
     };
     let outline = declarations
         .iter()
-        .filter(|(line, _)| !shown(*line))
-        .map(|(line, _)| OutlineEntry {
-            line: *line,
-            text: lines[line - 1]
+        .filter(|declaration| !shown(declaration.line))
+        .map(|declaration| OutlineEntry {
+            line: declaration.line,
+            text: lines[declaration.line - 1]
                 .trim()
                 .chars()
                 .take(OUTLINE_LINE_CHARS)
@@ -160,18 +160,57 @@ pub(crate) fn excerpt_reference(
     ReferenceExcerpts { excerpts, outline }
 }
 
-/// Overlapping or adjacent ranges become one; the first keeps its symbol.
+/// A declaration: where it starts (its comments and attributes directly
+/// above included), its declaring line, and its name; all 1-based.
+struct Declaration {
+    start: usize,
+    line: usize,
+    symbol: String,
+}
+
+/// The declarations of `text`, in order. The comment and attribute lines
+/// directly above a declaring line (no blank line between) belong to that
+/// declaration, not to the one before it.
+fn declarations(path: &str, text: &str, lines: &[&str]) -> Vec<Declaration> {
+    let mut previous = 0usize;
+    crate::impact::declaration_lines(path, text)
+        .into_iter()
+        .map(|(index, symbol)| {
+            let line = index + 1;
+            let mut start = line;
+            while start - 1 > previous && is_leading_line(lines[start - 2]) {
+                start -= 1;
+            }
+            previous = line;
+            Declaration {
+                start,
+                line,
+                symbol,
+            }
+        })
+        .collect()
+}
+
+/// A comment, doc comment, attribute or decorator line.
+fn is_leading_line(line: &str) -> bool {
+    let line = line.trim_start();
+    ["//", "#", "/*", "*", "@", "--"]
+        .iter()
+        .any(|marker| line.starts_with(marker))
+}
+
+/// Overlapping or adjacent ranges of the same declaration (or both of none)
+/// become one. Ranges of different declarations stay apart, each with its
+/// own symbol and `truncated` mark; they never overlap, since each lies
+/// within its own declaration.
 fn merge(mut ranges: Vec<Range>) -> Vec<Range> {
     ranges.sort_by_key(|range| (range.start, range.end));
     let mut merged: Vec<Range> = Vec::new();
     for range in ranges {
         match merged.last_mut() {
-            Some(last) if range.start <= last.end + 1 => {
+            Some(last) if range.start <= last.end + 1 && range.symbol == last.symbol => {
                 last.end = last.end.max(range.end);
                 last.truncated |= range.truncated;
-                if last.symbol.is_none() {
-                    last.symbol = range.symbol;
-                }
             }
             _ => merged.push(range),
         }

@@ -10,7 +10,8 @@ change configuration and output contracts.
 
 - `review.context.references: excerpts` sends each impact reference as
   excerpts instead of the whole file: its header, the top-level declaration
-  around each line that uses a changed symbol, and an outline of its other
+  around each line that uses a symbol changed in that reviewer's files, with
+  the comment directly above it, and an outline of its other
   declarations, with the file's own line numbers. Excerpts are charged by
   the bytes sent. The reviewer context reports such a reference as
   `excerpt`, a new value of the file status in `review-output-v2`, additive

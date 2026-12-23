@@ -1120,10 +1120,16 @@ pub fn run_review_with_provider_and_selection_context(
                     let excerpted = (config.review.references()
                         == vee_core::ReferencesContext::Excerpts)
                         .then(|| {
+                            // Only uses of this reviewer's changes: a place that
+                            // uses a change it does not get would spend its budget.
                             let lines: Vec<u32> = impact
                                 .paths
                                 .iter()
-                                .filter(|candidate| candidate.affected_path == *path)
+                                .filter(|candidate| {
+                                    candidate.affected_path == *path
+                                        && reviewer_changed_paths
+                                            .contains(candidate.source_path.as_str())
+                                })
                                 .map(|candidate| candidate.evidence_line)
                                 .collect();
                             crate::reference_excerpts::excerpt_reference(path, &text, &lines)
