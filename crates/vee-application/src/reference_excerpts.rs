@@ -276,6 +276,68 @@ mod tests {
         assert_eq!(excerpted.outline[0].text, "func f1() {");
     }
 
+    /// A cut declaration next to a complete one: two excerpts, each with
+    /// its own symbol and its own `truncated` mark (review of #178).
+    #[test]
+    fn neighbouring_declarations_keep_their_own_symbol_and_truncated_mark() {
+        let mut text = String::from("package demo\n\n");
+        text.push_str("func long() {\n");
+        for line in 0..200 {
+            text.push_str(&format!("\tlong{line}()\n"));
+        }
+        text.push_str("}\nfunc short() {\n\tshortcall()\n}\n");
+        let near_end = line_of(&text, "long199()");
+        let short = line_of(&text, "shortcall()");
+        let excerpted = excerpt_reference("demo.go", &text, &[near_end, short]);
+        let declarations: Vec<(Option<&str>, bool)> = excerpted
+            .excerpts
+            .iter()
+            .filter(|excerpt| excerpt.symbol.is_some())
+            .map(|excerpt| (excerpt.symbol.as_deref(), excerpt.truncated))
+            .collect();
+        assert_eq!(
+            declarations,
+            [(Some("long"), true), (Some("short"), false)],
+            "{excerpted:?}"
+        );
+    }
+
+    /// The comment directly above a declaration belongs to it: its excerpt
+    /// starts there, and the declaration before does not carry it.
+    #[test]
+    fn a_declaration_brings_the_comment_directly_above_it() {
+        let text = "package demo\n\n// first does one thing.\nfunc first() {\n\tone()\n}\n\n// second does another.\n// It has two comment lines.\nfunc second() {\n\ttwo()\n}\n";
+        let excerpted = excerpt_reference("demo.go", text, &[5, 11]);
+        let first = excerpted
+            .excerpts
+            .iter()
+            .find(|excerpt| excerpt.symbol.as_deref() == Some("first"))
+            .unwrap();
+        let second = excerpted
+            .excerpts
+            .iter()
+            .find(|excerpt| excerpt.symbol.as_deref() == Some("second"))
+            .unwrap();
+        assert!(
+            first.text.starts_with("// first does one thing.\n"),
+            "{first:?}"
+        );
+        assert!(!first.text.contains("second does another"), "{first:?}");
+        assert_eq!(second.start_line, 8);
+        assert!(
+            second
+                .text
+                .starts_with("// second does another.\n// It has two"),
+            "{second:?}"
+        );
+        // The header stops before the first declaration's comment.
+        assert!(
+            !excerpted.excerpts[0].text.contains("first does"),
+            "{:?}",
+            excerpted.excerpts[0]
+        );
+    }
+
     #[test]
     fn rust_methods_and_python_functions_are_declarations_too() {
         let rust = "use std::fmt;\n\nstruct Store;\n\nimpl Store {\n    fn alpha(&self) -> u8 {\n        1\n    }\n\n    fn beta(&self) -> u8 {\n        2\n    }\n}\n";

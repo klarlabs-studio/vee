@@ -700,6 +700,16 @@ fn request_and_review_under_settings(
     review: &str,
     caller: &str,
 ) -> (serde_json::Value, ReviewResult) {
+    request_and_review_with_changes(review, caller, false)
+}
+
+/// As [`request_and_review_under_settings`]; with `foreign_change`, the
+/// change also edits `src/other.rs`, which the reviewer does not get.
+fn request_and_review_with_changes(
+    review: &str,
+    caller: &str,
+    foreign_change: bool,
+) -> (serde_json::Value, ReviewResult) {
     use std::sync::{Arc, Mutex};
 
     struct CapturingProvider(Arc<Mutex<Option<serde_json::Value>>>);
@@ -735,11 +745,15 @@ fn request_and_review_under_settings(
     git(&["config", "user.name", "Vee test"]);
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(root.join("src/lib.rs"), "pub fn changed() { old(); }\n").unwrap();
+    std::fs::write(root.join("src/other.rs"), "pub fn elsewhere() { old(); }\n").unwrap();
     std::fs::write(root.join("src/caller.rs"), caller).unwrap();
     std::fs::write(root.join("reviewer.md"), "Review changed behavior.\n").unwrap();
     git(&["add", "."]);
     git(&["commit", "-qm", "initial"]);
     std::fs::write(root.join("src/lib.rs"), "pub fn changed() { new(); }\n").unwrap();
+    if foreign_change {
+        std::fs::write(root.join("src/other.rs"), "pub fn elsewhere() { new(); }\n").unwrap();
+    }
     std::fs::write(
         root.join(".vee.yaml"),
         format!("version: 1\nreview:\n{review}providers:\n  p: {{ kind: cli, executable: fake }}\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    include: ['src/lib.rs']\n"),
@@ -761,6 +775,50 @@ fn request_and_review_under_settings(
     .unwrap();
     let request = captured.lock().unwrap().clone().unwrap();
     (request, review)
+}
+
+/// Excerpts follow only the edges from this reviewer's changed files: a
+/// use of a symbol changed in a file the reviewer does not get must not
+/// spend its reference budget (review of #178).
+#[test]
+fn excerpts_follow_only_edges_from_the_reviewers_own_changed_files() {
+    let mut caller = String::from("use std::fmt::Write as _;\n\n");
+    for (name, call) in [
+        ("own", "crate::changed();"),
+        ("foreign", "crate::elsewhere();"),
+    ] {
+        caller.push_str(&format!("pub fn {name}() -> u8 {{\n"));
+        for line in 0..20 {
+            caller.push_str(&format!("    let _{name}_{line} = {line};\n"));
+        }
+        caller.push_str(&format!("    {call}\n    0\n}}\n\n"));
+    }
+    let (request, _) =
+        request_and_review_with_changes("  context:\n    references: excerpts\n", &caller, true);
+    let reference = context_file(&request, "src/caller.rs").expect("the reference is sent");
+    // The setup holds: the impact analysis links the reference to both changes.
+    assert!(
+        reference["impact_edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["source_path"] == "src/other.rs"),
+        "{reference}"
+    );
+    let symbols: Vec<&str> = reference["excerpts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|excerpt| excerpt["symbol"].as_str())
+        .collect();
+    assert_eq!(symbols, ["own"], "{reference}");
+    let text: String = reference["excerpts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|excerpt| excerpt["text"].as_str().unwrap())
+        .collect();
+    assert!(!text.contains("_foreign_"), "{text}");
 }
 
 /// `review.context.references: excerpts` (#164): a reference sends its
