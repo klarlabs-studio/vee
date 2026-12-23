@@ -291,4 +291,20 @@ fn an_incomplete_review_names_each_cause() {
     );
 
     assert!(vee_application::incomplete_causes(&review(vec![], vec![], true)).is_empty());
+
+    // Incomplete, but every listed reviewer completed (no reviewer ran, a
+    // planned reviewer is missing from the outcomes, or a cancelled run):
+    // the general reason stays, so the cause is never empty.
+    let mut unexplained = review(vec![], vec![], false);
+    unexplained.status = "incomplete".into();
+    assert_eq!(unexplained.reviewer_outcomes[0].status, "completed");
+    assert_eq!(
+        vee_application::incomplete_causes(&unexplained),
+        ["required review did not complete"]
+    );
+    unexplained.reviewer_outcomes.clear();
+    assert_eq!(
+        vee_application::incomplete_causes(&unexplained),
+        ["required review did not complete"]
+    );
 }
