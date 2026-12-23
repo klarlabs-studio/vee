@@ -500,6 +500,7 @@ fn run_review(
             progress,
             carried: None,
             pull_request_history: None,
+            judged_earlier: Vec::new(),
             linked_items: Vec::new(),
             context_pages: Vec::new(),
         },

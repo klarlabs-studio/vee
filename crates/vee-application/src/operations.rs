@@ -303,6 +303,9 @@ pub struct ReviewRequest<'a> {
     /// Outcomes of Vee's threads on earlier pull requests, for each
     /// finding's history; read by `vee ci run --history-pull-requests`.
     pub pull_request_history: Option<crate::finding_history::PullRequestOutcomes>,
+    /// Findings people on the pull request dismissed, with their reasons,
+    /// sent to reviewers as untrusted context (#169).
+    pub judged_earlier: Vec<crate::held_back::JudgedEarlier>,
     /// Pull requests and issues the change's description links to, sent to
     /// reviewers as untrusted context (ADR 0050).
     pub linked_items: Vec<vee_hosting::WorkItemSnapshot>,
@@ -384,6 +387,7 @@ pub fn review(
             progress: request.progress,
             carried: request.carried,
             pull_request_history: request.pull_request_history.as_ref(),
+            judged_earlier: request.judged_earlier.clone(),
             linked_items: request.linked_items,
             documentation_pages,
         },

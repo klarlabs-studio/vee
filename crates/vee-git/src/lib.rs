@@ -1862,6 +1862,26 @@ mod tests {
         }
     }
 
+    /// The new side of each hunk between two commits: added and changed
+    /// lines, not removed ones (#169).
+    #[test]
+    fn changed_new_lines_lists_added_and_changed_lines_at_the_later_commit() {
+        let repo = Repo::new();
+        fs::write(repo.path().join("tracked.rs"), "a\nb\nc\nd\ne\n").unwrap();
+        repo.git(&["commit", "-qam", "five lines"]);
+        let from = head_oid(repo.path()).unwrap();
+        fs::write(repo.path().join("tracked.rs"), "a\nB\nc\ne\nf\n").unwrap();
+        repo.git(&["commit", "-qam", "change, remove, add"]);
+        let to = head_oid(repo.path()).unwrap();
+        let changed = changed_new_lines(repo.path(), &from, &to, Path::new("tracked.rs")).unwrap();
+        assert_eq!(changed.into_iter().collect::<Vec<_>>(), [2, 5]);
+        assert!(
+            changed_new_lines(repo.path(), &to, &to, Path::new("tracked.rs"))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     #[test]
     fn working_tree_scope_captures_unstaged_and_untracked_but_excludes_staged_only() {
         let repo = Repo::new();

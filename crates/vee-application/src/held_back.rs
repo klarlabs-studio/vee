@@ -21,6 +21,44 @@ use crate::pr_commands::PullRequestDismissal;
 use std::collections::BTreeSet;
 use vee_core::{Finding, Severity};
 
+/// A finding a person on the pull request dismissed, with their reason,
+/// for the reviewer's prompt (#169). The reason is untrusted text.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct JudgedEarlier {
+    pub finding_id: String,
+    pub category: String,
+    pub path: Option<String>,
+    pub line: Option<u32>,
+    pub reason: String,
+}
+
+/// What people on the pull request judged earlier: each standing dismissal
+/// whose finding is in Vee's record of the last review.
+pub(crate) fn judged_earlier(
+    dismissals: &[PullRequestDismissal],
+    earlier: Option<&ReviewRecord>,
+) -> Vec<JudgedEarlier> {
+    let Some(earlier) = earlier else {
+        return Vec::new();
+    };
+    dismissals
+        .iter()
+        .filter_map(|dismissal| {
+            let finding = earlier
+                .findings
+                .iter()
+                .find(|finding| finding.fingerprint == dismissal.fingerprint)?;
+            Some(JudgedEarlier {
+                finding_id: dismissal.finding_id.clone(),
+                category: finding.category.clone(),
+                path: finding.path.clone(),
+                line: finding.line,
+                reason: dismissal.reason.clone(),
+            })
+        })
+        .collect()
+}
+
 /// A finding held back, and the dismissal it leans on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeldBack {
@@ -49,9 +87,41 @@ pub(crate) fn held_back(
     earlier: Option<&ReviewRecord>,
     head_oid: &str,
 ) -> Vec<HeldBack> {
-    // Red first (#169): nothing is held back yet.
-    let _ = (source, findings, blocking, dismissals, earlier, head_oid);
-    Vec::new()
+    let Some(earlier) = earlier else {
+        return Vec::new();
+    };
+    let judged: Vec<Judged> = dismissals
+        .iter()
+        .filter_map(|dismissal| Judged::resolve(source, dismissal, earlier))
+        .collect();
+    if judged.is_empty() {
+        return Vec::new();
+    }
+    let exactly_dismissed: BTreeSet<&str> = dismissals
+        .iter()
+        .map(|dismissal| dismissal.fingerprint.as_str())
+        .collect();
+    findings
+        .iter()
+        .filter(|finding| {
+            matches!(
+                finding.severity,
+                Severity::Medium | Severity::Low | Severity::Info
+            ) && !blocking.contains(&finding.id)
+                && !exactly_dismissed.contains(finding.fingerprint.as_str())
+        })
+        .filter_map(|finding| {
+            let judged = judged
+                .iter()
+                .find(|judged| judged.holds_back(source, finding, head_oid))?;
+            Some(HeldBack {
+                finding: finding.clone(),
+                dismissed_finding_id: judged.dismissal.finding_id.clone(),
+                dismissed_by: judged.dismissal.author.clone(),
+                reason: judged.dismissal.reason.clone(),
+            })
+        })
+        .collect()
 }
 
 /// A dismissal resolved against the record: what the person judged, where.
@@ -144,7 +214,7 @@ fn enclosing_function(path: &str, text: &str, line: u32) -> Option<(String, usiz
     let declarations = crate::impact::declaration_lines(path, text);
     let index = declarations
         .iter()
-        .rposition(|(declared, _)| declared + 1 <= line)?;
+        .rposition(|(declared, _)| *declared < line)?;
     let (declared, symbol) = &declarations[index];
     let end = declarations.get(index + 1).map_or(count, |(next, _)| *next);
     Some((symbol.clone(), declared + 1, end))
