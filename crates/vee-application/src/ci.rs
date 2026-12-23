@@ -885,11 +885,32 @@ pub(crate) fn publish(
         earlier_record.as_ref(),
         &pull_request.head_oid,
     );
+    // With the base branch's `hosting.min_thread_confidence`, a less
+    // confident medium or lower finding opens no thread either (#169).
+    let thread_confidence =
+        crate::held_back::base_min_thread_confidence(root, &pull_request.base_oid);
+    let below_confidence: Vec<vee_core::Finding> = crate::held_back::below_thread_confidence(
+        &review.findings,
+        &review.gate.blocking_findings,
+        thread_confidence,
+    )
+    .into_iter()
+    .filter(|finding| {
+        !held_back
+            .iter()
+            .any(|item| item.finding.fingerprint == finding.fingerprint)
+    })
+    .collect();
     let mut dismissed_fingerprints = decisions.dismissed_fingerprints();
     dismissed_fingerprints.extend(
         held_back
             .iter()
             .map(|item| item.finding.fingerprint.clone()),
+    );
+    dismissed_fingerprints.extend(
+        below_confidence
+            .iter()
+            .map(|finding| finding.fingerprint.clone()),
     );
     let publication = crate::hosting::publish_review(
         workspace,
@@ -1003,6 +1024,9 @@ pub(crate) fn publish(
                 self_review: self_review_on
                     .then(|| (pull_request.author.clone(), confirmed.clone())),
                 held_back: crate::held_back::summary_section(&held_back),
+                below_confidence: thread_confidence.and_then(|threshold| {
+                    crate::held_back::below_confidence_section(&below_confidence, threshold)
+                }),
             },
         ) {
             // The next review is then a full one.
@@ -1448,6 +1472,8 @@ struct SummaryUpdate<'a> {
     self_review: Option<(Option<String>, Option<crate::incremental::SelfReview>)>,
     /// The findings held back by earlier dismissals, collapsed (#169).
     held_back: Option<String>,
+    /// The findings below the base's thread confidence, collapsed (#169).
+    below_confidence: Option<String>,
 }
 
 fn publish_summary(
@@ -1464,6 +1490,7 @@ fn publish_summary(
         walkthrough,
         self_review,
         held_back,
+        below_confidence,
     } = update;
     let self_review_section = self_review.as_ref().map(|(author, confirmed)| {
         crate::self_review::section(
@@ -1504,6 +1531,7 @@ fn publish_summary(
             walkthrough: None,
             self_review: self_review_section.as_deref(),
             held_back: held_back.as_deref(),
+            below_confidence: below_confidence.as_deref(),
         },
     );
     let walkthrough = walkthrough.and_then(|inputs| {
@@ -1530,6 +1558,7 @@ fn publish_summary(
                 walkthrough: Some(&section),
                 self_review: self_review_section.as_deref(),
                 held_back: held_back.as_deref(),
+                below_confidence: below_confidence.as_deref(),
             },
         ),
         None => without,
@@ -1553,6 +1582,8 @@ struct SummarySections<'a> {
     self_review: Option<&'a str>,
     /// The findings held back by earlier dismissals (#169).
     held_back: Option<&'a str>,
+    /// The findings below the base's thread confidence (#169).
+    below_confidence: Option<&'a str>,
 }
 
 fn summary_text(
@@ -1567,6 +1598,7 @@ fn summary_text(
         walkthrough,
         self_review,
         held_back,
+        below_confidence,
     } = sections;
     let short = |oid: &str| oid.chars().take(7).collect::<String>();
     let verdict = match gate {
@@ -1612,9 +1644,9 @@ fn summary_text(
         text.push_str("\n\n");
         text.push_str(self_review);
     }
-    if let Some(held_back) = held_back {
+    for section in [held_back, below_confidence].into_iter().flatten() {
         text.push_str("\n\n");
-        text.push_str(held_back);
+        text.push_str(section);
     }
     text.push_str(
         "\n\n<sub>Vee updates this comment after each review. Comment `@vee review` to review the whole change again.</sub>\n\n",

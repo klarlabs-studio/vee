@@ -4488,6 +4488,12 @@ pub struct HostingConfig {
     pub actor_login: Option<String>,
     #[serde(default)]
     pub username: Option<String>,
+    /// With it set, a finding of medium or lower that does not block and
+    /// whose confidence is below this opens no thread on a pull request; the
+    /// summary lists it instead (#169). Unset by default. In CI it is read
+    /// from the base branch's `.vee.yaml`, never from the pull request's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_thread_confidence: Option<u8>,
 }
 /// Documentation sources for `--context-page` (ADR 0055). Secrets are read
 /// from the named environment variables.
@@ -6113,6 +6119,13 @@ impl RepositoryConfig {
         }
         if config.policy.minimum_confidence > 100 {
             return Err("minimum_confidence must be 0..=100".into());
+        }
+        if config
+            .hosting
+            .min_thread_confidence
+            .is_some_and(|confidence| confidence > 100)
+        {
+            return Err("hosting.min_thread_confidence must be 0..=100".into());
         }
         if config.policy.on_incomplete != "block" && config.policy.on_incomplete != "allow" {
             return Err("policy.on_incomplete must be 'block' or 'allow'".into());

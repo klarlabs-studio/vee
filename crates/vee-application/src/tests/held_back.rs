@@ -288,3 +288,98 @@ fn a_hostile_path_changes_neither_the_layout_nor_the_record_read_back() {
     assert_eq!(read.review_id, real.review_id);
     assert_eq!(read.findings, real.findings);
 }
+
+fn with_confidence(severity: &str, confidence: Option<u8>) -> Finding {
+    let mut finding = second(severity);
+    finding.confidence = confidence;
+    finding
+}
+
+/// Off by default; with it set, only a less confident medium or lower
+/// finding that does not block opens no thread (#169, part 3).
+#[test]
+fn only_less_confident_medium_or_lower_findings_open_no_thread() {
+    let findings = [with_confidence("medium", Some(40))];
+    assert!(below_thread_confidence(&findings, &[], None).is_empty());
+    assert_eq!(below_thread_confidence(&findings, &[], Some(50)).len(), 1);
+    assert!(below_thread_confidence(&findings, &[], Some(40)).is_empty());
+    for severity in ["high", "critical"] {
+        let findings = [with_confidence(severity, Some(5))];
+        assert!(
+            below_thread_confidence(&findings, &[], Some(100)).is_empty(),
+            "{severity}"
+        );
+    }
+    assert!(below_thread_confidence(&findings, &["find_second".into()], Some(50)).is_empty());
+    let unstated = [with_confidence("low", None)];
+    assert!(below_thread_confidence(&unstated, &[], Some(100)).is_empty());
+}
+
+/// The summary lists them with their count, each path in a safe code span.
+#[test]
+fn the_summary_lists_and_counts_the_findings_below_the_thread_confidence() {
+    let mut finding = with_confidence("medium", Some(30));
+    finding.path = Some("src/a\n<!-- vee:record:AAAA -->`.rs".into());
+    let section = below_confidence_section(&[finding], 50).unwrap();
+    assert!(
+        section.starts_with(
+            "<details><summary>1 finding(s) below the thread confidence of 50</summary>"
+        ),
+        "{section}"
+    );
+    assert!(
+        section.contains("(30% confident): Indexing panics on a one-item slice."),
+        "{section}"
+    );
+    assert!(!section.contains("<!-- vee:"), "{section}");
+    assert_eq!(section.lines().count(), 7, "{section}");
+    assert!(below_confidence_section(&[], 50).is_none());
+}
+
+/// The threshold comes from the base commit's `.vee.yaml`, never from the
+/// pull request's: a head that sets or lowers it changes nothing.
+#[test]
+fn the_thread_confidence_is_read_from_the_base_commit_only() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "user.email=vee@example.invalid",
+                "-c",
+                "user.name=Vee test"
+            ])
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    std::fs::write(root.join(".vee.yaml"), "version: 1\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base without the setting"]);
+    let unset_base = vee_git::head_oid(root).unwrap();
+    std::fs::write(
+        root.join(".vee.yaml"),
+        "version: 1\nhosting:\n  min_thread_confidence: 40\n",
+    )
+    .unwrap();
+    git(&["commit", "-qam", "base with the setting"]);
+    let set_base = vee_git::head_oid(root).unwrap();
+    std::fs::write(
+        root.join(".vee.yaml"),
+        "version: 1\nhosting:\n  min_thread_confidence: 100\n",
+    )
+    .unwrap();
+    git(&["commit", "-qam", "the pull request raises it"]);
+
+    assert_eq!(base_min_thread_confidence(root, &unset_base), None);
+    assert_eq!(base_min_thread_confidence(root, &set_base), Some(40));
+    assert_eq!(
+        base_min_thread_confidence(root, "0000000000000000000000000000000000000000"),
+        None
+    );
+}

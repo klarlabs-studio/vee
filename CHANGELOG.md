@@ -8,6 +8,14 @@ change configuration and output contracts.
 
 ### Changes
 
+- `hosting.min_thread_confidence`, off by default: with the base branch's
+  `.vee.yaml` setting it, a finding of medium or lower that does not block
+  and whose stated confidence is below it opens no thread on a pull
+  request, where one open thread can hold up a merge. High and critical
+  findings, and findings without a confidence, always open one. The
+  summary lists the others collapsed, with their count, so a value can be
+  chosen from real runs. In CI the value is read from the base commit
+  through Git, never from the pull request's own `.vee.yaml` (#169).
 - A dismissal on a pull request now also holds back the same complaint
   raised again elsewhere in the code the person judged. A later finding is
   held back, opening no thread, only when it is medium or lower and does
