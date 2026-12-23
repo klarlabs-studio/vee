@@ -371,7 +371,9 @@ fn largest_request_measures_one_file_not_the_whole_change() {
     ]));
     let small = largest_request_tokens(&small_input, 1_024).unwrap();
     let largest = largest_request_tokens(&two_large, 1_024).unwrap();
-    assert!(small < 2_000, "{small}");
+    // A one-line change costs only the fixed prompt and schema, which the
+    // severity rule of #154 lengthened by about 200 tokens.
+    assert!(small < 2_500, "{small}");
     assert_eq!(
         largest,
         largest_request_tokens(&one_large, 1_024).unwrap(),

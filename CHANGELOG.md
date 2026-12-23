@@ -6,6 +6,16 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Changes
+
+- Severity also weighs who can trigger a defect, judged by whose code or
+  data it is rather than where it runs. What a pull request's code or
+  build, a scanned project or a sandboxed program can reach keeps the full
+  severity, even on the same machine. A defect only someone already in
+  control of the machine or account can trigger, such as through its own
+  git configuration or a race against its own processes, is at most high
+  (#154).
+
 ## 0.2.0-alpha.6 — 2026-12-23
 
 A sixth alpha of 0.2.0. Reviews with Codex work, and every OpenAI-compatible
