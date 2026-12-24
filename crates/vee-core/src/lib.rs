@@ -2710,6 +2710,26 @@ mod tests {
         assert!(parse_carried_verdicts(br#"{"schema_version":1,"findings":[],"carried_verdicts":[{"finding_id":"a","verdict":"gone"}]}"#).is_empty());
     }
 
+    /// A bad answer to the side question about carried findings costs only
+    /// that answer: the findings are kept, and a bad entry counts as no
+    /// answer (#188).
+    #[test]
+    fn a_bad_carried_verdict_costs_only_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("src.rs"), "fn f() {}\n").unwrap();
+        let bytes = br#"{"schema_version":1,"findings":[{"category":"correctness","severity":"high","confidence":92,"rationale":"incorrect bounds check","path":"src.rs","line":1}],"carried_verdicts":[{"finding_id":"find_1","verdict":"gone"},{"finding_id":"find_2","verdict":"fixed","quote":"let x = 1;","why":"extra"},"not an object",{"finding_id":"find_3","verdict":"fixed","quote":"let y = 2;"}]}"#;
+        let findings = parse_provider_findings(bytes, dir.path()).unwrap();
+        assert_eq!(findings.len(), 1);
+        let verdicts = parse_carried_verdicts(bytes);
+        assert_eq!(verdicts.len(), 1, "{verdicts:?}");
+        assert_eq!(verdicts[0].finding_id, "find_3");
+        let not_a_list = br#"{"schema_version":1,"findings":[],"carried_verdicts":"fixed"}"#;
+        assert!(parse_provider_findings(not_a_list, dir.path())
+            .unwrap()
+            .is_empty());
+        assert!(parse_carried_verdicts(not_a_list).is_empty());
+    }
+
     #[test]
     fn provider_normalization_preserves_same_fingerprint_reports_for_policy() {
         let dir = tempfile::tempdir().unwrap();
