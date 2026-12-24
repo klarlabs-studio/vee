@@ -1213,11 +1213,11 @@ fn a_push_reviews_only_the_files_it_changed_and_keeps_earlier_findings() {
     server.join().unwrap();
 }
 
-/// A file a push changed again is reviewed again whole: its earlier
-/// findings are judged anew, not carried, so a fix elsewhere in the file
-/// lets the review pass (ADR 0079, #188).
+/// In a file a push changed again, the hunks that are the same keep their
+/// findings where they moved, and reviewers are pointed only at the rest
+/// (ADR 0036).
 #[test]
-fn a_push_to_a_changed_file_has_it_judged_again_whole() {
+fn a_push_keeps_findings_on_the_unchanged_parts_of_a_changed_file() {
     use std::os::unix::fs::PermissionsExt;
     let outside = tempfile::tempdir().unwrap();
     let log = outside.path().join("requests");
@@ -1347,12 +1347,13 @@ fn a_push_to_a_changed_file_has_it_judged_again_whole() {
     assert_eq!(files.len(), 1);
     assert!(files[0].get("carried_line_ranges").is_none());
 
-    // 2. A push edits line 5 again; line 30 is untouched. The file is sent
-    //    again whole, nothing is carried, and the reviewer, still finding
-    //    the bug, keeps the review blocked.
+    // 2. A push edits line 5 again and inserts a line above line 30. The file
+    //    is sent again, the hunk around the old line 30 (now 31) is marked as
+    //    carried, and its finding still blocks though nothing reports it.
+    std::fs::write(&quiet, "").unwrap();
     let second_head = commit(source(
         &[(5, "let second = 2;"), (30, "let b = BUG_B;")],
-        false,
+        true,
     ));
     let (output, files) = run_ci(&second_head);
     assert_eq!(
@@ -1362,23 +1363,30 @@ fn a_push_to_a_changed_file_has_it_judged_again_whole() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(files.len(), 1);
-    assert!(files[0].get("carried_line_ranges").is_none());
+    assert_eq!(
+        files[0]["carried_line_ranges"],
+        serde_json::json!([[28, 34]])
+    );
     let changed = files[0]["changed_line_ranges"].as_array().unwrap();
     assert!(
         changed
             .iter()
-            .any(|range| range[0].as_u64().unwrap() <= 30 && range[1].as_u64().unwrap() >= 30),
+            .all(|range| range[0].as_u64().unwrap() > 34 || range[1].as_u64().unwrap() < 28),
         "{changed:?}"
     );
-    assert!(!summary().contains("kept the parts that did not change"));
+    assert!(!changed.is_empty());
+    let text = summary();
+    assert!(
+        text.contains("kept the parts that did not change"),
+        "{text}"
+    );
 
-    // 3. The next push changes only line 5 again, and the reviewer no longer
-    //    reports the bug: the fix stood elsewhere in the file. Nothing is
-    //    carried from line 30's unchanged hunk, so the review passes.
-    std::fs::write(&quiet, "").unwrap();
+    // 3. A push that changes the carried hunk reviews it again, and the
+    //    hunk around line 5, now the same, is carried in turn. Nothing reports
+    //    the bug now, so the review passes.
     let third_head = commit(source(
-        &[(5, "let third = 3;"), (30, "let b = BUG_B;")],
-        false,
+        &[(5, "let second = 2;"), (30, "let b = fixed();")],
+        true,
     ));
     let (output, files) = run_ci(&third_head);
     assert_eq!(
@@ -1387,8 +1395,9 @@ fn a_push_to_a_changed_file_has_it_judged_again_whole() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(files.len(), 1);
-    assert!(files[0].get("carried_line_ranges").is_none());
+    let carried = files[0]["carried_line_ranges"].as_array().unwrap();
+    assert_eq!(carried.len(), 1);
+    assert!(carried[0][1].as_u64().unwrap() < 28, "{carried:?}");
 
     stop.store(true, Ordering::SeqCst);
     server.join().unwrap();

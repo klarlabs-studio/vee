@@ -1,6 +1,6 @@
 # ADR 0036: Carry findings on unchanged hunks
 
-- **Status:** Superseded in part by [ADR 0079](0079-a-changed-file-carries-nothing.md): a file whose change differs carries no findings
+- **Status:** Accepted
 - **Date:** 2026-11-26
 - **Amends:** [ADR 0022](0022-incremental-review-after-a-push.md)
 
