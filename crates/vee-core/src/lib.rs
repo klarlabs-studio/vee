@@ -652,6 +652,53 @@ pub struct ProviderRuleAttribution {
 pub struct ProviderFindingsOutput {
     pub schema_version: u32,
     pub findings: Vec<ProviderFinding>,
+    /// The reviewer's answers about findings carried from an earlier review
+    /// (ADR 0079, #188), asked only when a request lists carried findings.
+    /// Kept raw: `parse_carried_verdicts` reads them entry by entry, so a bad
+    /// answer to this side question never invalidates the findings.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub carried_verdicts: serde_json::Value,
+}
+
+/// A reviewer's answer about one finding an earlier review carried: still
+/// there at the new head, fixed, or unsure. Untrusted model output: Vee
+/// drops a carried finding only on `fixed` with a quote it verifies itself.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CarriedVerdict {
+    pub finding_id: String,
+    pub verdict: CarriedVerdictKind,
+    /// For `fixed`: a line of the new head's changed lines that fixes it,
+    /// copied exactly.
+    #[serde(default)]
+    pub quote: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CarriedVerdictKind {
+    Present,
+    Fixed,
+    Unsure,
+}
+
+/// The valid carried verdicts of provider output, read entry by entry: an
+/// entry that is not a valid verdict counts as no answer, and output that
+/// does not parse has none.
+pub fn parse_carried_verdicts(bytes: &[u8]) -> Vec<CarriedVerdict> {
+    let Ok(output) = serde_json::from_slice::<ProviderFindingsOutput>(bytes) else {
+        return Vec::new();
+    };
+    output
+        .carried_verdicts
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| serde_json::from_value(entry.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -2727,6 +2774,39 @@ mod tests {
         assert!(findings.iter().any(|finding| finding.known.is_none()));
         let unknown = br#"{"schema_version":1,"findings":[{"category":"correctness","severity":"low","confidence":80,"rationale":"x","path":"src.rs","line":1,"known":{"kind":"waived","quote":"anything at all"}}]}"#;
         assert!(parse_provider_findings(unknown, dir.path()).is_err());
+    }
+
+    /// Answers about carried findings parse apart from the findings, and an
+    /// unknown verdict is no answer (#188).
+    #[test]
+    fn carried_verdicts_parse_apart_from_the_findings() {
+        let bytes = br#"{"schema_version":1,"findings":[],"carried_verdicts":[{"finding_id":"find_1","verdict":"fixed","quote":"x = 1;"},{"finding_id":"find_2","verdict":"unsure"}]}"#;
+        let verdicts = parse_carried_verdicts(bytes);
+        assert_eq!(verdicts.len(), 2);
+        assert_eq!(verdicts[0].verdict, CarriedVerdictKind::Fixed);
+        assert_eq!(verdicts[1].quote, None);
+        assert!(parse_carried_verdicts(br#"{"schema_version":1,"findings":[]}"#).is_empty());
+        assert!(parse_carried_verdicts(br#"{"schema_version":1,"findings":[],"carried_verdicts":[{"finding_id":"a","verdict":"gone"}]}"#).is_empty());
+    }
+
+    /// A bad answer to the side question about carried findings costs only
+    /// that answer: the findings are kept, and a bad entry counts as no
+    /// answer (#188).
+    #[test]
+    fn a_bad_carried_verdict_costs_only_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("src.rs"), "fn f() {}\n").unwrap();
+        let bytes = br#"{"schema_version":1,"findings":[{"category":"correctness","severity":"high","confidence":92,"rationale":"incorrect bounds check","path":"src.rs","line":1}],"carried_verdicts":[{"finding_id":"find_1","verdict":"gone"},{"finding_id":"find_2","verdict":"fixed","quote":"let x = 1;","why":"extra"},"not an object",{"finding_id":"find_3","verdict":"fixed","quote":"let y = 2;"}]}"#;
+        let findings = parse_provider_findings(bytes, dir.path()).unwrap();
+        assert_eq!(findings.len(), 1);
+        let verdicts = parse_carried_verdicts(bytes);
+        assert_eq!(verdicts.len(), 1, "{verdicts:?}");
+        assert_eq!(verdicts[0].finding_id, "find_3");
+        let not_a_list = br#"{"schema_version":1,"findings":[],"carried_verdicts":"fixed"}"#;
+        assert!(parse_provider_findings(not_a_list, dir.path())
+            .unwrap()
+            .is_empty());
+        assert!(parse_carried_verdicts(not_a_list).is_empty());
     }
 
     #[test]
