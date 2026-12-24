@@ -664,6 +664,15 @@ fn captured_provider_request(
     provider: &str,
     include: &str,
 ) -> (ProviderRequest, ChangeSet) {
+    captured_provider_request_under(
+        root,
+        &format!("version: 1\nproviders:\n  p: {provider}\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    include: [{include}]\npolicy:\n  on_incomplete: block\n"),
+    )
+}
+
+/// The request one reviewer gets under the whole `.vee.yaml` given, over the
+/// working-tree change in `root`, without calling the provider.
+fn captured_provider_request_under(root: &Path, yaml: &str) -> (ProviderRequest, ChangeSet) {
     use std::sync::{Arc, Mutex};
 
     struct CapturingProvider(Arc<Mutex<Option<ProviderRequest>>>);
@@ -684,11 +693,7 @@ fn captured_provider_request(
     }
 
     let config_path = root.join(".vee.yaml");
-    std::fs::write(
-        &config_path,
-        format!("version: 1\nproviders:\n  p: {provider}\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    include: [{include}]\npolicy:\n  on_incomplete: block\n"),
-    )
-    .unwrap();
+    std::fs::write(&config_path, yaml).unwrap();
     let config = RepositoryConfig::load(&config_path).unwrap();
     let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
     let captured = Arc::new(Mutex::new(None));
@@ -3794,4 +3799,71 @@ fn a_changed_tool_brings_its_description() {
     assert!(!serde_json::to_string(&other)
         .unwrap()
         .contains("tool_descriptions"));
+}
+
+/// Descriptions come from any unchanged file the project does not exclude,
+/// even outside its `review.include`; `review.exclude` and a reviewer's own
+/// `exclude` keep a file out, path and text (#174).
+#[test]
+fn tool_descriptions_follow_exclude_not_include() {
+    let request = |yaml: &str| {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "vee@example.invalid"]);
+        git(&["config", "user.name", "Vee test"]);
+        std::fs::create_dir_all(root.join("tools")).unwrap();
+        std::fs::create_dir_all(root.join("handlers")).unwrap();
+        std::fs::write(
+            root.join("tools/definitions.py"),
+            "TOOLS = [\n    {\n        \"name\": \"search_notes\",\n        \"description\": \"Returns every matching note's title as a plain string.\",\n    },\n]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("handlers/search.py"),
+            "def search_notes(store, query):\n    return [note.title for note in store.search(query)]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("reviewer.md"), "Review changed behavior.\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "initial"]);
+        std::fs::write(
+            root.join("handlers/search.py"),
+            "def search_notes(store, query):\n    return [{\"id\": n.id} for n in store.search(query)]\n",
+        )
+        .unwrap();
+        serde_json::to_string(
+            &serde_json::from_slice::<serde_json::Value>(
+                &captured_provider_request_under(root, yaml).0.stdin,
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let reviewer = "providers:\n  p: { kind: cli, executable: unused }\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n";
+    let included = request(&format!(
+        "version: 1\nreview:\n  include: ['handlers/**']\n{reviewer}"
+    ));
+    assert!(
+        included.contains("tools/definitions.py"),
+        "include does not limit context: {included}"
+    );
+    for yaml in [
+        format!("version: 1\nreview:\n  exclude: ['tools/**']\n{reviewer}"),
+        format!("version: 1\n{reviewer}    exclude: ['tools/**']\n"),
+    ] {
+        let sent = request(&yaml);
+        assert!(!sent.contains("tool_descriptions"), "{yaml}: {sent}");
+        assert!(!sent.contains("tools/definitions.py"), "{yaml}: {sent}");
+        assert!(!sent.contains("plain string"), "{yaml}: {sent}");
+    }
 }

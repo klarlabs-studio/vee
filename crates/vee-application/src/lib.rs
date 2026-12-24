@@ -9,6 +9,7 @@ pub mod ci;
 pub mod conditions;
 mod config;
 mod context_budget;
+mod context_paths;
 pub mod coverage;
 pub mod documentation;
 pub mod end_to_end_tests;
