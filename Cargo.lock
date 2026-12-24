@@ -2729,7 +2729,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "vee"
-version = "0.2.0-alpha.6"
+version = "0.2.0-alpha.7"
 dependencies = [
  "anstream",
  "anyhow",
@@ -2768,7 +2768,7 @@ dependencies = [
 
 [[package]]
 name = "vee-application"
-version = "0.2.0-alpha.6"
+version = "0.2.0-alpha.7"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2801,7 +2801,7 @@ dependencies = [
 
 [[package]]
 name = "vee-core"
-version = "0.2.0-alpha.6"
+version = "0.2.0-alpha.7"
 dependencies = [
  "base64 0.22.1",
  "dunce",
@@ -2815,7 +2815,7 @@ dependencies = [
 
 [[package]]
 name = "vee-git"
-version = "0.2.0-alpha.6"
+version = "0.2.0-alpha.7"
 dependencies = [
  "tempfile",
  "vee-core",
@@ -2823,7 +2823,7 @@ dependencies = [
 
 [[package]]
 name = "vee-hosting"
-version = "0.2.0-alpha.6"
+version = "0.2.0-alpha.7"
 dependencies = [
  "base64 0.22.1",
  "comrak",
@@ -2836,7 +2836,7 @@ dependencies = [
 
 [[package]]
 name = "vee-http"
-version = "0.2.0-alpha.6"
+version = "0.2.0-alpha.7"
 dependencies = [
  "anyhow",
  "axum",
@@ -2860,7 +2860,7 @@ dependencies = [
 
 [[package]]
 name = "vee-present"
-version = "0.2.0-alpha.6"
+version = "0.2.0-alpha.7"
 dependencies = [
  "anstyle",
  "serde",
@@ -2872,7 +2872,7 @@ dependencies = [
 
 [[package]]
 name = "vee-process"
-version = "0.2.0-alpha.6"
+version = "0.2.0-alpha.7"
 dependencies = [
  "libc",
  "serde_json",
@@ -2884,7 +2884,7 @@ dependencies = [
 
 [[package]]
 name = "vee-store-sqlite"
-version = "0.2.0-alpha.6"
+version = "0.2.0-alpha.7"
 dependencies = [
  "rusqlite",
  "serde",

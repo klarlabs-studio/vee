@@ -1933,8 +1933,9 @@ pub(crate) fn claude_tool_args(
     let web: &[&str] = if web_search { &CLAUDE_WEB_TOOLS } else { &[] };
     let mut args = vec!["--tools".to_owned(), web.join(",")];
     let mut allowed: Vec<String> = Vec::new();
-    // One strict MCP configuration: Vee's snapshot server and the team's
-    // servers, and none of the user's own (ADRs 0017, 0061).
+    // One strict MCP configuration, on every path: Vee's snapshot server and
+    // the team's servers, or none, and never the operator's own (ADRs 0017,
+    // 0061).
     let mut servers = serde_json::Map::new();
     if let Some(exploration) = exploration {
         servers.insert(
@@ -1971,11 +1972,11 @@ pub(crate) fn claude_tool_args(
                 .map(|tool| format!("mcp__{}__{tool}", server.name)),
         );
     }
-    if !servers.is_empty() {
-        args.push("--strict-mcp-config".into());
-        args.push("--mcp-config".into());
-        args.push(serde_json::json!({ "mcpServers": servers }).to_string());
-    }
+    // Always, even with no server of Vee's: otherwise the CLI adds the MCP
+    // servers and connectors of the operator's own account to the session.
+    args.push("--strict-mcp-config".into());
+    args.push("--mcp-config".into());
+    args.push(serde_json::json!({ "mcpServers": servers }).to_string());
     allowed.extend(web.iter().map(|tool| (*tool).to_owned()));
     if !allowed.is_empty() {
         args.push("--allowedTools".into());
@@ -2180,6 +2181,10 @@ fn gemini_reported_failure(
         })
 }
 
+/// The one MCP server a Gemini review allows: a name no configuration
+/// uses, so that the allow list admits none of the operator's own servers.
+pub(crate) const GEMINI_NO_MCP_SERVER: &str = "vee-allows-no-mcp-server";
+
 pub(crate) fn execute_gemini_cli(
     request: &ProviderRequest,
     cancellation: Option<&tokio_util::sync::CancellationToken>,
@@ -2193,6 +2198,13 @@ pub(crate) fn execute_gemini_cli(
         prompt,
         "--output-format".into(),
         "json".into(),
+        // None of the operator's own MCP servers or extensions: with an
+        // allow list set, only listed servers connect, and `-e none`
+        // disables all extensions (Gemini CLI configuration reference).
+        "--allowed-mcp-server-names".into(),
+        GEMINI_NO_MCP_SERVER.into(),
+        "-e".into(),
+        "none".into(),
     ];
     if let Some(model) = &request.model {
         args.push("--model".into());
