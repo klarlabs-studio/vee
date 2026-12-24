@@ -646,9 +646,11 @@ pub struct ProviderFindingsOutput {
     pub schema_version: u32,
     pub findings: Vec<ProviderFinding>,
     /// The reviewer's answers about findings carried from an earlier review
-    /// (ADR 0036, #188). Asked only when a request lists carried findings.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub carried_verdicts: Vec<CarriedVerdict>,
+    /// (ADR 0079, #188), asked only when a request lists carried findings.
+    /// Kept raw: `parse_carried_verdicts` reads them entry by entry, so a bad
+    /// answer to this side question never invalidates the findings.
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub carried_verdicts: serde_json::Value,
 }
 
 /// A reviewer's answer about one finding an earlier review carried: still
@@ -673,10 +675,22 @@ pub enum CarriedVerdictKind {
     Unsure,
 }
 
-/// The carried verdicts of provider output, or none when it does not parse.
+/// The valid carried verdicts of provider output, read entry by entry: an
+/// entry that is not a valid verdict counts as no answer, and output that
+/// does not parse has none.
 pub fn parse_carried_verdicts(bytes: &[u8]) -> Vec<CarriedVerdict> {
-    serde_json::from_slice::<ProviderFindingsOutput>(bytes)
-        .map(|output| output.carried_verdicts)
+    let Ok(output) = serde_json::from_slice::<ProviderFindingsOutput>(bytes) else {
+        return Vec::new();
+    };
+    output
+        .carried_verdicts
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| serde_json::from_value(entry.clone()).ok())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -2698,7 +2712,7 @@ mod tests {
     }
 
     /// Answers about carried findings parse apart from the findings, and an
-    /// unknown verdict makes the output invalid (#188).
+    /// unknown verdict is no answer (#188).
     #[test]
     fn carried_verdicts_parse_apart_from_the_findings() {
         let bytes = br#"{"schema_version":1,"findings":[],"carried_verdicts":[{"finding_id":"find_1","verdict":"fixed","quote":"x = 1;"},{"finding_id":"find_2","verdict":"unsure"}]}"#;

@@ -33,9 +33,18 @@ as before, schema included.
 **Dropped only when shown fixed.** Vee drops a carried finding, so its
 thread closes, only when a reviewer answers `fixed` with a quote that Vee
 finds itself in the new head of that file, on a line changed since the
-earlier review (outside the carried hunks), with substance: at least
-eight characters with a letter or digit, found in the file fewer than
-three times. A `present` from any reviewer outweighs it.
+earlier review, with substance: at least eight characters with a letter
+or digit, found in the file fewer than three times. A `present` from any
+reviewer outweighs it.
+
+"Changed since the earlier review" means the changed lines outside the
+carried hunks: a hunk that changed again is not carried, so all of its
+lines count, its older lines included, not only the ones this push
+touched.
+
+**A bad answer costs only itself.** Vee reads `carried_verdicts` entry by
+entry: an entry with an unknown word, an extra field or the wrong shape
+counts as no answer, and the findings of the same output are kept.
 
 **Kept otherwise.** No answer, `unsure`, `fixed` without a quote, a quote
 that is not found, or one on lines not changed since: the finding stays
