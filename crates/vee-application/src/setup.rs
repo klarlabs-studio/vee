@@ -1709,6 +1709,18 @@ pub fn doctor(probe: &dyn SystemProbe, root: &Path, user_config: Option<&Path>) 
             .next_steps
             .push("Add a reviewer to .vee.yaml, or run `vee init` in a fresh repository.".into());
     }
+    // The Antigravity CLI cannot keep the account's own MCP servers and
+    // plugins out of one session; say so rather than imply isolation.
+    for check in report
+        .reviewers
+        .iter()
+        .filter(|check| check.enabled && check.kind == "antigravity_cli")
+    {
+        report.next_steps.push(format!(
+            "Reviewer {} runs on the Antigravity CLI, whose sessions also get the MCP servers and plugins of the account it is signed in to; Vee cannot turn them off for a review. For changes from people you do not trust, use another provider or an account without them.",
+            check.reviewer_id
+        ));
+    }
     if !blocked.is_empty() {
         if let Some(recommended) = report.detection.recommended.clone() {
             report.next_steps.push(format!(
@@ -2889,6 +2901,33 @@ mod tests {
             init(&system, second.path(), &user_config, InitRequest { candidate_id: None, model: None, effort: None }),
             Err(InitError::Usage(message)) if message.contains("already set up")
         ));
+    }
+
+    /// The Antigravity CLI has no way to keep the MCP servers and plugins
+    /// of the account it is signed in to out of one session, so the doctor
+    /// says so for each reviewer that uses it.
+    #[test]
+    fn doctor_warns_that_antigravity_sessions_see_the_accounts_own_servers() {
+        let system = FakeSystem {
+            executables: [("agy", "1"), ("claude", "1")].into(),
+            ..Default::default()
+        };
+        let repository = tempfile::tempdir().unwrap();
+        std::fs::write(
+            repository.path().join(".vee.yaml"),
+            "version: 1\nproviders:\n  a: { kind: antigravity_cli, executable: agy, egress: network }\n  c: { kind: claude_cli, executable: claude, egress: network }\nreviewers:\n  r: { provider: a, instructions_file: r.md }\n  s: { provider: c, instructions_file: r.md }\n",
+        )
+        .unwrap();
+        std::fs::write(repository.path().join("r.md"), "Review.").unwrap();
+        let report = doctor(&system, repository.path(), None);
+        let warnings: Vec<&String> = report
+            .next_steps
+            .iter()
+            .filter(|step| step.contains("MCP servers and plugins"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "{:?}", report.next_steps);
+        assert!(warnings[0].contains("Reviewer r"), "{}", warnings[0]);
+        assert!(warnings[0].contains("not trust"), "{}", warnings[0]);
     }
 
     #[test]

@@ -6,6 +6,19 @@ change configuration and output contracts.
 
 ## Unreleased
 
+## 0.2.0-alpha.7 — 2026-12-24
+
+A seventh alpha of 0.2.0. Review sessions get only Vee's MCP servers,
+Gemini sessions no MCP servers and no extensions, and `vee doctor` names
+what `agy` sessions get; a Claude CLI review's input drops from about 65k
+to about 8k tokens in the session measured. Reviewers get a bounded diff
+and at most 64 KiB of references by default, the pull request's own title
+and description, and the description of a tool the change touches. A
+carried finding's thread closes only when a reviewer shows it fixed, and
+says which line fixed it. A review names each cause when it is incomplete,
+records where its time and input go, and can keep a linked worktree's
+reviews with the main repository.
+
 ### Changes
 
 - When a change touches a declaration that a tool's, command's or
@@ -158,6 +171,15 @@ change configuration and output contracts.
 
 ### Fixes
 
+- Review sessions get only Vee's MCP servers. A `claude_cli` session now
+  always gets `--strict-mcp-config` with Vee's own servers or an empty
+  configuration, also on a plain review, a fix or a live check, where it
+  got none before; a `gemini_cli` session allows no MCP server
+  (`--allowed-mcp-server-names` with a name no configuration uses) and no
+  extension (`-e none`). The Antigravity CLI has no such switch for one
+  session, so `vee doctor` and the README say what `agy` sessions get. A
+  `claude_cli` review's input drops with it: 65,007 to 7,820 tokens in
+  one measured session.
 - A thread Vee closes because a reviewer showed its carried finding fixed
   now says so and names the file, the line and the quoted line that
   proved it, so a wrong closure is easy to notice; other closures keep

@@ -471,6 +471,12 @@ fn gemini_cli_adapter_uses_headless_json_and_extracts_only_response() {
         .windows(2)
         .any(|pair| pair == ["--model", "test-model"]));
     assert!(args.iter().any(|arg| arg == "--prompt"));
+    // Only an allow list that names no configured server, and no
+    // extensions: none of the operator's own MCP servers or extensions.
+    assert!(args
+        .windows(2)
+        .any(|pair| pair == ["--allowed-mcp-server-names", GEMINI_NO_MCP_SERVER]));
+    assert!(args.windows(2).any(|pair| pair == ["-e", "none"]));
 }
 
 #[cfg(unix)]
@@ -1359,6 +1365,158 @@ fn exploration_keys_the_cache_by_its_contract_not_its_per_run_paths() {
     );
 }
 
+/// Every way Vee starts the Claude CLI passes one explicit, strict MCP
+/// configuration: Vee's own servers, or none. Without it the CLI adds the
+/// MCP servers and connectors configured for the operator's own account to
+/// a review session. The whole argument list is compared, path by path.
+#[test]
+fn every_claude_review_session_gets_only_vees_mcp_servers() {
+    let schema = serde_json::json!({"type": "object"});
+    let input = serde_json::json!({"output_schema": schema});
+    let request =
+        |web_search: bool,
+         exploration: Option<vee_core::ExplorationLaunch>,
+         mcp_servers: Vec<vee_core::McpLaunch>,
+         reasoning_effort: Option<vee_core::ReasoningEffort>| ProviderRequest {
+            kind: vee_core::ProviderKind::ClaudeCli,
+            executable: "claude".into(),
+            args: Vec::new(),
+            model: Some("claude-sonnet-5-5".into()),
+            working_directory: std::path::PathBuf::from("/repo"),
+            stdin: Vec::new(),
+            timeout_seconds: 60,
+            output_limit_bytes: 1024,
+            context_window_tokens: None,
+            max_output_tokens: None,
+            environment: Vec::new(),
+            reasoning_effort,
+            sample: None,
+            exploration,
+            web_search,
+            mcp_servers,
+        };
+    let args = |request: &ProviderRequest| {
+        claude_cli_invocation(request, &input, "prompt".into())
+            .unwrap()
+            .args
+    };
+    let snapshot = vee_core::ExplorationLaunch {
+        program: "/usr/local/bin/vee".into(),
+        args: vec!["mcp".into(), "snapshot".into()],
+        descriptor: String::new(),
+    };
+    let docs = vee_core::McpLaunch {
+        name: "docs".into(),
+        command: "docs-mcp".into(),
+        args: Vec::new(),
+        env_names: Vec::new(),
+        tools: vec!["search_docs".into()],
+    };
+    let head = |model: &[&str]| {
+        let mut head: Vec<String> = [
+            "--restricted",
+            "--no-session-persistence",
+            "--settings",
+            CLAUDE_REVIEW_SETTINGS,
+            "--permission-mode",
+            "plan",
+            "--print",
+            "--output-format",
+            "json",
+            "--json-schema",
+            r#"{"type":"object"}"#,
+        ]
+        .map(String::from)
+        .to_vec();
+        head.extend(model.iter().map(|arg| (*arg).to_owned()));
+        head
+    };
+    let model = ["--model", "claude-sonnet-5-5"];
+    let none = r#"{"mcpServers":{}}"#;
+    let snapshot_only = r#"{"mcpServers":{"vee_snapshot":{"args":["mcp","snapshot"],"command":"/usr/local/bin/vee"}}}"#;
+    let docs_only = r#"{"mcpServers":{"docs":{"args":[],"command":"docs-mcp","env":{}}}}"#;
+    let snapshot_tools =
+        "mcp__vee_snapshot__list_files,mcp__vee_snapshot__read_file,mcp__vee_snapshot__search";
+    let cases: Vec<(&str, ProviderRequest, Vec<&str>)> = vec![
+        (
+            "plain review, fix or doctor --live",
+            request(false, None, Vec::new(), None),
+            vec!["--tools", "", "--strict-mcp-config", "--mcp-config", none],
+        ),
+        (
+            "with reasoning effort",
+            request(
+                false,
+                None,
+                Vec::new(),
+                Some(vee_core::ReasoningEffort::Low),
+            ),
+            vec![
+                "--effort",
+                "low",
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--mcp-config",
+                none,
+            ],
+        ),
+        (
+            "web search",
+            request(true, None, Vec::new(), None),
+            vec![
+                "--tools",
+                "WebSearch,WebFetch",
+                "--strict-mcp-config",
+                "--mcp-config",
+                none,
+                "--allowedTools",
+                "WebSearch,WebFetch",
+            ],
+        ),
+        (
+            "exploration",
+            request(false, Some(snapshot.clone()), Vec::new(), None),
+            vec![
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--mcp-config",
+                snapshot_only,
+                "--allowedTools",
+                snapshot_tools,
+            ],
+        ),
+        (
+            "team servers",
+            request(false, None, vec![docs.clone()], None),
+            vec![
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--mcp-config",
+                docs_only,
+                "--allowedTools",
+                "mcp__docs__search_docs",
+            ],
+        ),
+    ];
+    for (path, request, tail) in cases {
+        let mut expected = head(&model);
+        expected.extend(tail.iter().map(|arg| (*arg).to_owned()));
+        assert_eq!(args(&request), expected, "{path}");
+    }
+    // Exploration, team servers and web search together: one strict config.
+    let all = args(&request(true, Some(snapshot), vec![docs], None));
+    assert_eq!(
+        all.iter()
+            .filter(|arg| *arg == "--strict-mcp-config")
+            .count(),
+        1
+    );
+    assert_eq!(all.iter().filter(|arg| *arg == "--mcp-config").count(), 1);
+}
+
 #[test]
 fn claude_reviewers_get_only_the_snapshot_server_and_its_tools() {
     let all = claude_tool_args(
@@ -1389,12 +1547,24 @@ fn claude_reviewers_get_only_the_snapshot_server_and_its_tools() {
 
 #[test]
 fn web_search_adds_only_the_web_tools_and_keeps_exploration() {
-    assert_eq!(claude_tool_args(false, None, &[]), ["--tools", ""]);
+    assert_eq!(
+        claude_tool_args(false, None, &[]),
+        [
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--mcp-config",
+            r#"{"mcpServers":{}}"#
+        ]
+    );
     assert_eq!(
         claude_tool_args(true, None, &[]),
         [
             "--tools",
             "WebSearch,WebFetch",
+            "--strict-mcp-config",
+            "--mcp-config",
+            r#"{"mcpServers":{}}"#,
             "--allowedTools",
             "WebSearch,WebFetch"
         ]
