@@ -19,6 +19,21 @@ says which line fixed it. A review names each cause when it is incomplete,
 records where its time and input go, and can keep a linked worktree's
 reviews with the main repository.
 
+### Security
+
+- Review sessions were offered the tools of the operator's own MCP
+  servers and connectors (`claude_cli` on a plain review, a fix or a live
+  check; `gemini_cli` on every review), next to a change that may come
+  from someone the operator does not trust. No case of misuse is known;
+  whether a reviewer could call such a tool was not tested. Fixed in this
+  release for `claude_cli` and `gemini_cli` (the latter per the Gemini
+  CLI's documentation, not checked in a session); the Antigravity CLI has
+  no switch for it, and `vee doctor` warns for each `agy` reviewer.
+  `codex_cli` is not affected according to its documentation; not checked
+  in a session. Affected: 0.1.0 to 0.2.0-alpha.6. See the security
+  advisory "Review sessions were offered the tools of the operator's own
+  MCP servers and connectors" on the repository's Security page.
+
 ### Changes
 
 - When a change touches a declaration that a tool's, command's or
