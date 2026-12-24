@@ -473,7 +473,7 @@ fn tool_descriptions_for_change(
         for symbol in &searched {
             for found in vee_git::grep_tree(root, head, symbol, false, 4)? {
                 if !changed.contains(found.path.as_str())
-                    && review_path_is_included(&found.path, &config.review)
+                    && crate::context_paths::readable_for_context(&found.path, &config.review)
                 {
                     others.insert(found.path);
                 }
@@ -481,7 +481,7 @@ fn tool_descriptions_for_change(
         }
         let paths: Vec<std::path::PathBuf> = others
             .into_iter()
-            .take(60)
+            .take(crate::tool_descriptions::MAX_OTHER_FILES)
             .map(std::path::PathBuf::from)
             .collect();
         let contents = vee_git::read_snapshot_files(root, change_set, &paths)?;
@@ -1376,7 +1376,9 @@ pub fn run_review_with_provider_and_selection_context(
             Vec<&crate::tool_descriptions::DescriptionExcerpt>,
         > = std::collections::BTreeMap::new();
         for (block, origins) in &tool_descriptions {
-            if origins.iter().any(|origin| shown.contains(origin.as_str())) {
+            if origins.iter().any(|origin| shown.contains(origin.as_str()))
+                && crate::context_paths::reviewer_may_receive(&block.path, reviewer)
+            {
                 by_file.entry(block.path.as_str()).or_default().push(block);
             }
         }

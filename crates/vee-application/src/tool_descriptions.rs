@@ -21,6 +21,8 @@ const BELOW: usize = 6;
 const MIN_SYMBOL_CHARS: usize = 4;
 /// The most touched symbols looked for in other files.
 pub(crate) const MAX_SYMBOLS: usize = 48;
+/// The most other files read for descriptions.
+pub(crate) const MAX_OTHER_FILES: usize = 60;
 
 /// What starts a tool's, command's or endpoint's description.
 const MARKERS: [&str; 10] = [
