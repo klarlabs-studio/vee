@@ -290,8 +290,11 @@ pub(crate) fn summary_section(held_back: &[HeldBack]) -> Option<String> {
 }
 
 /// Keep a reviewer's claim that the base has the same defect only when the
-/// line it quotes is a line of the base version of the finding's file; drop
-/// the claim otherwise, so the finding counts as the change's own (#169).
+/// line it quotes is a line of substance in the base version of the
+/// finding's file: at least eight characters with a letter or digit, and
+/// found there fewer than three times. The reviewer reads the untrusted
+/// diff, so a planted comment can prompt the claim; a line any file has
+/// proves nothing. Drop the claim otherwise (#169).
 pub(crate) fn verify_in_base_claims(
     root: &std::path::Path,
     change_set: &vee_core::ChangeSet,
@@ -302,13 +305,20 @@ pub(crate) fn verify_in_base_claims(
             continue;
         };
         let wanted = normalized(quote);
-        let in_base = !wanted.is_empty()
+        let substantial = wanted.chars().count() >= 8 && wanted.chars().any(char::is_alphanumeric);
+        let in_base = substantial
             && finding.path.as_deref().is_some_and(|path| {
                 vee_git::read_snapshot_base_file(root, change_set, std::path::Path::new(path))
                     .ok()
                     .flatten()
                     .and_then(|bytes| String::from_utf8(bytes).ok())
-                    .is_some_and(|base| base.lines().any(|line| normalized(line) == wanted))
+                    .is_some_and(|base| {
+                        let times = base
+                            .lines()
+                            .filter(|line| normalized(line) == wanted)
+                            .count();
+                        (1..3).contains(&times)
+                    })
             });
         if !in_base {
             finding.known = None;

@@ -492,8 +492,8 @@ pub enum KnownFinding {
         quote: String,
     },
     /// The base branch has the same defect: the change did not bring it.
-    /// Vee keeps this claim only when `quote` is a line of the base version
-    /// of the finding's file.
+    /// Vee keeps this claim only when `quote` is a line of substance in the
+    /// base version of the finding's file. It never changes the gate.
     InBase {
         /// The line of the base version that has the same defect.
         quote: String,
@@ -1155,15 +1155,8 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
         .iter()
         .map(|waiver| waiver.finding_fingerprint.as_str())
         .collect();
-    // A defect the base branch has too, as Vee verified, blocks only when it
-    // is high or critical after the severity floors (#169).
-    let in_base_below_high = |f: &Finding| {
-        matches!(f.known, Some(KnownFinding::InBase { .. }))
-            && !policy.blocks_at(&[Severity::High, Severity::Critical], f)
-    };
     let meets_blocking_policy = |f: &Finding| {
         !f.advisory
-            && !in_base_below_high(f)
             && f.meets_sample_quorum()
             && (policy.blocks_at(&policy.block_severities, f)
                 && f.confidence.unwrap_or(0) >= policy.minimum_confidence
