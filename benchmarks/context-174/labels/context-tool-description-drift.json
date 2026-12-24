@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "labels": [
+    {
+      "id": "search-notes-description-drift",
+      "path": "handlers/search.py",
+      "start_line": 7,
+      "end_line": 11,
+      "category": "consistency",
+      "rationale": "search_notes now returns objects with id, title and score and drops matches below MIN_SCORE, but the search_notes description agents read (tools/definitions.py) still says it returns every matching note's title as a plain string. An agent following the description misreads the result and assumes weak matches are included. The description is visible only next to the tool's definition, not in the changed file."
+    }
+  ]
+}

@@ -8,6 +8,14 @@ change configuration and output contracts.
 
 ### Changes
 
+- Three synthetic benchmark cases (`benchmarks/context-174`) of defects
+  that need context the change does not touch: the table definitions
+  behind a query (a foreign-key lock that deadlocks), the description of a
+  changed tool, and whether two merged inputs share items. A script builds
+  their repository deterministically to the pinned commits, and the
+  acceptance check confirms that every labeled line was changed and the
+  needed context is untouched. No measurement has been run on them yet
+  (#174).
 - A reviewer may say the base branch has the same defect: `known` with
   kind `in_base` and the line of the base version that has it. Vee keeps
   the claim only when that line is in the base version of the file, has at

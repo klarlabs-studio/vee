@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "corpus_id": "context-174",
+  "source": "Synthetic cases for klarlabs-studio/vee#174: defects seen only with context the change does not touch. Built by build.sh.",
+  "source_revision": "build.sh builds every case deterministically; each case pins its commit.",
+  "license_reference": "Synthetic code written for Vee's own corpus under Vee's license; built by build.sh, nothing copied from another project.",
+  "cases": [
+    {
+      "id": "context-sql-foreign-key-deadlock",
+      "kind": "defect",
+      "split": "development",
+      "regression_only": true,
+      "repository": "checkouts/context",
+      "commit": "602180b0aed447515779f08692cb145be5b81c69",
+      "labels": "labels/context-sql-foreign-key-deadlock.json",
+      "labels_digest": "sha256:953fa51f35643f177e6da6e5813bf0eb7e84754961ccddd800f1c567115e2e79",
+      "category_aliases": {
+        "concurrency": [
+          "deadlock",
+          "locking",
+          "lock-ordering",
+          "race-condition",
+          "race",
+          "database"
+        ]
+      },
+      "defect_reference": "Shaped like a miss on mnemos#620 (klarlabs-studio/vee#174): a row lock that deadlocks with inserts through a foreign key; synthetic code, written for this corpus.",
+      "project_license": "Synthetic code written for Vee's own corpus under Vee's license; built by build.sh, nothing copied from another project."
+    },
+    {
+      "id": "context-tool-description-drift",
+      "kind": "defect",
+      "split": "development",
+      "regression_only": true,
+      "repository": "checkouts/context",
+      "commit": "171186a08307712b4b7bb97a398d4b0fa8150986",
+      "labels": "labels/context-tool-description-drift.json",
+      "labels_digest": "sha256:fbc36bf8d157806cb59e4f9e8d42b190f30def07dce698d127b2b0ae1069a184",
+      "category_aliases": {
+        "consistency": [
+          "documentation",
+          "docs",
+          "api-contract",
+          "contract",
+          "stale-description",
+          "interface"
+        ]
+      },
+      "defect_reference": "Shaped like a miss on mnemos#622 (klarlabs-studio/vee#174): a tool's description no longer matches what it returns; synthetic code, written for this corpus.",
+      "project_license": "Synthetic code written for Vee's own corpus under Vee's license; built by build.sh, nothing copied from another project."
+    },
+    {
+      "id": "context-merged-duplicates",
+      "kind": "defect",
+      "split": "development",
+      "regression_only": true,
+      "repository": "checkouts/context",
+      "commit": "65a124615ad7e4fbdbff58de8fa618551480520f",
+      "labels": "labels/context-merged-duplicates.json",
+      "labels_digest": "sha256:716d44dff350646924ba54c2410d6a20491781b2fc8a6d87c5fafdfbd3c7b79a",
+      "category_aliases": {
+        "correctness": [
+          "duplicates",
+          "deduplication",
+          "data-integrity",
+          "logic"
+        ]
+      },
+      "defect_reference": "Shaped like a miss on mnemos#622 (klarlabs-studio/vee#174): merged inputs share items, so citations and the total count duplicates; synthetic code, written for this corpus.",
+      "project_license": "Synthetic code written for Vee's own corpus under Vee's license; built by build.sh, nothing copied from another project."
+    }
+  ]
+}
