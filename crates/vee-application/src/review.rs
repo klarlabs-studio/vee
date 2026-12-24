@@ -1997,7 +1997,7 @@ pub fn run_review_with_provider_and_selection_context(
             });
             match fixed {
                 Some(fix) => {
-                    let _ = fix; // Red first (#194): not recorded yet.
+                    carried_fixes.push(fix);
                     false
                 }
                 None => true,

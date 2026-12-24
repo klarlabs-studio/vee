@@ -500,11 +500,10 @@ const MAX_QUOTED_FIX_CHARS: usize = 200;
 /// (#194), or that the finding is no longer reported. The quote is the
 /// reviewer's untrusted text, bounded and in a safe code span.
 fn resolved_body(review: &PublishedReview<'_>, fingerprint: &str) -> String {
-    // Red first (#194): the line is not named yet.
     match review
         .carried_fixes
         .iter()
-        .find(|fix| fix.fingerprint == fingerprint && fix.line == u64::MAX)
+        .find(|fix| fix.fingerprint == fingerprint)
     {
         Some(fix) => {
             let quote: String = fix.quote.chars().take(MAX_QUOTED_FIX_CHARS).collect();

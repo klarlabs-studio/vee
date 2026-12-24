@@ -1447,6 +1447,35 @@ fn a_push_keeps_findings_on_the_unchanged_parts_of_a_changed_file() {
         })
         .collect();
     assert_eq!(fixes.len(), 1, "{fixes:?}");
+    // A saved review with a fix still fits the published review schema,
+    // which allows no undeclared field; the fix fits its own entry.
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/review-output-v2.schema.json"
+    ))
+    .unwrap();
+    let declared = schema["properties"].as_object().unwrap();
+    let fix_schema = jsonschema::validator_for(&schema["properties"]["carried_fixes"]).unwrap();
+    for listed in json(&["reviews", "list", "--output", "json"])["reviews"]
+        .as_array()
+        .unwrap()
+    {
+        let shown = json(&[
+            "reviews",
+            "show",
+            listed["review_id"].as_str().unwrap(),
+            "--output",
+            "json",
+        ]);
+        for key in shown.as_object().unwrap().keys() {
+            assert!(
+                declared.contains_key(key),
+                "{key} is not in review-output-v2"
+            );
+        }
+        if let Some(fixes) = shown.get("carried_fixes") {
+            assert!(fix_schema.is_valid(fixes), "{fixes}");
+        }
+    }
     assert_eq!(fixes[0]["path"], "src/a.rs");
     assert_eq!(fixes[0]["line"], 5);
     assert_eq!(fixes[0]["quote"], "let seventh = 7;");

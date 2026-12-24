@@ -147,6 +147,12 @@ change configuration and output contracts.
 
 ### Fixes
 
+- A thread Vee closes because a reviewer showed its carried finding fixed
+  now says so and names the file, the line and the quoted line that
+  proved it, so a wrong closure is easy to notice; other closures keep
+  the general text. The quote is untrusted: at most 200 characters, in a
+  code span it cannot leave, mentioning no one. The saved review records
+  these fixes as `carried_fixes`. ADR 0079 is accepted (#194).
 - A finding fixed elsewhere in the same file can now have its thread
   closed. An incremental review carried a finding when its hunk was the
   same as before, without asking a reviewer again, so a fix further down
