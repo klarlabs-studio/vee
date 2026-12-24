@@ -123,6 +123,14 @@ change configuration and output contracts.
 
 ### Fixes
 
+- A finding fixed elsewhere in the same file no longer keeps its thread
+  open. An incremental review carried a finding when its hunk was the same
+  as before, without asking a reviewer again, so a fix further down the
+  file left the thread open where every conversation must be resolved. A
+  file whose change differs is now reviewed again whole and carries
+  nothing; its thread closes only when the new review no longer reports a
+  finding with the same fingerprint, which lines that merely moved keep
+  (ADR 0079, #188).
 - An incomplete review names each cause next to its status, in the text
   output and in the stderr summary of `--output json`: `Incomplete:
   reviewer correctness did not complete (rate_limited)`, or `Incomplete:
