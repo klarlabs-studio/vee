@@ -67,6 +67,7 @@ pub mod signing;
 mod source;
 pub mod standards;
 pub mod steward;
+mod table_definitions;
 pub mod team_analytics;
 pub mod telemetry;
 pub mod test_effectiveness;

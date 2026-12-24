@@ -3732,3 +3732,67 @@ fn a_review_runs_its_providers_with_the_pins_it_checked_at_start() {
         result.reviewer_outcomes
     );
 }
+
+/// A change whose lines name tables in SQL gets their definitions from the
+/// snapshot's schema files as excerpts; a change without SQL gets none, and
+/// its request has no such entry (#174).
+#[test]
+fn sql_in_the_changed_lines_brings_its_table_definitions() {
+    let request = |change: &str| {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "vee@example.invalid"]);
+        git(&["config", "user.name", "Vee test"]);
+        std::fs::create_dir_all(root.join("migrations")).unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(
+            root.join("migrations/001_schema.sql"),
+            "CREATE TABLE accounts (\n    id BIGINT PRIMARY KEY\n);\n\nCREATE TABLE ledger_entries (\n    id BIGSERIAL PRIMARY KEY,\n    account_id BIGINT NOT NULL REFERENCES accounts (id)\n);\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("app/ledger.py"), "def noop():\n    pass\n").unwrap();
+        std::fs::write(root.join("reviewer.md"), "Review changed behavior.\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "initial"]);
+        std::fs::write(root.join("app/ledger.py"), change).unwrap();
+        captured_review_request(root, "'app/**'").0
+    };
+    let roles = |request: &serde_json::Value| -> Vec<serde_json::Value> {
+        request["context_files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|file| file["context_role"] == "table_definitions")
+            .cloned()
+            .collect()
+    };
+
+    let with_sql = request("def fee(conn):\n    conn.execute(\"INSERT INTO ledger_entries (account_id) VALUES (1)\")\n");
+    let definitions = roles(&with_sql);
+    assert_eq!(definitions.len(), 1, "{with_sql:#}");
+    assert_eq!(definitions[0]["path"], "migrations/001_schema.sql");
+    assert_eq!(definitions[0]["content"], serde_json::Value::Null);
+    let excerpts = definitions[0]["excerpts"].as_array().unwrap();
+    assert_eq!(excerpts.len(), 1);
+    assert_eq!(excerpts[0]["table"], "ledger_entries");
+    assert!(excerpts[0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("REFERENCES accounts (id)"));
+
+    let without_sql = request("def noop():\n    return 1\n");
+    assert!(roles(&without_sql).is_empty(), "{without_sql:#}");
+    assert!(!serde_json::to_string(&without_sql)
+        .unwrap()
+        .contains("table_definitions"));
+}
