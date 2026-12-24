@@ -181,9 +181,41 @@ pub(crate) fn shown_fixed(
     head: &str,
     changed: &[(u64, u64)],
 ) -> bool {
-    // Red first (#188): not built yet.
-    let _ = (finding, verdicts, head, changed);
-    false
+    let normalized = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let about: Vec<_> = verdicts
+        .iter()
+        .filter(|verdict| verdict.finding_id == finding.id)
+        .collect();
+    if about
+        .iter()
+        .any(|verdict| verdict.verdict == vee_core::CarriedVerdictKind::Present)
+    {
+        return false;
+    }
+    about.iter().any(|verdict| {
+        let Some(quote) = verdict
+            .quote
+            .as_deref()
+            .filter(|_| verdict.verdict == vee_core::CarriedVerdictKind::Fixed)
+        else {
+            return false;
+        };
+        let wanted = normalized(quote);
+        if wanted.chars().count() < 8 || !wanted.chars().any(char::is_alphanumeric) {
+            return false;
+        }
+        let at: Vec<u64> = (1u64..)
+            .zip(head.lines())
+            .filter(|(_, line)| normalized(line) == wanted)
+            .map(|(number, _)| number)
+            .collect();
+        (1..3).contains(&at.len())
+            && at.iter().any(|number| {
+                changed
+                    .iter()
+                    .any(|(start, end)| (*start..=*end).contains(number))
+            })
+    })
 }
 
 /// `changed` without the ranges that lie inside a carried range.
