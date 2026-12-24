@@ -97,6 +97,8 @@ The installers check each archive against the checksum built into them. `VEE_DOW
 
 ## Latest clean-source acceptance
 
+Release candidate for 0.2.0-alpha.7, checked on 2026-12-24 at `2121983` on macOS (arm64), Rust 1.97.0. `scripts/verify-clean-build.py` passed from a fresh source copy, run with the acceptance requirements in a virtualenv: `npm ci` found 0 vulnerabilities, the UI rebuilt byte-for-byte, 55 browser tests, formatting and strict Clippy passed, 1,269 locked workspace tests passed (1 ignored), and the installed binary returned `vee 0.2.0-alpha.7`. The acceptance scripts it runs also passed. The hosted CI on that commit ([run 51574373451](https://github.com/klarlabs-studio/vee/actions/runs/51574373451)) was green on Linux, macOS and Windows. Only this document, the CHANGELOG and the README changed after that commit. The local-overhead benchmark was not repeated.
+
 Release candidate for 0.2.0-alpha.6, at `8fa981a`. `scripts/verify-clean-build.py` was **not** run: the release machine was short of disk space. What ran was the hosted CI on that commit ([run 51229803292](https://github.com/klarlabs-studio/vee/actions/runs/51229803292)), green on Linux, macOS and Windows. On Linux:
 - `npm ci` found 0 vulnerabilities, the rebuilt UI matched `web/dist`, and 55 browser tests passed.
 - Formatting and strict Clippy passed, and 1,200 locked workspace tests passed (1 ignored).
