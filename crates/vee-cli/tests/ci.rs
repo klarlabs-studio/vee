@@ -145,6 +145,10 @@ fn fake_github_with(
                 || (line.starts_with("PATCH ") && line.contains("/check-runs/1234 "))
             {
                 r#"{"id":1234}"#.to_owned()
+            } else if line.starts_with("GET ") && line.contains("/issues/9 ") {
+                // The pull request's own title and description (#169).
+                r#"{"title":"Parse the header","body":"Accepted limit: a one-item slice panics.","html_url":"https://127.0.0.1/team/repo/pull/9","state":"open","updated_at":"2026-01-01T00:00:00Z","labels":[]}"#
+                    .to_owned()
             } else {
                 panic!("unexpected GitHub request: {line}");
             };
