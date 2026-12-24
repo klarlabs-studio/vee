@@ -485,6 +485,7 @@ fn legacy_review_without_policy_findings_falls_back_to_display_findings() {
         },
     );
     let review = ReviewResult {
+        carried_fixes: Vec::new(),
         standards_digest: None,
         carried: None,
         model_runs: None,

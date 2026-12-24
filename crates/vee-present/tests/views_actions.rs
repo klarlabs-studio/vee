@@ -254,6 +254,7 @@ fn passing_review() -> ReviewResult {
     );
     assert_eq!(gate.status, GateStatus::Pass);
     ReviewResult {
+        carried_fixes: Vec::new(),
         standards_digest: None,
         carried: None,
         model_runs: None,

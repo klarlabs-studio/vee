@@ -3,7 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-11-26
 - **Amends:** [ADR 0022](0022-incremental-review-after-a-push.md)
-- **Amended by:** [ADR 0079](0079-ask-about-carried-findings.md) (proposed): reviewers are asked about carried findings
+- **Amended by:** [ADR 0079](0079-ask-about-carried-findings.md): reviewers are asked about carried findings
 
 ## Context
 

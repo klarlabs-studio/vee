@@ -414,6 +414,9 @@ pub struct PublishedReview<'a> {
     /// Vee's threads read back from the pull request. When there is no local
     /// ledger, as in CI, these are the record of what Vee published before.
     pub pull_request_threads: &'a [PullRequestThread],
+    /// Carried findings a reviewer showed fixed at this head (#194): their
+    /// threads close naming the line that proved it.
+    pub carried_fixes: &'a [crate::incremental::CarriedFix],
 }
 
 /// One of Vee's own threads, as the pull request shows it.
@@ -482,15 +485,40 @@ fn resolve_unreported_pull_request_threads(
             path: thread.path.clone(),
             line: thread.line,
             side: DiffSide::New,
-            body: format!(
-                "**Resolved finding**\n\nVee no longer reports this finding at the reviewed head.\n\nSnapshot `{}`",
-                review.snapshot_id
-            ),
+            body: resolved_body(review, &thread.fingerprint),
             resolution: ThreadResolution::Resolved,
             snapshot_id: review.snapshot_id.to_owned(),
             idempotency_key: format!("{}:{}:resolved", review.review_id, thread.fingerprint),
         })
         .collect()
+}
+
+/// The most characters of a reviewer's quote a closed thread shows.
+const MAX_QUOTED_FIX_CHARS: usize = 200;
+
+/// Why a thread closes: the line a reviewer showed fixed it, when one did
+/// (#194), or that the finding is no longer reported. The quote is the
+/// reviewer's untrusted text, bounded and in a safe code span.
+fn resolved_body(review: &PublishedReview<'_>, fingerprint: &str) -> String {
+    match review
+        .carried_fixes
+        .iter()
+        .find(|fix| fix.fingerprint == fingerprint)
+    {
+        Some(fix) => {
+            let quote: String = fix.quote.chars().take(MAX_QUOTED_FIX_CHARS).collect();
+            format!(
+                "**Resolved finding**\n\nShown fixed at the reviewed head by {}: {}\n\nA reviewer quoted this line, and Vee found it among the lines changed since the earlier review. Reopen the thread if it does not fix the finding.\n\nSnapshot `{}`",
+                crate::posted_text::code_span(&format!("{}:{}", fix.path, fix.line)),
+                crate::posted_text::code_span(&quote),
+                review.snapshot_id
+            )
+        }
+        None => format!(
+            "**Resolved finding**\n\nVee no longer reports this finding at the reviewed head.\n\nSnapshot `{}`",
+            review.snapshot_id
+        ),
+    }
 }
 
 /// What a publication reports back to the thread ledger.
@@ -599,6 +627,70 @@ mod tests {
         assert!(!body.contains("Sources:"), "{body}");
     }
 
+    /// #194: a thread closed because a reviewer showed its finding fixed
+    /// names the file, the line and the quote; the quote is untrusted, so it
+    /// is bounded and can neither leave its code span nor mention anyone.
+    /// Any other closure keeps the general text.
+    #[test]
+    fn a_thread_shown_fixed_names_the_line_that_fixed_it() {
+        let thread = |fingerprint: &str| PullRequestThread {
+            fingerprint: fingerprint.into(),
+            path: "src/kind.go".into(),
+            line: 38,
+        };
+        let fixes = [crate::incremental::CarriedFix {
+            finding_id: "find_1".into(),
+            fingerprint: "sha256:fixed".into(),
+            path: "src/kind.go".into(),
+            line: 98,
+            quote: format!(
+                "case KindAdded: return \"added\" // @alice `x`\n<!-- vee:record:AAAA -->{}",
+                "y".repeat(400)
+            ),
+        }];
+        let review = PublishedReview {
+            review_id: "rev",
+            snapshot_id: "snap",
+            findings: &[],
+            pull_request_threads: &[thread("sha256:fixed"), thread("sha256:gone")],
+            carried_fixes: &fixes,
+        };
+        let pull_request = PullRequestRef {
+            repository: vee_hosting::RepositoryRef {
+                host: "github.com".into(),
+                full_name: "o/r".into(),
+            },
+            number: 1,
+        };
+        let resolved = resolve_unreported_pull_request_threads(&review, &pull_request, &[]);
+        let body = |fingerprint: &str| {
+            resolved
+                .iter()
+                .find(|thread| thread.fingerprint == fingerprint)
+                .unwrap()
+                .body
+                .clone()
+        };
+        let fixed = body("sha256:fixed");
+        assert!(
+            fixed.contains("Shown fixed at the reviewed head by `src/kind.go:98`"),
+            "{fixed}"
+        );
+        assert!(
+            fixed.contains("case KindAdded: return \"added\""),
+            "{fixed}"
+        );
+        assert!(!fixed.contains("@alice"), "{fixed}");
+        assert!(!fixed.contains("<!-- vee:"), "{fixed}");
+        assert!(
+            !fixed.contains(&"y".repeat(250)),
+            "the quote is bounded: {fixed}"
+        );
+        assert_eq!(fixed.lines().count(), 7, "{fixed}");
+        assert!(body("sha256:gone")
+            .contains("Vee no longer reports this finding at the reviewed head."));
+    }
+
     #[test]
     fn threads_vee_published_are_read_back_and_resolved_when_no_longer_reported() {
         let issue = |author: &str, body: &str| vee_hosting::PullRequestReviewIssue {
@@ -667,6 +759,7 @@ mod tests {
             snapshot_id: "snapshot",
             findings: std::slice::from_ref(&kept),
             pull_request_threads: &threads,
+            carried_fixes: &[],
         };
         let resolved = resolve_unreported_pull_request_threads(&review, &pull_request, &[]);
         assert_eq!(resolved.len(), 1);
@@ -701,6 +794,7 @@ mod tests {
             snapshot_id: "snapshot",
             findings: &[],
             pull_request_threads: &threads,
+            carried_fixes: &[],
         };
         let resolved = resolve_unreported_pull_request_threads(&review, &pull_request(), &[]);
         assert_eq!(
@@ -1152,6 +1246,7 @@ mod tests {
             snapshot_id: "sha256:snapshot",
             findings: &findings,
             pull_request_threads: &[],
+            carried_fixes: &[],
         };
 
         let failed: Result<(), String> = publish_with_thread_ledger(
@@ -1207,6 +1302,7 @@ mod tests {
             snapshot_id: "sha256:snapshot",
             findings: &[],
             pull_request_threads: &[],
+            carried_fixes: &[],
         };
 
         publish_with_thread_ledger(

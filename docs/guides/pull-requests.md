@@ -463,7 +463,9 @@ pointed at the other changed lines
 request reviewers are asked whether those findings are still there; one is
 dropped, and its thread closed, only when a reviewer shows it fixed by
 quoting a line the push changed in that file, which Vee checks
-([ADR 0079](../adr/0079-ask-about-carried-findings.md), proposed). A fix in
+([ADR 0079](../adr/0079-ask-about-carried-findings.md)). Such a thread
+names the file, the line and the quoted line that showed the fix, so a wrong
+closure is easy to spot; reopen it then. A fix in
 another file leaves the thread open for a person to resolve. The gate
 still covers the whole change. A changed `.vee.yaml`,
 reviewer instructions or provider version makes the next review a full one,

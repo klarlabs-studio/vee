@@ -1,6 +1,6 @@
 # ADR 0079: Ask about carried findings
 
-- **Status:** Proposed
+- **Status:** Accepted (by the owner, 2026-12-24)
 - **Date:** 2026-12-24
 - **Amends:** [ADR 0036](0036-carry-findings-on-unchanged-hunks.md)
 
@@ -50,6 +50,17 @@ counts as no answer, and the findings of the same output are kept.
 that is not found, or one on lines not changed since: the finding stays
 carried, as before. No carried finding is dropped because it was not
 mentioned.
+
+**Naming the fix.** A thread closed this way says so: it names the file,
+the line and the quoted line that proved the fix, so a person can check
+it at a glance and reopen the thread if it is wrong (#194). The quote is
+the reviewer's untrusted text: at most 200 characters, in a code span it
+cannot leave, mentioning no one. A thread closed for another reason keeps
+the general text. The saved review records each such fix as
+`carried_fixes`, with the finding, the line and the quote, so they can be
+counted and checked later; the first ten are checked by hand, and if one
+was closed wrongly, suggesting the closure while leaving the thread open
+is proposed instead.
 
 ## Consequences
 

@@ -5,6 +5,10 @@ use super::*;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ReviewResult {
     pub schema_version: u32,
+    /// Carried findings a reviewer showed fixed at this head, with the line
+    /// and quote that proved it (#194). Their threads close naming it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carried_fixes: Vec<crate::incremental::CarriedFix>,
     pub review_id: String,
     pub snapshot_id: String,
     pub status: String,
@@ -1805,8 +1809,10 @@ pub fn run_review_with_provider_and_selection_context(
             provider_results[index] = Some(run.result);
         }
     }
-    // Reviewers' answers about carried findings (#188).
+    // Reviewers' answers about carried findings (#188), and the carried
+    // findings they showed fixed (#194).
     let mut carried_verdicts: Vec<vee_core::CarriedVerdict> = Vec::new();
+    let mut carried_fixes: Vec<crate::incremental::CarriedFix> = Vec::new();
     for (reviewer, result) in prepared.iter().zip(provider_results) {
         let result = result.unwrap_or_else(|| Err("provider execution did not complete".into()));
         // A run that hit, or was skipped after, a provider usage or rate limit
@@ -1975,12 +1981,27 @@ pub fn run_review_with_provider_and_selection_context(
         .chain(carried_findings.into_iter().filter(|finding| {
             // A carried finding a reviewer showed fixed, with a quote Vee
             // found on a line changed since, is dropped, so its thread
-            // closes; anything else keeps it carried (#188).
-            !finding.path.as_ref().is_some_and(|path| {
-                carried_checks.get(path).is_some_and(|(head, changed)| {
-                    crate::incremental::shown_fixed(finding, &carried_verdicts, head, changed)
-                })
-            })
+            // closes, naming the line (#194); anything else keeps it
+            // carried (#188).
+            let fixed = finding.path.as_ref().and_then(|path| {
+                let (head, changed) = carried_checks.get(path)?;
+                crate::incremental::fixed_at(finding, &carried_verdicts, head, changed).map(
+                    |(line, quote)| crate::incremental::CarriedFix {
+                        finding_id: finding.id.clone(),
+                        fingerprint: finding.fingerprint.clone(),
+                        path: path.clone(),
+                        line,
+                        quote,
+                    },
+                )
+            });
+            match fixed {
+                Some(fix) => {
+                    carried_fixes.push(fix);
+                    false
+                }
+                None => true,
+            }
         }))
         .collect::<Vec<_>>();
     let mut findings = deduplicate_findings(policy_findings.clone());
@@ -2288,6 +2309,7 @@ pub fn run_review_with_provider_and_selection_context(
         pull_request_history.unwrap_or(&Default::default()),
     );
     let result = ReviewResult {
+        carried_fixes,
         schema_version: 2,
         review_id: review_id.clone(),
         snapshot_id: snapshot.clone(),

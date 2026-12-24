@@ -39,6 +39,22 @@
         "incomplete"
       ]
     },
+    "carried_fixes": {
+      "type": "array",
+      "description": "Carried findings a reviewer showed fixed at this head, with the line and the reviewer's quote that proved it (#194). Their threads close naming it.",
+      "items": {
+        "type": "object",
+        "required": ["finding_id", "fingerprint", "path", "line", "quote"],
+        "properties": {
+          "finding_id": {"type": "string"},
+          "fingerprint": {"type": "string"},
+          "path": {"type": "string"},
+          "line": {"type": "integer", "minimum": 1},
+          "quote": {"type": "string", "description": "Untrusted text from the reviewer."}
+        },
+        "additionalProperties": false
+      }
+    },
     "findings": {
       "type": "array",
       "items": {
