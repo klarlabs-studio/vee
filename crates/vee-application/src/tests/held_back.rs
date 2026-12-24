@@ -405,7 +405,10 @@ fn text() -> PullRequestText {
 #[test]
 fn only_a_stated_limit_the_text_really_names_moves_a_finding() {
     let named = stated("medium", "a one-item slice panics");
-    assert_eq!(stated_limits(&[named.clone()], &[], Some(&text())).len(), 1);
+    assert_eq!(
+        stated_limits(std::slice::from_ref(&named), &[], Some(&text())).len(),
+        1
+    );
     // Never a blocking, high or critical finding.
     for severity in ["high", "critical"] {
         assert!(stated_limits(
@@ -415,7 +418,12 @@ fn only_a_stated_limit_the_text_really_names_moves_a_finding() {
         )
         .is_empty());
     }
-    assert!(stated_limits(&[named.clone()], &["find_second".into()], Some(&text())).is_empty());
+    assert!(stated_limits(
+        std::slice::from_ref(&named),
+        &["find_second".into()],
+        Some(&text())
+    )
+    .is_empty());
     // The quote must be in the text, and long enough to mean something.
     assert!(stated_limits(
         &[stated("medium", "an empty slice panics")],
@@ -441,7 +449,10 @@ fn the_summary_lists_stated_limits_with_their_quote() {
         ),
         "{section}"
     );
-    assert!(section.contains("(stated: `` a one-item slice"), "{section}");
+    assert!(
+        section.contains("(stated: `` a one-item slice"),
+        "{section}"
+    );
     assert!(!section.contains("<!-- vee:"), "{section}");
     assert_eq!(section.lines().count(), 7, "{section}");
     assert!(stated_limits_section(&[]).is_none());
