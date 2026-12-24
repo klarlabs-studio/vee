@@ -490,7 +490,7 @@ fn an_in_base_claim_stands_only_with_a_line_of_the_base() {
     git(&["init", "-q"]);
     std::fs::create_dir_all(root.join("src")).unwrap();
     let base = format!(
-        "{JUDGED}\npub fn more() {{\n    let total = items_len();\n    let total = items_len();\n    let total = items_len();\n    let pair = make_pair();\n    let pair = make_pair();\n    // ----------\n}}\n"
+        "{JUDGED}\npub fn more() {{\n    let total = items_len();\n    let total = items_len();\n    let total = items_len();\n    let pair = make_pair();\n    let pair = make_pair();\n    // ----------\n    let n = 1;\n}}\n"
     );
     std::fs::write(root.join(PATH), &base).unwrap();
     git(&["add", "."]);
@@ -507,21 +507,23 @@ fn an_in_base_claim_stands_only_with_a_line_of_the_base() {
         claimed_in_base("medium", "// ----------"),
         claimed_in_base("medium", "let total = items_len();"),
         claimed_in_base("medium", "let pair = make_pair();"),
+        claimed_in_base("medium", "let n = 1;"),
     ];
     verify_in_base_claims(root, &change_set, &mut findings);
     assert!(findings[0].known.is_some(), "a base line, whitespace aside");
     assert!(findings[1].known.is_none(), "a line only the change has");
     assert!(findings[2].known.is_none(), "an empty quote");
     assert!(findings[3].known.is_none(), "a lone brace");
-    assert!(
-        findings[4].known.is_some(),
-        "eight characters with a letter or digit"
-    );
+    assert!(findings[4].known.is_none(), "no letter or digit");
     assert!(
         findings[5].known.is_none(),
         "a line the base has three times"
     );
     assert!(findings[6].known.is_some(), "a line the base has twice");
+    assert!(
+        findings[7].known.is_some(),
+        "ten characters with letters and a digit"
+    );
 }
 
 /// Listed and without a thread only when medium or lower and not blocking.
