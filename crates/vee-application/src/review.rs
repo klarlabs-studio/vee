@@ -452,7 +452,9 @@ fn table_definitions_for_change(
     let paths: Vec<std::path::PathBuf> = vee_git::snapshot_paths(root, change_set)?
         .into_iter()
         .filter(|path| {
-            crate::table_definitions::is_schema_file(path) && !changed.contains(path.as_str())
+            crate::table_definitions::is_schema_file(path)
+                && !changed.contains(path.as_str())
+                && crate::context_paths::readable_for_context(path, &config.review)
         })
         .take(crate::table_definitions::schema_file_limit())
         .map(std::path::PathBuf::from)
@@ -1341,6 +1343,9 @@ pub fn run_review_with_provider_and_selection_context(
                 continue;
             }
             for definition in definitions {
+                if !crate::context_paths::reviewer_may_receive(&definition.path, reviewer) {
+                    continue;
+                }
                 by_schema_file
                     .entry(definition.path.as_str())
                     .or_default()
