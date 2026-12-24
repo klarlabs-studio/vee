@@ -158,6 +158,22 @@ change configuration and output contracts.
 
 ### Fixes
 
+- A thread Vee closes because a reviewer showed its carried finding fixed
+  now says so and names the file, the line and the quoted line that
+  proved it, so a wrong closure is easy to notice; other closures keep
+  the general text. The quote is untrusted: at most 200 characters, in a
+  code span it cannot leave, mentioning no one. The saved review records
+  these fixes as `carried_fixes`. ADR 0079 is accepted (#194).
+- A finding fixed elsewhere in the same file can now have its thread
+  closed. An incremental review carried a finding when its hunk was the
+  same as before, without asking a reviewer again, so a fix further down
+  the file left the thread open where every conversation must be
+  resolved. Reviewers are now asked about carried findings in the same
+  request; Vee drops one only when a reviewer answers `fixed` with a quote
+  Vee finds itself on a line changed since the earlier review. No answer,
+  `unsure` or an unverified quote keeps it carried, as before, and a
+  request without carried findings is unchanged. A fix in another file
+  still leaves the thread open (ADR 0079, proposed; #188).
 - An incomplete review names each cause next to its status, in the text
   output and in the stderr summary of `--output json`: `Incomplete:
   reviewer correctness did not complete (rate_limited)`, or `Incomplete:

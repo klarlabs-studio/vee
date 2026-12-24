@@ -168,6 +168,81 @@ pub(crate) fn in_ranges(ranges: &[(u32, u32)], line: u32) -> bool {
         .any(|(start, end)| (*start..=*end).contains(&line))
 }
 
+/// A carried finding a reviewer showed fixed, as the closed thread and the
+/// saved review name it (#194).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CarriedFix {
+    pub finding_id: String,
+    pub fingerprint: String,
+    pub path: String,
+    /// The head line of the quote Vee found among the changed lines.
+    pub line: u64,
+    /// The reviewer's quote, as given: untrusted text.
+    pub quote: String,
+}
+
+/// Where a reviewer showed a carried `finding` fixed at the new head (#188):
+/// one of `verdicts` for it says `fixed` with a quote that Vee finds itself
+/// in `head`, on a line inside `changed` (the lines changed since the
+/// earlier review), and none says `present`. The quote needs substance: at
+/// least eight characters with a letter or digit, and found in the file
+/// fewer than three times. `None` otherwise, including with no answer, so
+/// the finding stays carried. Returns the line and the quote.
+pub(crate) fn fixed_at(
+    finding: &Finding,
+    verdicts: &[vee_core::CarriedVerdict],
+    head: &str,
+    changed: &[(u64, u64)],
+) -> Option<(u64, String)> {
+    let normalized = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let about: Vec<_> = verdicts
+        .iter()
+        .filter(|verdict| verdict.finding_id == finding.id)
+        .collect();
+    if about
+        .iter()
+        .any(|verdict| verdict.verdict == vee_core::CarriedVerdictKind::Present)
+    {
+        return None;
+    }
+    about.iter().find_map(|verdict| {
+        let quote = verdict
+            .quote
+            .as_deref()
+            .filter(|_| verdict.verdict == vee_core::CarriedVerdictKind::Fixed)?;
+        let wanted = normalized(quote);
+        if wanted.chars().count() < 8 || !wanted.chars().any(char::is_alphanumeric) {
+            return None;
+        }
+        let at: Vec<u64> = (1u64..)
+            .zip(head.lines())
+            .filter(|(_, line)| normalized(line) == wanted)
+            .map(|(number, _)| number)
+            .collect();
+        if !(1..3).contains(&at.len()) {
+            return None;
+        }
+        at.into_iter()
+            .find(|number| {
+                changed
+                    .iter()
+                    .any(|(start, end)| (*start..=*end).contains(number))
+            })
+            .map(|number| (number, quote.to_owned()))
+    })
+}
+
+/// Whether a reviewer showed a carried `finding` fixed; see [`fixed_at`].
+#[cfg(test)]
+pub(crate) fn shown_fixed(
+    finding: &Finding,
+    verdicts: &[vee_core::CarriedVerdict],
+    head: &str,
+    changed: &[(u64, u64)],
+) -> bool {
+    fixed_at(finding, verdicts, head, changed).is_some()
+}
+
 /// `changed` without the ranges that lie inside a carried range.
 pub(crate) fn uncarried_ranges(
     changed: Vec<(u64, u64)>,
@@ -548,6 +623,99 @@ mod tests {
         finding.id = format!("f-{line}");
         finding.line = Some(line);
         finding
+    }
+
+    fn verdict(
+        id: &str,
+        kind: vee_core::CarriedVerdictKind,
+        quote: Option<&str>,
+    ) -> vee_core::CarriedVerdict {
+        vee_core::CarriedVerdict {
+            finding_id: id.into(),
+            verdict: kind,
+            quote: quote.map(str::to_owned),
+        }
+    }
+
+    /// #188: the finding on line 38 is carried, and the push adds the fix
+    /// 60 lines further down. A reviewer's `fixed`, quoting a line Vee finds
+    /// among the lines changed since, drops it; nothing else does.
+    #[test]
+    fn a_carried_finding_is_dropped_only_when_shown_fixed_on_changed_lines() {
+        use vee_core::CarriedVerdictKind::{Fixed, Present, Unsure};
+        let mut rows: Vec<String> = (1..=120)
+            .map(|line| format!("let line_{line} = {line};"))
+            .collect();
+        rows[37] = "    Kind::Added,".into();
+        rows[97] = "        Kind::Added => \"added\",".into();
+        rows[10] = "}".into();
+        rows[11] = "}".into();
+        let head = rows.join("\n") + "\n";
+        let finding = at("src/kind.rs", 38);
+        let changed = [(97u64, 99u64)];
+        let fix = "Kind::Added => \"added\",";
+        let shown = |verdicts: &[vee_core::CarriedVerdict]| {
+            shown_fixed(&finding, verdicts, &head, &changed)
+        };
+
+        assert!(
+            shown(&[verdict("f-38", Fixed, Some(fix))]),
+            "the #188 case closes"
+        );
+        assert_eq!(
+            fixed_at(
+                &finding,
+                &[verdict("f-38", Fixed, Some(fix))],
+                &head,
+                &changed
+            ),
+            Some((98, fix.to_owned())),
+            "the line and quote that proved it (#194)"
+        );
+        assert!(
+            shown(&[verdict(
+                "f-38",
+                Fixed,
+                Some("   Kind::Added   =>   \"added\",  ")
+            )]),
+            "whitespace aside"
+        );
+        assert!(!shown(&[]), "no answer stays");
+        assert!(
+            !shown(&[verdict("f-38", Unsure, Some(fix))]),
+            "unsure stays"
+        );
+        assert!(
+            !shown(&[verdict("f-38", Fixed, None)]),
+            "fixed without a quote stays"
+        );
+        assert!(
+            !shown(&[verdict(
+                "f-38",
+                Fixed,
+                Some("Kind::Removed => \"removed\",")
+            )]),
+            "a false quote stays"
+        );
+        assert!(
+            !shown(&[verdict("f-38", Fixed, Some("let line_20 = 20;"))]),
+            "a quote from unchanged lines stays"
+        );
+        assert!(
+            !shown(&[verdict("f-38", Fixed, Some("}"))]),
+            "a quote without substance stays"
+        );
+        assert!(
+            !shown(&[
+                verdict("f-38", Fixed, Some(fix)),
+                verdict("f-38", Present, None)
+            ]),
+            "present outweighs fixed"
+        );
+        assert!(
+            !shown(&[verdict("f-99", Fixed, Some(fix))]),
+            "an answer about another finding"
+        );
     }
 
     #[test]
