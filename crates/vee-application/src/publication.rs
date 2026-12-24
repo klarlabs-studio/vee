@@ -267,8 +267,7 @@ pub fn build_resolved_hosting_threads(
                 // A finding a reviewer showed fixed names the line (#194).
                 body: match carried_fixes
                     .iter()
-                    // Red first (#194): ledger closures do not name the line yet.
-                    .find(|fix| fix.fingerprint == finding.fingerprint && fix.line == u64::MAX)
+                    .find(|fix| fix.fingerprint == finding.fingerprint)
                 {
                     Some(fix) => shown_fixed_body(fix, snapshot_id),
                     None => format!(
