@@ -524,6 +524,8 @@ pub(crate) struct Reviewed {
     actor_login: Option<String>,
     /// The signed local review this review reused (ADR 0043).
     pub(crate) reused: Option<crate::shared_review::ReusedReview>,
+    /// The pull request's own title and description, if they could be read.
+    pull_request_text: Option<crate::held_back::PullRequestText>,
 }
 
 /// Review the checked-out head of `pull_request`, building on the last
@@ -649,6 +651,13 @@ pub(crate) fn review(
         }),
         None => Vec::new(),
     };
+    // The author's own title and description, so a reviewer can name a
+    // limit they state (#169). Background: the review goes ahead without.
+    let pull_request_text = pull_request_text(pull_request)
+        .map_err(|error| {
+            eprintln!("warning: the pull request's description could not be read: {error:#}");
+        })
+        .ok();
     let linked_items = if options.linked_context {
         linked_items(pull_request).unwrap_or_else(|error| {
             // Linked items are background, so the review goes ahead without them.
@@ -678,6 +687,7 @@ pub(crate) fn review(
             carried,
             pull_request_history,
             judged_earlier,
+            pull_request_text: pull_request_text.clone(),
             linked_items,
             context_pages: Vec::new(),
         },
@@ -710,6 +720,7 @@ pub(crate) fn review(
         summary,
         actor_login,
         reused,
+        pull_request_text,
     })
 }
 
@@ -834,6 +845,7 @@ pub(crate) fn publish(
         summary,
         actor_login,
         reused,
+        pull_request_text,
     } = reviewed;
     let hosting_flags = crate::hosting::HostingFlags {
         provider: Some(pull_request.provider.clone()),
@@ -909,6 +921,22 @@ pub(crate) fn publish(
     );
     dismissed_fingerprints.extend(
         below_confidence
+            .iter()
+            .map(|finding| finding.fingerprint.clone()),
+    );
+    // A limit the pull request's own text names, as a reviewer marked it:
+    // the text is untrusted, so it only moves a medium or lower finding that
+    // does not block to its own list (#169).
+    let stated_limits: Vec<vee_core::Finding> = crate::held_back::stated_limits(
+        &review.findings,
+        &review.gate.blocking_findings,
+        pull_request_text.as_ref(),
+    )
+    .into_iter()
+    .filter(|finding| !dismissed_fingerprints.contains(&finding.fingerprint))
+    .collect();
+    dismissed_fingerprints.extend(
+        stated_limits
             .iter()
             .map(|finding| finding.fingerprint.clone()),
     );
@@ -1027,6 +1055,7 @@ pub(crate) fn publish(
                 below_confidence: thread_confidence.and_then(|threshold| {
                     crate::held_back::below_confidence_section(&below_confidence, threshold)
                 }),
+                stated_limits: crate::held_back::stated_limits_section(&stated_limits),
             },
         ) {
             // The next review is then a full one.
@@ -1385,6 +1414,25 @@ fn pull_request_ref(pull_request: &CiPullRequest) -> vee_hosting::PullRequestRef
     }
 }
 
+/// The pull request's own title and description, without Vee's section.
+fn pull_request_text(pull_request: &CiPullRequest) -> Result<crate::held_back::PullRequestText> {
+    let settings = crate::work_items::HostingSettings {
+        provider: pull_request.provider.clone(),
+        host: pull_request.host.clone(),
+        api_base: pull_request.api_base.clone(),
+        token_env: pull_request.token_env.clone(),
+        named_by_user: true,
+    };
+    let own = crate::work_items::fetch_work_item(
+        &settings,
+        &format!("{}#{}", pull_request.repository, pull_request.number),
+    )?;
+    Ok(crate::held_back::PullRequestText {
+        title: own.title,
+        body: crate::pr_body::authored(own.body.as_deref().unwrap_or_default()),
+    })
+}
+
 /// The pull requests and issues the pull request's description links to, on
 /// the same host and read with the same credential (ADR 0050).
 fn linked_items(pull_request: &CiPullRequest) -> Result<Vec<vee_hosting::WorkItemSnapshot>> {
@@ -1474,6 +1522,8 @@ struct SummaryUpdate<'a> {
     held_back: Option<String>,
     /// The findings below the base's thread confidence, collapsed (#169).
     below_confidence: Option<String>,
+    /// The findings the pull request names as known limits, collapsed (#169).
+    stated_limits: Option<String>,
 }
 
 fn publish_summary(
@@ -1491,6 +1541,7 @@ fn publish_summary(
         self_review,
         held_back,
         below_confidence,
+        stated_limits,
     } = update;
     let self_review_section = self_review.as_ref().map(|(author, confirmed)| {
         crate::self_review::section(
@@ -1532,6 +1583,7 @@ fn publish_summary(
             self_review: self_review_section.as_deref(),
             held_back: held_back.as_deref(),
             below_confidence: below_confidence.as_deref(),
+            stated_limits: stated_limits.as_deref(),
         },
     );
     let walkthrough = walkthrough.and_then(|inputs| {
@@ -1559,6 +1611,7 @@ fn publish_summary(
                 self_review: self_review_section.as_deref(),
                 held_back: held_back.as_deref(),
                 below_confidence: below_confidence.as_deref(),
+                stated_limits: stated_limits.as_deref(),
             },
         ),
         None => without,
@@ -1584,6 +1637,8 @@ struct SummarySections<'a> {
     held_back: Option<&'a str>,
     /// The findings below the base's thread confidence (#169).
     below_confidence: Option<&'a str>,
+    /// The findings the pull request names as known limits (#169).
+    stated_limits: Option<&'a str>,
 }
 
 fn summary_text(
@@ -1599,6 +1654,7 @@ fn summary_text(
         self_review,
         held_back,
         below_confidence,
+        stated_limits,
     } = sections;
     let short = |oid: &str| oid.chars().take(7).collect::<String>();
     let verdict = match gate {
@@ -1644,7 +1700,10 @@ fn summary_text(
         text.push_str("\n\n");
         text.push_str(self_review);
     }
-    for section in [held_back, below_confidence].into_iter().flatten() {
+    for section in [held_back, below_confidence, stated_limits]
+        .into_iter()
+        .flatten()
+    {
         text.push_str("\n\n");
         text.push_str(section);
     }

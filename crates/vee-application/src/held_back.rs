@@ -21,6 +21,14 @@ use crate::pr_commands::PullRequestDismissal;
 use std::collections::BTreeSet;
 use vee_core::{Finding, Severity};
 
+/// The pull request's own title and description, as its author wrote them,
+/// for the reviewer's prompt (#169). Untrusted text.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct PullRequestText {
+    pub title: String,
+    pub body: String,
+}
+
 /// A finding a person on the pull request dismissed, with their reason,
 /// for the reviewer's prompt (#169). The reason is untrusted text.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -275,6 +283,75 @@ pub(crate) fn summary_section(held_back: &[HeldBack]) -> Option<String> {
             crate::posted_text::code_span(&item.dismissed_finding_id),
             crate::posted_text::neutralize(&item.dismissed_by),
             crate::posted_text::neutralize(&item.reason),
+        ));
+    }
+    text.push_str("\n\n</details>");
+    Some(text)
+}
+
+/// The findings the pull request's own text names as known limits (#169):
+/// a reviewer marked them `stated_limit`, and the words it quotes are in the
+/// title or description. The text is untrusted, so it only moves a finding
+/// of medium or lower that does not block to its own list; a blocking,
+/// high or critical finding opens its thread whatever the text says.
+pub(crate) fn stated_limits(
+    findings: &[Finding],
+    blocking: &[String],
+    text: Option<&PullRequestText>,
+) -> Vec<Finding> {
+    let Some(text) = text else {
+        return Vec::new();
+    };
+    let stated = normalized(&format!("{}\n{}", text.title, text.body)).to_lowercase();
+    findings
+        .iter()
+        .filter(|finding| {
+            matches!(
+                finding.severity,
+                Severity::Medium | Severity::Low | Severity::Info
+            ) && !blocking.contains(&finding.id)
+                && matches!(
+                    &finding.known,
+                    Some(vee_core::KnownFinding::StatedLimit { quote })
+                        if normalized(quote).chars().count() >= 8
+                            && stated.contains(&normalized(quote).to_lowercase())
+                )
+        })
+        .cloned()
+        .collect()
+}
+
+/// The summary's section listing the findings the pull request names as
+/// known limits, collapsed, each with the words it quotes (#169).
+pub(crate) fn stated_limits_section(findings: &[Finding]) -> Option<String> {
+    if findings.is_empty() {
+        return None;
+    }
+    let mut text = format!(
+        "<details><summary>{} finding(s) the pull request names as known limits</summary>\n\nMedium or lower and not blocking, so they open no thread. The quoted words are the pull request's own.\n",
+        findings.len()
+    );
+    for finding in findings {
+        let Some(vee_core::KnownFinding::StatedLimit { quote }) = &finding.known else {
+            continue;
+        };
+        let first_sentence = finding
+            .rationale
+            .split_inclusive(". ")
+            .next()
+            .unwrap_or(&finding.rationale)
+            .trim();
+        let location = format!(
+            "{}:{}",
+            finding.path.as_deref().unwrap_or(""),
+            finding.line.unwrap_or(0)
+        );
+        text.push_str(&format!(
+            "\n- **{}** {}: {} (stated: {})",
+            finding.severity.as_str(),
+            crate::posted_text::code_span(&location),
+            crate::posted_text::neutralize(first_sentence),
+            crate::posted_text::code_span(quote),
         ));
     }
     text.push_str("\n\n</details>");

@@ -458,6 +458,9 @@ pub struct ReviewRunOptions<'a> {
     /// Findings people on the pull request dismissed, with their reasons,
     /// sent to reviewers as untrusted context (#169).
     pub judged_earlier: Vec<crate::held_back::JudgedEarlier>,
+    /// The pull request's own title and description, sent to reviewers as
+    /// untrusted context so they can name a limit it states (#169).
+    pub pull_request_text: Option<crate::held_back::PullRequestText>,
     /// Pull requests and issues the change's description links to, sent to
     /// reviewers as untrusted context (ADR 0050).
     pub linked_items: Vec<vee_hosting::WorkItemSnapshot>,

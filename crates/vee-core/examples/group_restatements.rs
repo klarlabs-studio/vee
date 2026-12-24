@@ -36,6 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let findings = recorded
         .into_iter()
         .map(|finding| Finding {
+            known: None,
             // the recorded id stands in for the fingerprint: both are unique per review
             fingerprint: finding.id.clone(),
             id: finding.id,

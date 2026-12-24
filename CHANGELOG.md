@@ -8,6 +8,14 @@ change configuration and output contracts.
 
 ### Changes
 
+- Reviewers now get the pull request's own title and description, as
+  untrusted text, and may mark a finding as a limit it states (`known`,
+  kind `stated_limit`, with the words that state it; additive in
+  provider-findings-v1 and the finding). Such a finding is listed in the
+  summary on its own and opens no thread, but only when it is medium or
+  lower, does not block, and the quoted words are in the title or
+  description. A blocking, high or critical finding opens its thread
+  whatever the text says (#169).
 - `hosting.min_thread_confidence`, off by default: with the base branch's
   `.vee.yaml` setting it, a finding of medium or lower that does not block
   and whose stated confidence is below it opens no thread on a pull
