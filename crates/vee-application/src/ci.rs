@@ -940,6 +940,14 @@ pub(crate) fn publish(
             .iter()
             .map(|finding| finding.fingerprint.clone()),
     );
+    // A defect the base has too, as Vee verified: listed, and no thread
+    // unless it is high or critical or blocks (#169).
+    let in_base: Vec<vee_core::Finding> =
+        crate::held_back::in_base(&review.findings, &review.gate.blocking_findings)
+            .into_iter()
+            .filter(|finding| !dismissed_fingerprints.contains(&finding.fingerprint))
+            .collect();
+    dismissed_fingerprints.extend(in_base.iter().map(|finding| finding.fingerprint.clone()));
     let publication = crate::hosting::publish_review(
         workspace,
         crate::hosting::PublishRequest {
@@ -1056,6 +1064,7 @@ pub(crate) fn publish(
                     crate::held_back::below_confidence_section(&below_confidence, threshold)
                 }),
                 stated_limits: crate::held_back::stated_limits_section(&stated_limits),
+                in_base: crate::held_back::in_base_section(&in_base),
             },
         ) {
             // The next review is then a full one.
@@ -1524,6 +1533,8 @@ struct SummaryUpdate<'a> {
     below_confidence: Option<String>,
     /// The findings the pull request names as known limits, collapsed (#169).
     stated_limits: Option<String>,
+    /// The findings the base branch has too, collapsed (#169).
+    in_base: Option<String>,
 }
 
 fn publish_summary(
@@ -1542,6 +1553,7 @@ fn publish_summary(
         held_back,
         below_confidence,
         stated_limits,
+        in_base,
     } = update;
     let self_review_section = self_review.as_ref().map(|(author, confirmed)| {
         crate::self_review::section(
@@ -1584,6 +1596,7 @@ fn publish_summary(
             held_back: held_back.as_deref(),
             below_confidence: below_confidence.as_deref(),
             stated_limits: stated_limits.as_deref(),
+            in_base: in_base.as_deref(),
         },
     );
     let walkthrough = walkthrough.and_then(|inputs| {
@@ -1612,6 +1625,7 @@ fn publish_summary(
                 held_back: held_back.as_deref(),
                 below_confidence: below_confidence.as_deref(),
                 stated_limits: stated_limits.as_deref(),
+                in_base: in_base.as_deref(),
             },
         ),
         None => without,
@@ -1639,6 +1653,8 @@ struct SummarySections<'a> {
     below_confidence: Option<&'a str>,
     /// The findings the pull request names as known limits (#169).
     stated_limits: Option<&'a str>,
+    /// The findings the base branch has too (#169).
+    in_base: Option<&'a str>,
 }
 
 fn summary_text(
@@ -1655,6 +1671,7 @@ fn summary_text(
         held_back,
         below_confidence,
         stated_limits,
+        in_base,
     } = sections;
     let short = |oid: &str| oid.chars().take(7).collect::<String>();
     let verdict = match gate {
@@ -1700,7 +1717,7 @@ fn summary_text(
         text.push_str("\n\n");
         text.push_str(self_review);
     }
-    for section in [held_back, below_confidence, stated_limits]
+    for section in [held_back, below_confidence, stated_limits, in_base]
         .into_iter()
         .flatten()
     {

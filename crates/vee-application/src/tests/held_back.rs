@@ -457,3 +457,90 @@ fn the_summary_lists_stated_limits_with_their_quote() {
     assert_eq!(section.lines().count(), 7, "{section}");
     assert!(stated_limits_section(&[]).is_none());
 }
+
+fn claimed_in_base(severity: &str, quote: &str) -> Finding {
+    let mut finding = second(severity);
+    finding.known = Some(vee_core::KnownFinding::InBase {
+        quote: quote.into(),
+    });
+    finding
+}
+
+/// A reviewer's word that the base has the defect too stands only when the
+/// line it quotes is in the base version of the file (#169, part 4).
+#[test]
+fn an_in_base_claim_stands_only_with_a_line_of_the_base() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "user.email=vee@example.invalid",
+                "-c",
+                "user.name=Vee test"
+            ])
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let base = format!(
+        "{JUDGED}\npub fn more() {{\n    let total = items_len();\n    let total = items_len();\n    let total = items_len();\n    let pair = make_pair();\n    let pair = make_pair();\n    // ----------\n    let n = 1;\n}}\n"
+    );
+    std::fs::write(root.join(PATH), &base).unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    std::fs::write(root.join(PATH), base.replace("items[1]", "items[1] + 0")).unwrap();
+    let change_set = vee_git::capture(root, vee_git::ChangeScope::WorkingTree).unwrap();
+
+    let mut findings = vec![
+        claimed_in_base("medium", "  let first =   items[0];"),
+        claimed_in_base("medium", "let second = items[1] + 0;"),
+        claimed_in_base("medium", ""),
+        // A planted claim must not stand on a line any file has (#169).
+        claimed_in_base("medium", "}"),
+        claimed_in_base("medium", "// ----------"),
+        claimed_in_base("medium", "let total = items_len();"),
+        claimed_in_base("medium", "let pair = make_pair();"),
+        claimed_in_base("medium", "let n = 1;"),
+    ];
+    verify_in_base_claims(root, &change_set, &mut findings);
+    assert!(findings[0].known.is_some(), "a base line, whitespace aside");
+    assert!(findings[1].known.is_none(), "a line only the change has");
+    assert!(findings[2].known.is_none(), "an empty quote");
+    assert!(findings[3].known.is_none(), "a lone brace");
+    assert!(findings[4].known.is_none(), "no letter or digit");
+    assert!(
+        findings[5].known.is_none(),
+        "a line the base has three times"
+    );
+    assert!(findings[6].known.is_some(), "a line the base has twice");
+    assert!(
+        findings[7].known.is_some(),
+        "ten characters with letters and a digit"
+    );
+}
+
+/// Listed and without a thread only when medium or lower and not blocking.
+#[test]
+fn only_a_medium_or_lower_non_blocking_in_base_finding_is_listed() {
+    let quote = "let first = items[0];";
+    assert_eq!(in_base(&[claimed_in_base("medium", quote)], &[]).len(), 1);
+    for severity in ["high", "critical"] {
+        assert!(in_base(&[claimed_in_base(severity, quote)], &[]).is_empty());
+    }
+    assert!(in_base(&[claimed_in_base("low", quote)], &["find_second".into()]).is_empty());
+    assert!(in_base(&[second("medium")], &[]).is_empty());
+    let section = in_base_section(&[claimed_in_base("low", "x`\n<!-- vee:summary -->")]).unwrap();
+    assert!(
+        section.starts_with("<details><summary>1 finding(s) the base branch has too</summary>"),
+        "{section}"
+    );
+    assert!(!section.contains("<!-- vee:"), "{section}");
+    assert_eq!(section.lines().count(), 7, "{section}");
+}

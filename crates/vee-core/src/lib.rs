@@ -491,6 +491,13 @@ pub enum KnownFinding {
         /// The words of the pull request's text that name it, quoted.
         quote: String,
     },
+    /// The base branch has the same defect: the change did not bring it.
+    /// Vee keeps this claim only when `quote` is a line of substance in the
+    /// base version of the finding's file. It never changes the gate.
+    InBase {
+        /// The line of the base version that has the same defect.
+        quote: String,
+    },
 }
 
 /// Replace lines `line..=end_line` of the finding's file with `replacement`.
@@ -1947,6 +1954,64 @@ mod tests {
                 .all(|reason| !reason.contains("lack a source path")),
             "an advisory minority finding without a line does not make the gate incomplete: {:?}",
             decision.reasons
+        );
+    }
+
+    /// The reviewer reads the untrusted diff, so its claim that the base has
+    /// the defect too never changes the gate: a blocking finding blocks
+    /// whatever the claim says (#169, part 4).
+    #[test]
+    fn an_in_base_claim_never_changes_the_gate() {
+        let policy = Policy {
+            block_severities: vec![Severity::Critical, Severity::High, Severity::Medium],
+            minimum_confidence: 0,
+            required_review_complete: true,
+            required_verifications: vec![],
+            analyzer_block_levels: Default::default(),
+            severity_floors: Vec::new(),
+        };
+        let in_base = |id: &str, severity| {
+            let mut finding = finding(id, severity, Some(90));
+            finding.known = Some(KnownFinding::InBase {
+                quote: "let x = items[0];".into(),
+            });
+            finding
+        };
+        let mut findings = vec![
+            in_base("medium-in-base", Severity::Medium),
+            in_base("high-in-base", Severity::High),
+            finding("medium-new", Severity::Medium, Some(90)),
+        ];
+        let evidence = observed_test_evidence(&mut findings);
+        let decision = evaluate_gate(
+            "snapshot",
+            "config",
+            "policy",
+            &findings,
+            &policy,
+            true,
+            GateEvidence {
+                verification_runs: &[],
+                source_evidence: &evidence,
+                analyzer_reports: &[],
+            },
+        );
+        let blocking: Vec<&str> = decision
+            .blocking_findings
+            .iter()
+            .map(String::as_str)
+            .collect();
+        assert!(
+            blocking.iter().any(|id| id.contains("medium-in-base")),
+            "{blocking:?}"
+        );
+        assert!(
+            blocking.iter().any(|id| id.contains("high-in-base")),
+            "{blocking:?}"
+        );
+        assert!(
+            blocking.iter().any(|id| id.contains("medium-new")),
+            "{blocking:?}"
         );
     }
 
