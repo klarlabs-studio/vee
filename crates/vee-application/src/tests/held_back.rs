@@ -489,21 +489,39 @@ fn an_in_base_claim_stands_only_with_a_line_of_the_base() {
     };
     git(&["init", "-q"]);
     std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::write(root.join(PATH), JUDGED).unwrap();
+    let base = format!(
+        "{JUDGED}\npub fn more() {{\n    let total = items_len();\n    let total = items_len();\n    let total = items_len();\n    let pair = make_pair();\n    let pair = make_pair();\n    // ----------\n}}\n"
+    );
+    std::fs::write(root.join(PATH), &base).unwrap();
     git(&["add", "."]);
     git(&["commit", "-qm", "base"]);
-    std::fs::write(root.join(PATH), JUDGED.replace("items[1]", "items[1] + 0")).unwrap();
+    std::fs::write(root.join(PATH), base.replace("items[1]", "items[1] + 0")).unwrap();
     let change_set = vee_git::capture(root, vee_git::ChangeScope::WorkingTree).unwrap();
 
     let mut findings = vec![
         claimed_in_base("medium", "  let first =   items[0];"),
         claimed_in_base("medium", "let second = items[1] + 0;"),
         claimed_in_base("medium", ""),
+        // A planted claim must not stand on a line any file has (#169).
+        claimed_in_base("medium", "}"),
+        claimed_in_base("medium", "// ----------"),
+        claimed_in_base("medium", "let total = items_len();"),
+        claimed_in_base("medium", "let pair = make_pair();"),
     ];
     verify_in_base_claims(root, &change_set, &mut findings);
     assert!(findings[0].known.is_some(), "a base line, whitespace aside");
     assert!(findings[1].known.is_none(), "a line only the change has");
     assert!(findings[2].known.is_none(), "an empty quote");
+    assert!(findings[3].known.is_none(), "a lone brace");
+    assert!(
+        findings[4].known.is_some(),
+        "eight characters with a letter or digit"
+    );
+    assert!(
+        findings[5].known.is_none(),
+        "a line the base has three times"
+    );
+    assert!(findings[6].known.is_some(), "a line the base has twice");
 }
 
 /// Listed and without a thread only when medium or lower and not blocking.

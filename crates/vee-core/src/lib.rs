@@ -1917,10 +1917,11 @@ mod tests {
         );
     }
 
-    /// A defect the base has too blocks only when it is high or critical,
-    /// after the severity floors (#169, part 4).
+    /// The reviewer reads the untrusted diff, so its claim that the base has
+    /// the defect too never changes the gate: a blocking finding blocks
+    /// whatever the claim says (#169, part 4).
     #[test]
-    fn a_defect_the_base_has_too_blocks_only_when_high_or_critical() {
+    fn an_in_base_claim_never_changes_the_gate() {
         let policy = Policy {
             block_severities: vec![Severity::Critical, Severity::High, Severity::Medium],
             minimum_confidence: 0,
@@ -1961,7 +1962,7 @@ mod tests {
             .map(String::as_str)
             .collect();
         assert!(
-            !blocking.iter().any(|id| id.contains("medium-in-base")),
+            blocking.iter().any(|id| id.contains("medium-in-base")),
             "{blocking:?}"
         );
         assert!(
