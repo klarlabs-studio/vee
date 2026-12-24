@@ -1437,6 +1437,7 @@ fn published_review<'a>(
         snapshot_id: &reviewed.snapshot_id,
         findings: &reviewed.findings,
         pull_request_threads: &settings.pull_request_threads,
+        carried_fixes: &reviewed.carried_fixes,
     }
 }
 

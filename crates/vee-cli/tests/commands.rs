@@ -1422,6 +1422,34 @@ fn a_push_keeps_findings_on_the_unchanged_parts_of_a_changed_file() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+    // The saved review records the fix, with the line and the quote that
+    // proved it (#194).
+    let json = |args: &[&str]| -> serde_json::Value {
+        let output = vee().args(args).current_dir(root).output().unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let fixes: Vec<serde_json::Value> = json(&["reviews", "list", "--output", "json"])["reviews"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|listed| {
+            let id = listed["review_id"].as_str().unwrap().to_owned();
+            json(&["reviews", "show", &id, "--output", "json"])["carried_fixes"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    assert_eq!(fixes.len(), 1, "{fixes:?}");
+    assert_eq!(fixes[0]["path"], "src/a.rs");
+    assert_eq!(fixes[0]["line"], 5);
+    assert_eq!(fixes[0]["quote"], "let seventh = 7;");
     std::fs::remove_file(&fixed_by).unwrap();
 
     // 3. A push that changes the carried hunk reviews it again, and the

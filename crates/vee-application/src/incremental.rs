@@ -168,19 +168,32 @@ pub(crate) fn in_ranges(ranges: &[(u32, u32)], line: u32) -> bool {
         .any(|(start, end)| (*start..=*end).contains(&line))
 }
 
-/// Whether a reviewer showed that a carried `finding` is fixed at the new
-/// head (#188): one of `verdicts` for it says `fixed` with a quote that Vee
-/// finds itself in `head`, on a line inside `changed` (the lines changed
-/// since the earlier review), and none says `present`. The quote needs
-/// substance: at least eight characters with a letter or digit, and found in
-/// the file fewer than three times. Anything else, including no answer,
-/// keeps the finding carried.
-pub(crate) fn shown_fixed(
+/// A carried finding a reviewer showed fixed, as the closed thread and the
+/// saved review name it (#194).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CarriedFix {
+    pub finding_id: String,
+    pub fingerprint: String,
+    pub path: String,
+    /// The head line of the quote Vee found among the changed lines.
+    pub line: u64,
+    /// The reviewer's quote, as given: untrusted text.
+    pub quote: String,
+}
+
+/// Where a reviewer showed a carried `finding` fixed at the new head (#188):
+/// one of `verdicts` for it says `fixed` with a quote that Vee finds itself
+/// in `head`, on a line inside `changed` (the lines changed since the
+/// earlier review), and none says `present`. The quote needs substance: at
+/// least eight characters with a letter or digit, and found in the file
+/// fewer than three times. `None` otherwise, including with no answer, so
+/// the finding stays carried. Returns the line and the quote.
+pub(crate) fn fixed_at(
     finding: &Finding,
     verdicts: &[vee_core::CarriedVerdict],
     head: &str,
     changed: &[(u64, u64)],
-) -> bool {
+) -> Option<(u64, String)> {
     let normalized = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let about: Vec<_> = verdicts
         .iter()
@@ -190,32 +203,44 @@ pub(crate) fn shown_fixed(
         .iter()
         .any(|verdict| verdict.verdict == vee_core::CarriedVerdictKind::Present)
     {
-        return false;
+        return None;
     }
-    about.iter().any(|verdict| {
-        let Some(quote) = verdict
+    about.iter().find_map(|verdict| {
+        let quote = verdict
             .quote
             .as_deref()
-            .filter(|_| verdict.verdict == vee_core::CarriedVerdictKind::Fixed)
-        else {
-            return false;
-        };
+            .filter(|_| verdict.verdict == vee_core::CarriedVerdictKind::Fixed)?;
         let wanted = normalized(quote);
         if wanted.chars().count() < 8 || !wanted.chars().any(char::is_alphanumeric) {
-            return false;
+            return None;
         }
         let at: Vec<u64> = (1u64..)
             .zip(head.lines())
             .filter(|(_, line)| normalized(line) == wanted)
             .map(|(number, _)| number)
             .collect();
-        (1..3).contains(&at.len())
-            && at.iter().any(|number| {
+        if !(1..3).contains(&at.len()) {
+            return None;
+        }
+        at.into_iter()
+            .find(|number| {
                 changed
                     .iter()
                     .any(|(start, end)| (*start..=*end).contains(number))
             })
+            .map(|number| (number, quote.to_owned()))
     })
+}
+
+/// Whether a reviewer showed a carried `finding` fixed; see [`fixed_at`].
+#[cfg(test)]
+pub(crate) fn shown_fixed(
+    finding: &Finding,
+    verdicts: &[vee_core::CarriedVerdict],
+    head: &str,
+    changed: &[(u64, u64)],
+) -> bool {
+    fixed_at(finding, verdicts, head, changed).is_some()
 }
 
 /// `changed` without the ranges that lie inside a carried range.
@@ -636,6 +661,16 @@ mod tests {
         assert!(
             shown(&[verdict("f-38", Fixed, Some(fix))]),
             "the #188 case closes"
+        );
+        assert_eq!(
+            fixed_at(
+                &finding,
+                &[verdict("f-38", Fixed, Some(fix))],
+                &head,
+                &changed
+            ),
+            Some((98, fix.to_owned())),
+            "the line and quote that proved it (#194)"
         );
         assert!(
             shown(&[verdict(

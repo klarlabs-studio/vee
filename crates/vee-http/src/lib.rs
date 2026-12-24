@@ -1735,6 +1735,7 @@ mod tests {
         dimension_finding.id = "FIND-DIMENSION".into();
         dimension_finding.fingerprint = "sha256:dimension-finding".into();
         let saved_review = vee_application::ReviewResult {
+            carried_fixes: Vec::new(),
             standards_digest: None,
             carried: None,
             model_runs: None,
@@ -2134,6 +2135,7 @@ mod tests {
         let change_set =
             vee_application::capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
         let review = ReviewResult {
+            carried_fixes: Vec::new(),
             standards_digest: None,
             carried: None,
             model_runs: None,
@@ -2327,6 +2329,7 @@ mod tests {
             sources: Vec::new(),
         };
         let review = ReviewResult {
+            carried_fixes: Vec::new(),
             standards_digest: None,
             carried: None,
             model_runs: None,
@@ -2435,6 +2438,7 @@ mod tests {
         let change_set =
             vee_application::capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
         let review = ReviewResult {
+            carried_fixes: Vec::new(),
             standards_digest: None,
             carried: None,
             model_runs: None,

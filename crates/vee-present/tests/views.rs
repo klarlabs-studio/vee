@@ -52,6 +52,7 @@ fn review(findings: Vec<Finding>, blocking: Vec<String>, complete: bool) -> Revi
     }
     gate.blocking_findings = blocking;
     ReviewResult {
+        carried_fixes: Vec::new(),
         standards_digest: None,
         carried: None,
         model_runs: None,
