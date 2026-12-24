@@ -2210,7 +2210,7 @@ impl vee_http::WebhookEventHandler for HostingWebhookReviewer {
                 snapshot_id: &review.snapshot_id,
                 findings: &review.findings,
                 pull_request_threads: &[],
-                carried_fixes: &[],
+                carried_fixes: &review.carried_fixes,
             },
             threads,
             |threads| {
