@@ -21,7 +21,6 @@ change configuration and output contracts.
   3,650 of 66,400 on mnemos#620 (whose request now holds the foreign key
   that deadlocked), nothing on two ordinary vee pull requests. Whether it
   finds more is not measured yet (#174).
-||||||| 4d44293
 - Three synthetic benchmark cases (`benchmarks/context-174`) of defects
   that need context the change does not touch: the table definitions
   behind a query (a foreign-key lock that deadlocks), the description of a
