@@ -1765,6 +1765,9 @@ pub fn run_review_with_provider_and_selection_context(
                     |finding| snapshot_code_anchor(root, &change_set, finding),
                 ) {
                     Ok(mut normalized) => {
+                        // A reviewer's word that the base has the defect too
+                        // stands only when its line is in the base (#169).
+                        crate::held_back::verify_in_base_claims(root, &change_set, &mut normalized);
                         if let Err(error) = validate_rule_attributions(
                             &mut normalized,
                             &applicable_rule_guidance,

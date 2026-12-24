@@ -8,6 +8,14 @@ change configuration and output contracts.
 
 ### Changes
 
+- A reviewer may say the base branch has the same defect: `known` with
+  kind `in_base` and the line of the base version that has it. Vee keeps
+  the claim only when that line is in the base version of the file, has at
+  least eight characters with a letter or digit, and occurs there fewer
+  than three times. The claim never changes the gate: it only lists a
+  finding of medium or lower that does not block in the summary, without a
+  thread; a blocking finding blocks and opens its thread whatever the
+  claim says. No model run measured it yet (#169).
 - Reviewers now get the pull request's own title and description, as
   untrusted text, and may mark a finding as a limit it states (`known`,
   kind `stated_limit`, with the words that state it; additive in
