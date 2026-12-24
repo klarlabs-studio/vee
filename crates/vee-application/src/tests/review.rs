@@ -3732,3 +3732,66 @@ fn a_review_runs_its_providers_with_the_pins_it_checked_at_start() {
         result.reviewer_outcomes
     );
 }
+
+/// A change to a tool's handler brings the tool's description from another
+/// file; a change that touches nothing a description names brings none, and
+/// its request has no such entry (#174).
+#[test]
+fn a_changed_tool_brings_its_description() {
+    let request = |change: &str| {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "vee@example.invalid"]);
+        git(&["config", "user.name", "Vee test"]);
+        std::fs::create_dir_all(root.join("tools")).unwrap();
+        std::fs::create_dir_all(root.join("handlers")).unwrap();
+        std::fs::write(
+            root.join("tools/definitions.py"),
+            "TOOLS = [\n    {\n        \"name\": \"search_notes\",\n        \"description\": \"Returns every matching note's title as a plain string.\",\n    },\n]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("handlers/search.py"),
+            "def search_notes(store, query):\n    return [note.title for note in store.search(query)]\n\n\ndef count_notes(store):\n    return len(store)\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("reviewer.md"), "Review changed behavior.\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "initial"]);
+        std::fs::write(root.join("handlers/search.py"), change).unwrap();
+        captured_review_request(root, "'handlers/**'").0
+    };
+    let entries = |request: &serde_json::Value| -> Vec<serde_json::Value> {
+        request["context_files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|file| file["context_role"] == "tool_descriptions")
+            .cloned()
+            .collect()
+    };
+
+    let changed_tool = request("def search_notes(store, query):\n    return [{\"id\": n.id} for n in store.search(query)]\n\n\ndef count_notes(store):\n    return len(store)\n");
+    let found = entries(&changed_tool);
+    assert_eq!(found.len(), 1, "{changed_tool:#}");
+    assert_eq!(found[0]["path"], "tools/definitions.py");
+    let excerpt = &found[0]["excerpts"][0];
+    assert!(excerpt["text"].as_str().unwrap().contains("plain string"));
+    assert_eq!(excerpt["names"], serde_json::json!(["search_notes"]));
+
+    let other = request("def search_notes(store, query):\n    return [note.title for note in store.search(query)]\n\n\ndef count_notes(store):\n    return len(list(store))\n");
+    assert!(entries(&other).is_empty(), "{other:#}");
+    assert!(!serde_json::to_string(&other)
+        .unwrap()
+        .contains("tool_descriptions"));
+}
