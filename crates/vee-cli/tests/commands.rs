@@ -1215,7 +1215,8 @@ fn a_push_reviews_only_the_files_it_changed_and_keeps_earlier_findings() {
 
 /// In a file a push changed again, the hunks that are the same keep their
 /// findings where they moved, and reviewers are pointed only at the rest
-/// (ADR 0036).
+/// (ADR 0036). Reviewers are asked about those findings in the same request,
+/// and one is dropped only when shown fixed on a changed line (#188).
 #[test]
 fn a_push_keeps_findings_on_the_unchanged_parts_of_a_changed_file() {
     use std::os::unix::fs::PermissionsExt;
@@ -1223,15 +1224,18 @@ fn a_push_keeps_findings_on_the_unchanged_parts_of_a_changed_file() {
     let log = outside.path().join("requests");
     std::fs::create_dir_all(&log).unwrap();
     let quiet = outside.path().join("quiet");
+    // Holds a quote: the reviewer then says the carried finding is fixed.
+    let fixed_by = outside.path().join("fixed-by");
     let provider = outside.path().join("provider");
     // Reports BUG_B on line 30 until `quiet` exists, so a finding seen after
     // that was carried, not found again.
     std::fs::write(
         &provider,
         format!(
-            "#!/bin/sh\ninput=$(cat)\nprintf '%s' \"$input\" > \"{log}/$(date +%s%N)-$$\"\nif [ -f '{quiet}' ]; then printf '%s' '{{\"schema_version\":1,\"findings\":[]}}'; exit 0; fi\ncase \"$input\" in\n  *BUG_B*) printf '%s' '{{\"schema_version\":1,\"findings\":[{{\"category\":\"correctness\",\"severity\":\"high\",\"confidence\":90,\"rationale\":\"b() drops the result.\",\"path\":\"src/a.rs\",\"line\":30}}]}}' ;;\n  *) printf '%s' '{{\"schema_version\":1,\"findings\":[]}}' ;;\nesac\n",
+            "#!/bin/sh\ninput=$(cat)\nprintf '%s' \"$input\" > \"{log}/$(date +%s%N)-$$\"\nif [ -f '{fixed_by}' ]; then id=$(printf '%s' \"$input\" | grep -o '\"id\":\"find_[^\"]*\"' | head -1 | cut -d'\"' -f4); printf '{{\"schema_version\":1,\"findings\":[],\"carried_verdicts\":[{{\"finding_id\":\"%s\",\"verdict\":\"fixed\",\"quote\":\"%s\"}}]}}' \"$id\" \"$(cat '{fixed_by}')\"; exit 0; fi\nif [ -f '{quiet}' ]; then printf '%s' '{{\"schema_version\":1,\"findings\":[]}}'; exit 0; fi\ncase \"$input\" in\n  *BUG_B*) printf '%s' '{{\"schema_version\":1,\"findings\":[{{\"category\":\"correctness\",\"severity\":\"high\",\"confidence\":90,\"rationale\":\"b() drops the result.\",\"path\":\"src/a.rs\",\"line\":30}}]}}' ;;\n  *) printf '%s' '{{\"schema_version\":1,\"findings\":[]}}' ;;\nesac\n",
             log = log.display(),
-            quiet = quiet.display()
+            quiet = quiet.display(),
+            fixed_by = fixed_by.display()
         ),
     )
     .unwrap();
@@ -1312,9 +1316,11 @@ fn a_push_keeps_findings_on_the_unchanged_parts_of_a_changed_file() {
             .output()
             .unwrap();
         let mut files = Vec::new();
+        let mut requests = Vec::new();
         for entry in std::fs::read_dir(&log).unwrap() {
             let request: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(entry.unwrap().path()).unwrap()).unwrap();
+            requests.push(request.clone());
             files.extend(
                 request["context_files"]
                     .as_array()
@@ -1324,7 +1330,7 @@ fn a_push_keeps_findings_on_the_unchanged_parts_of_a_changed_file() {
                     .cloned(),
             );
         }
-        (output, files)
+        (output, files, requests)
     };
     let summary = || {
         let state = state.lock().unwrap();
@@ -1337,7 +1343,7 @@ fn a_push_keeps_findings_on_the_unchanged_parts_of_a_changed_file() {
     };
 
     // 1. The first review blocks on line 30.
-    let (output, files) = run_ci(&first_head);
+    let (output, files, requests) = run_ci(&first_head);
     assert_eq!(
         output.status.code(),
         Some(1),
@@ -1346,6 +1352,19 @@ fn a_push_keeps_findings_on_the_unchanged_parts_of_a_changed_file() {
     );
     assert_eq!(files.len(), 1);
     assert!(files[0].get("carried_line_ranges").is_none());
+    // Without carried findings the request asks nothing more: no carried
+    // findings, and the output schema as before, which for a reviewer
+    // without web search is the published one without `sources` (#188).
+    assert!(files[0].get("carried_findings").is_none());
+    let mut published: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/provider-findings-v1.schema.json"
+    ))
+    .unwrap();
+    published["properties"]["findings"]["items"]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sources");
+    assert_eq!(requests[0]["output_schema"], published);
 
     // 2. A push edits line 5 again and inserts a line above line 30. The file
     //    is sent again, the hunk around the old line 30 (now 31) is marked as
@@ -1355,7 +1374,7 @@ fn a_push_keeps_findings_on_the_unchanged_parts_of_a_changed_file() {
         &[(5, "let second = 2;"), (30, "let b = BUG_B;")],
         true,
     ));
-    let (output, files) = run_ci(&second_head);
+    let (output, files, requests) = run_ci(&second_head);
     assert_eq!(
         output.status.code(),
         Some(1),
@@ -1380,15 +1399,39 @@ fn a_push_keeps_findings_on_the_unchanged_parts_of_a_changed_file() {
         text.contains("kept the parts that did not change"),
         "{text}"
     );
+    // The carried finding is asked about in the same request; with no answer
+    // it stays (#188).
+    assert_eq!(files[0]["carried_findings"].as_array().unwrap().len(), 1);
+    assert!(requests[0]["output_schema"]["properties"]["carried_verdicts"].is_object());
+
+    // #188: a push that changes only line 5 is answered `fixed`. A quote
+    // that is not in the file, or is on a line not changed since, keeps the
+    // finding blocking; a quote of the changed line drops it.
+    for (line_5, quote, code) in [
+        ("let fifth = 5;", "let nowhere = 0;", 1),
+        ("let sixth = 6;", "let line_20 = 20;", 1),
+        ("let seventh = 7;", "let seventh = 7;", 0),
+    ] {
+        std::fs::write(&fixed_by, quote).unwrap();
+        let head = commit(source(&[(5, line_5), (30, "let b = BUG_B;")], true));
+        let (output, _, _) = run_ci(&head);
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{quote}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    std::fs::remove_file(&fixed_by).unwrap();
 
     // 3. A push that changes the carried hunk reviews it again, and the
     //    hunk around line 5, now the same, is carried in turn. Nothing reports
     //    the bug now, so the review passes.
     let third_head = commit(source(
-        &[(5, "let second = 2;"), (30, "let b = fixed();")],
+        &[(5, "let seventh = 7;"), (30, "let b = fixed();")],
         true,
     ));
-    let (output, files) = run_ci(&third_head);
+    let (output, files, _) = run_ci(&third_head);
     assert_eq!(
         output.status.code(),
         Some(0),

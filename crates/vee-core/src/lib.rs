@@ -645,6 +645,39 @@ pub struct ProviderRuleAttribution {
 pub struct ProviderFindingsOutput {
     pub schema_version: u32,
     pub findings: Vec<ProviderFinding>,
+    /// The reviewer's answers about findings carried from an earlier review
+    /// (ADR 0036, #188). Asked only when a request lists carried findings.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub carried_verdicts: Vec<CarriedVerdict>,
+}
+
+/// A reviewer's answer about one finding an earlier review carried: still
+/// there at the new head, fixed, or unsure. Untrusted model output: Vee
+/// drops a carried finding only on `fixed` with a quote it verifies itself.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CarriedVerdict {
+    pub finding_id: String,
+    pub verdict: CarriedVerdictKind,
+    /// For `fixed`: a line of the new head's changed lines that fixes it,
+    /// copied exactly.
+    #[serde(default)]
+    pub quote: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CarriedVerdictKind {
+    Present,
+    Fixed,
+    Unsure,
+}
+
+/// The carried verdicts of provider output, or none when it does not parse.
+pub fn parse_carried_verdicts(bytes: &[u8]) -> Vec<CarriedVerdict> {
+    serde_json::from_slice::<ProviderFindingsOutput>(bytes)
+        .map(|output| output.carried_verdicts)
+        .unwrap_or_default()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -2662,6 +2695,19 @@ mod tests {
         assert!(findings.iter().any(|finding| finding.known.is_none()));
         let unknown = br#"{"schema_version":1,"findings":[{"category":"correctness","severity":"low","confidence":80,"rationale":"x","path":"src.rs","line":1,"known":{"kind":"waived","quote":"anything at all"}}]}"#;
         assert!(parse_provider_findings(unknown, dir.path()).is_err());
+    }
+
+    /// Answers about carried findings parse apart from the findings, and an
+    /// unknown verdict makes the output invalid (#188).
+    #[test]
+    fn carried_verdicts_parse_apart_from_the_findings() {
+        let bytes = br#"{"schema_version":1,"findings":[],"carried_verdicts":[{"finding_id":"find_1","verdict":"fixed","quote":"x = 1;"},{"finding_id":"find_2","verdict":"unsure"}]}"#;
+        let verdicts = parse_carried_verdicts(bytes);
+        assert_eq!(verdicts.len(), 2);
+        assert_eq!(verdicts[0].verdict, CarriedVerdictKind::Fixed);
+        assert_eq!(verdicts[1].quote, None);
+        assert!(parse_carried_verdicts(br#"{"schema_version":1,"findings":[]}"#).is_empty());
+        assert!(parse_carried_verdicts(br#"{"schema_version":1,"findings":[],"carried_verdicts":[{"finding_id":"a","verdict":"gone"}]}"#).is_empty());
     }
 
     #[test]
