@@ -664,6 +664,15 @@ fn captured_provider_request(
     provider: &str,
     include: &str,
 ) -> (ProviderRequest, ChangeSet) {
+    captured_provider_request_under(
+        root,
+        &format!("version: 1\nproviders:\n  p: {provider}\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    include: [{include}]\npolicy:\n  on_incomplete: block\n"),
+    )
+}
+
+/// The request one reviewer gets under the whole `.vee.yaml` given, over the
+/// working-tree change in `root`, without calling the provider.
+fn captured_provider_request_under(root: &Path, yaml: &str) -> (ProviderRequest, ChangeSet) {
     use std::sync::{Arc, Mutex};
 
     struct CapturingProvider(Arc<Mutex<Option<ProviderRequest>>>);
@@ -684,11 +693,7 @@ fn captured_provider_request(
     }
 
     let config_path = root.join(".vee.yaml");
-    std::fs::write(
-        &config_path,
-        format!("version: 1\nproviders:\n  p: {provider}\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    include: [{include}]\npolicy:\n  on_incomplete: block\n"),
-    )
-    .unwrap();
+    std::fs::write(&config_path, yaml).unwrap();
     let config = RepositoryConfig::load(&config_path).unwrap();
     let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
     let captured = Arc::new(Mutex::new(None));
@@ -3795,4 +3800,68 @@ fn sql_in_the_changed_lines_brings_its_table_definitions() {
     assert!(!serde_json::to_string(&without_sql)
         .unwrap()
         .contains("table_definitions"));
+}
+
+/// The project's `review.exclude` and a reviewer's own `exclude` keep a
+/// schema file out of the request: not its definitions, not its path, not
+/// the names of its tables (#174).
+#[test]
+fn an_excluded_schema_file_sends_nothing() {
+    let request = |yaml: &str| {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "vee@example.invalid"]);
+        git(&["config", "user.name", "Vee test"]);
+        std::fs::create_dir_all(root.join("private")).unwrap();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(
+            root.join("private/dump.sql"),
+            "CREATE TABLE secret_ledger (\n    id BIGINT PRIMARY KEY\n);\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("app/ledger.py"), "def noop():\n    pass\n").unwrap();
+        std::fs::write(root.join("reviewer.md"), "Review changed behavior.\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "initial"]);
+        std::fs::write(
+            root.join("app/ledger.py"),
+            "def fee(conn):\n    conn.execute(\"INSERT INTO secret_ledger (id) VALUES (1)\")\n",
+        )
+        .unwrap();
+        serde_json::to_string(
+            &serde_json::from_slice::<serde_json::Value>(
+                &captured_provider_request_under(root, yaml).0.stdin,
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let reviewer = "providers:\n  p: { kind: cli, executable: unused }\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n";
+    let sent = request(&format!("version: 1\n{reviewer}"));
+    assert!(
+        sent.contains("private/dump.sql"),
+        "without exclude it is sent: {sent}"
+    );
+    for yaml in [
+        format!("version: 1\nreview:\n  exclude: ['private/**']\n{reviewer}"),
+        format!("version: 1\n{reviewer}    exclude: ['private/**']\n"),
+    ] {
+        let sent = request(&yaml);
+        assert!(!sent.contains("table_definitions"), "{yaml}: {sent}");
+        assert!(!sent.contains("private/dump.sql"), "{yaml}: {sent}");
+        assert!(
+            !sent.contains("CREATE TABLE secret_ledger"),
+            "{yaml}: {sent}"
+        );
+    }
 }
