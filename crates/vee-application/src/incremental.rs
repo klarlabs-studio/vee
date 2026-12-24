@@ -558,6 +558,57 @@ mod tests {
         assert!(change_hunks(None, Some(b"new\n")).unwrap().is_empty());
     }
 
+    /// Vee #188: a push fixed a finding elsewhere in the same file. The
+    /// finding's hunk is the same as before, but the file changed, so its
+    /// findings are judged again and none is carried.
+    #[test]
+    fn a_changed_file_carries_no_finding_from_its_unchanged_hunks() {
+        let base = lines(60, &[], None);
+        let first = lines(60, &[(5, "first edit"), (40, "kept edit")], None);
+        // The next push edits line 5 again and inserts a line above the
+        // other hunk, moving it down by one; the hunk itself is the same.
+        let second = lines(60, &[(5, "second edit"), (40, "kept edit")], Some(10));
+        let mut earlier = record(vec![at("a.rs", 5), at("a.rs", 40)]);
+        earlier.record.files = BTreeMap::from([(
+            "a.rs".into(),
+            ReviewedFile {
+                base: Some("a0".into()),
+                head: Some("a1".into()),
+                hunks: change_hunks(Some(&base), Some(&first)).unwrap(),
+            },
+        )]);
+        let mut current = BTreeMap::from([(
+            "a.rs".into(),
+            ReviewedFile {
+                base: Some("a0".into()),
+                head: Some("a2".into()),
+                hunks: change_hunks(Some(&base), Some(&second)).unwrap(),
+            },
+        )]);
+        // Nothing is the same, so nothing is carried: the file is reviewed
+        // again whole, and a thread closes only if that review no longer
+        // reports its finding.
+        assert!(carry(&earlier, &current, "c", None, &["correctness".into()]).is_none());
+
+        // Another file whose change is the same still carries its findings.
+        let mut other = at("b.rs", 3);
+        other.id = "f-b".into();
+        earlier.record.findings.push(other);
+        let same = ReviewedFile {
+            base: Some("b0".into()),
+            head: Some("b1".into()),
+            hunks: Vec::new(),
+        };
+        earlier.record.files.insert("b.rs".into(), same.clone());
+        current.insert("b.rs".into(), same);
+        let carry = carry(&earlier, &current, "c", None, &["correctness".into()]).unwrap();
+        assert_eq!(carry.paths, BTreeSet::from(["b.rs".to_owned()]));
+        assert!(carry.lines.is_empty());
+        assert_eq!(carry.findings.len(), 1);
+        assert_eq!(carry.findings[0].path.as_deref(), Some("b.rs"));
+        assert!(carry.summary.partial_paths.is_empty());
+    }
+
     #[test]
     fn unchanged_hunks_of_a_changed_file_keep_their_findings_where_they_moved() {
         let base = lines(60, &[], None);
