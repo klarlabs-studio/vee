@@ -551,6 +551,7 @@ def main() -> int:
             assert rejected.returncode == 2 and "control" in rejected.stderr, rejected.stderr
         check_displayed_finding_scoring(runner_api)
         check_ghostline_regression_cases(runner_api, corpus_schema)
+        check_context_cases(runner_api, corpus_schema)
         print("historical review benchmark acceptance passed: displayed findings scored as distinct valid, duplicate and false positive under the review's own gate, pinned Ghostline cases kept out of holdout, strict recall preserved, digest-recorded trusted verification overlays distinguished from source snapshots, buggy/fix verification profiles compared, conflicting overlays marked incomplete, resumed runs reuse only reviews from identical inputs, control cases count false blocks without affecting recall, wrong-location diagnostics reported, trusted instructions overlaid, and hostile config, hooks, filters, traversal, and symlink targets rejected")
     return 0
 
@@ -608,6 +609,54 @@ def check_displayed_finding_scoring(runner_api: dict) -> None:
         "duplicate_findings": 1,
         "false_positive_findings": 3, "blocking_false_positive_findings": 1,
     }, aggregate
+
+
+# Each synthetic case of #174: the labeled file, and a file the defect can
+# only be seen with, which the case's commit leaves unchanged.
+CONTEXT_CASES = {
+    "context-sql-foreign-key-deadlock": ("app/ledger.py", "migrations/001_schema.sql"),
+    "context-tool-description-drift": ("handlers/search.py", "tools/definitions.py"),
+    "context-merged-duplicates": ("app/search.py", "app/remote.py"),
+}
+
+
+def check_context_cases(runner_api: dict, corpus_schema: dict) -> None:
+    """The synthetic #174 cases: a defect seen only with context the change does not touch."""
+    source = pathlib.Path(__file__).resolve().parents[2] / "benchmarks/context-174"
+    manifest = json.loads((source / "manifest.json").read_text(encoding="utf-8"))
+    jsonschema.validate(manifest, corpus_schema)
+    cases = {case["id"]: case for case in manifest["cases"]}
+    assert sorted(cases) == sorted(CONTEXT_CASES), sorted(cases)
+    assert all(case.get("split") == "development" and case.get("regression_only") is True for case in cases.values())
+    with tempfile.TemporaryDirectory(prefix="vee-context-174-") as temporary:
+        root = pathlib.Path(temporary).resolve() / "context-174"
+        shutil.copytree(source, root, ignore=shutil.ignore_patterns("checkouts"))
+        # The build is deterministic, so the pinned commits are rebuilt exactly.
+        subprocess.run(["sh", str(root / "build.sh")], check=True, capture_output=True)
+        corpus = runner_api["load_corpus"](root / "manifest.json", root)
+        assert len(corpus["cases"]) == len(CONTEXT_CASES)
+        for case_id, (labeled, context) in CONTEXT_CASES.items():
+            case = cases[case_id]
+            repository = root / case["repository"]
+            commit = case["commit"]
+            parents = git(repository, "rev-list", "--parents", "-n", "1", commit).split()
+            assert len(parents) == 2, f"{case_id}: the reviewed commit must have one parent"
+            changed = git(repository, "diff", "--name-only", f"{commit}^", commit).split()
+            assert changed == [labeled], f"{case_id}: {changed}"
+            assert git(repository, "cat-file", "-e", f"{commit}:{context}") == "", f"{case_id}: {context} missing"
+            label_bytes = (root / case["labels"]).read_bytes()
+            assert case["labels_digest"] == "sha256:" + hashlib.sha256(label_bytes).hexdigest(), f"{case_id}: stale labels_digest"
+            hunks = git(repository, "diff", "-U0", f"{commit}^", commit)
+            added: set[int] = set()
+            for line in hunks.splitlines():
+                if line.startswith("@@"):
+                    head = line.split("+", 1)[1].split(" ", 1)[0]
+                    start, _, count = head.partition(",")
+                    added.update(range(int(start), int(start) + int(count or "1")))
+            for label in json.loads(label_bytes)["labels"]:
+                assert label["path"] == labeled, label
+                lines = set(range(label["start_line"], label["end_line"] + 1))
+                assert lines <= added, f"{case_id}: label {label['id']} covers lines the commit did not change"
 
 
 def check_ghostline_regression_cases(runner_api: dict, corpus_schema: dict) -> None:

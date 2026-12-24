@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "labels": [
+    {
+      "id": "merged-results-cite-duplicates",
+      "path": "app/search.py",
+      "start_line": 16,
+      "end_line": 17,
+      "category": "correctness",
+      "rationale": "search_everywhere concatenates local and shared results without removing duplicates. The shared index mirrors every synced local note under the same ID (app/remote.py), so a synced note is cited twice and counted twice in total. The answer needs the question whether both inputs can contain the same item, which only the remote client's description settles."
+    }
+  ]
+}
