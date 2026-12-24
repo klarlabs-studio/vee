@@ -8,6 +8,14 @@ change configuration and output contracts.
 
 ### Changes
 
+- When the changed lines of a file name tables in SQL, reviewers get the
+  tables' `CREATE TABLE` and `ALTER TABLE` statements from the snapshot's
+  other `.sql` files, as excerpts, at most 8 KiB per review. A foreign
+  key, an index or a constraint behind a changed query decides locks and
+  results, and it is rarely in the changed lines. A change that names no
+  defined table sends nothing more. On the synthetic deadlock case this
+  adds about 320 input tokens; on two ordinary vee pull requests,
+  nothing. Whether it finds more is not measured yet (#174).
 - A reviewer may say the base branch has the same defect: `known` with
   kind `in_base` and the line of the base version that has it. Vee keeps
   the claim only when that line is in the base version of the file, has at

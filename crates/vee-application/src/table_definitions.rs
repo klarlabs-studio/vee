@@ -42,9 +42,34 @@ pub(crate) struct TableDefinition {
 /// The tables named in SQL on the given 1-based inclusive `lines` of `text`,
 /// lowercased and without schema or quotes.
 pub(crate) fn named_tables(text: &str, lines: &[(u64, u64)]) -> BTreeSet<String> {
-    // Red first (#174): not built yet.
-    let _ = (text, lines);
-    BTreeSet::new()
+    let mut tables = BTreeSet::new();
+    for (number, line) in (1u64..).zip(text.lines()) {
+        if !lines
+            .iter()
+            .any(|(start, end)| (*start..=*end).contains(&number))
+        {
+            continue;
+        }
+        let lower = line.to_lowercase();
+        if !STATEMENT_MARKERS
+            .iter()
+            .any(|marker| lower.contains(marker))
+        {
+            continue;
+        }
+        let words: Vec<&str> = lower
+            .split(|c: char| c.is_whitespace() || c == '(' || c == ',' || c == ';')
+            .filter(|word| !word.is_empty())
+            .collect();
+        for pair in words.windows(2) {
+            if TABLE_KEYWORDS.contains(&pair[0]) {
+                if let Some(table) = table_name(pair[1]) {
+                    tables.insert(table);
+                }
+            }
+        }
+    }
+    tables
 }
 
 /// A table name from one word: the last part of a qualified name, without
