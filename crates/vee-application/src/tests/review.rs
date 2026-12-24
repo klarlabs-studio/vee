@@ -665,6 +665,15 @@ fn captured_provider_request(
     provider: &str,
     include: &str,
 ) -> (ProviderRequest, ChangeSet) {
+    captured_provider_request_under(
+        root,
+        &format!("version: 1\nproviders:\n  p: {provider}\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    include: [{include}]\npolicy:\n  on_incomplete: block\n"),
+    )
+}
+
+/// The request one reviewer gets under the whole `.vee.yaml` given, over the
+/// working-tree change in `root`, without calling the provider.
+fn captured_provider_request_under(root: &Path, yaml: &str) -> (ProviderRequest, ChangeSet) {
     use std::sync::{Arc, Mutex};
 
     struct CapturingProvider(Arc<Mutex<Option<ProviderRequest>>>);
@@ -685,11 +694,7 @@ fn captured_provider_request(
     }
 
     let config_path = root.join(".vee.yaml");
-    std::fs::write(
-        &config_path,
-        format!("version: 1\nproviders:\n  p: {provider}\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    include: [{include}]\npolicy:\n  on_incomplete: block\n"),
-    )
-    .unwrap();
+    std::fs::write(&config_path, yaml).unwrap();
     let config = RepositoryConfig::load(&config_path).unwrap();
     let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
     let captured = Arc::new(Mutex::new(None));
@@ -3732,4 +3737,134 @@ fn a_review_runs_its_providers_with_the_pins_it_checked_at_start() {
         "{:?}",
         result.reviewer_outcomes
     );
+}
+
+/// A change to a tool's handler brings the tool's description from another
+/// file; a change that touches nothing a description names brings none, and
+/// its request has no such entry (#174).
+#[test]
+fn a_changed_tool_brings_its_description() {
+    let request = |change: &str| {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "vee@example.invalid"]);
+        git(&["config", "user.name", "Vee test"]);
+        std::fs::create_dir_all(root.join("tools")).unwrap();
+        std::fs::create_dir_all(root.join("handlers")).unwrap();
+        std::fs::write(
+            root.join("tools/definitions.py"),
+            "TOOLS = [\n    {\n        \"name\": \"search_notes\",\n        \"description\": \"Returns every matching note's title as a plain string.\",\n    },\n]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("handlers/search.py"),
+            "def search_notes(store, query):\n    return [note.title for note in store.search(query)]\n\n\ndef count_notes(store):\n    return len(store)\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("reviewer.md"), "Review changed behavior.\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "initial"]);
+        std::fs::write(root.join("handlers/search.py"), change).unwrap();
+        captured_review_request(root, "'handlers/**'").0
+    };
+    let entries = |request: &serde_json::Value| -> Vec<serde_json::Value> {
+        request["context_files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|file| file["context_role"] == "tool_descriptions")
+            .cloned()
+            .collect()
+    };
+
+    let changed_tool = request("def search_notes(store, query):\n    return [{\"id\": n.id} for n in store.search(query)]\n\n\ndef count_notes(store):\n    return len(store)\n");
+    let found = entries(&changed_tool);
+    assert_eq!(found.len(), 1, "{changed_tool:#}");
+    assert_eq!(found[0]["path"], "tools/definitions.py");
+    let excerpt = &found[0]["excerpts"][0];
+    assert!(excerpt["text"].as_str().unwrap().contains("plain string"));
+    assert_eq!(excerpt["names"], serde_json::json!(["search_notes"]));
+
+    let other = request("def search_notes(store, query):\n    return [note.title for note in store.search(query)]\n\n\ndef count_notes(store):\n    return len(list(store))\n");
+    assert!(entries(&other).is_empty(), "{other:#}");
+    assert!(!serde_json::to_string(&other)
+        .unwrap()
+        .contains("tool_descriptions"));
+}
+
+/// Descriptions come from any unchanged file the project does not exclude,
+/// even outside its `review.include`; `review.exclude` and a reviewer's own
+/// `exclude` keep a file out, path and text (#174).
+#[test]
+fn tool_descriptions_follow_exclude_not_include() {
+    let request = |yaml: &str| {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "vee@example.invalid"]);
+        git(&["config", "user.name", "Vee test"]);
+        std::fs::create_dir_all(root.join("tools")).unwrap();
+        std::fs::create_dir_all(root.join("handlers")).unwrap();
+        std::fs::write(
+            root.join("tools/definitions.py"),
+            "TOOLS = [\n    {\n        \"name\": \"search_notes\",\n        \"description\": \"Returns every matching note's title as a plain string.\",\n    },\n]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("handlers/search.py"),
+            "def search_notes(store, query):\n    return [note.title for note in store.search(query)]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("reviewer.md"), "Review changed behavior.\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "initial"]);
+        std::fs::write(
+            root.join("handlers/search.py"),
+            "def search_notes(store, query):\n    return [{\"id\": n.id} for n in store.search(query)]\n",
+        )
+        .unwrap();
+        serde_json::to_string(
+            &serde_json::from_slice::<serde_json::Value>(
+                &captured_provider_request_under(root, yaml).0.stdin,
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let reviewer = "providers:\n  p: { kind: cli, executable: unused }\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n";
+    let included = request(&format!(
+        "version: 1\nreview:\n  include: ['handlers/**']\n{reviewer}"
+    ));
+    assert!(
+        included.contains("tools/definitions.py"),
+        "include does not limit context: {included}"
+    );
+    for yaml in [
+        format!("version: 1\nreview:\n  exclude: ['tools/**']\n{reviewer}"),
+        format!("version: 1\n{reviewer}    exclude: ['tools/**']\n"),
+    ] {
+        let sent = request(&yaml);
+        assert!(!sent.contains("tool_descriptions"), "{yaml}: {sent}");
+        assert!(!sent.contains("tools/definitions.py"), "{yaml}: {sent}");
+        assert!(!sent.contains("plain string"), "{yaml}: {sent}");
+    }
 }

@@ -244,6 +244,7 @@ pub fn build_resolved_hosting_threads(
     pull_request: &PullRequestRef,
     review_id: &str,
     snapshot_id: &str,
+    carried_fixes: &[crate::incremental::CarriedFix],
 ) -> Vec<ReviewThread> {
     records
         .iter()
@@ -263,14 +264,21 @@ pub fn build_resolved_hosting_threads(
                 path: path.to_owned(),
                 line: u64::from(line),
                 side: DiffSide::New,
-                body: format!(
-                    "**Resolved finding**\n\n{}\n\nVee finding `{}` · previously reviewed snapshot `{}`",
-                    crate::posted_text::neutralize(
-                        record.status_reason.as_deref().unwrap_or("Marked resolved locally")
+                // A finding a reviewer showed fixed names the line (#194).
+                body: match carried_fixes
+                    .iter()
+                    .find(|fix| fix.fingerprint == finding.fingerprint)
+                {
+                    Some(fix) => shown_fixed_body(fix, snapshot_id),
+                    None => format!(
+                        "**Resolved finding**\n\n{}\n\nVee finding `{}` · previously reviewed snapshot `{}`",
+                        crate::posted_text::neutralize(
+                            record.status_reason.as_deref().unwrap_or("Marked resolved locally")
+                        ),
+                        finding.id,
+                        snapshot_id
                     ),
-                    finding.id,
-                    snapshot_id
-                ),
+                },
                 resolution: ThreadResolution::Resolved,
                 snapshot_id: snapshot_id.to_owned(),
                 idempotency_key: format!("{review_id}:{}:resolved", finding.fingerprint),
@@ -505,20 +513,24 @@ fn resolved_body(review: &PublishedReview<'_>, fingerprint: &str) -> String {
         .iter()
         .find(|fix| fix.fingerprint == fingerprint)
     {
-        Some(fix) => {
-            let quote: String = fix.quote.chars().take(MAX_QUOTED_FIX_CHARS).collect();
-            format!(
-                "**Resolved finding**\n\nShown fixed at the reviewed head by {}: {}\n\nA reviewer quoted this line, and Vee found it among the lines changed since the earlier review. Reopen the thread if it does not fix the finding.\n\nSnapshot `{}`",
-                crate::posted_text::code_span(&format!("{}:{}", fix.path, fix.line)),
-                crate::posted_text::code_span(&quote),
-                review.snapshot_id
-            )
-        }
+        Some(fix) => shown_fixed_body(fix, review.snapshot_id),
         None => format!(
             "**Resolved finding**\n\nVee no longer reports this finding at the reviewed head.\n\nSnapshot `{}`",
             review.snapshot_id
         ),
     }
+}
+
+/// The closing text of a thread whose finding a reviewer showed fixed: the
+/// file, the line and the bounded quote, each in a safe code span (#194).
+fn shown_fixed_body(fix: &crate::incremental::CarriedFix, snapshot_id: &str) -> String {
+    let quote: String = fix.quote.chars().take(MAX_QUOTED_FIX_CHARS).collect();
+    format!(
+        "**Resolved finding**\n\nShown fixed at the reviewed head by {}: {}\n\nA reviewer quoted this line, and Vee found it among the lines changed since the earlier review. Reopen the thread if it does not fix the finding.\n\nSnapshot `{}`",
+        crate::posted_text::code_span(&format!("{}:{}", fix.path, fix.line)),
+        crate::posted_text::code_span(&quote),
+        snapshot_id
+    )
 }
 
 /// What a publication reports back to the thread ledger.
@@ -573,6 +585,7 @@ where
         pull_request,
         review.review_id,
         review.snapshot_id,
+        review.carried_fixes,
     ));
     let from_pull_request = resolve_unreported_pull_request_threads(review, pull_request, &threads);
     threads.extend(from_pull_request);
@@ -972,6 +985,7 @@ mod tests {
                 &pull_request(),
                 "review",
                 "s",
+                &[],
             );
             let body = &threads[0].body;
             assert_eq!(live_quick_action(body), None, "{spelling:?} -> {body:?}");
@@ -1199,10 +1213,52 @@ mod tests {
             &pull_request(),
             "review-after-restart",
             "sha256:next-snapshot",
+            &[],
         );
         assert_eq!(resolved.len(), 1);
         assert_eq!(resolved[0].fingerprint, "sha256:new");
         assert_eq!(resolved[0].resolution, ThreadResolution::Resolved);
+    }
+
+    /// #194: a thread closed through the local ledger names the line a
+    /// reviewer showed fixed it, like one closed from the pull request; any
+    /// other keeps its reason.
+    #[test]
+    fn a_ledger_closure_names_the_line_that_fixed_it() {
+        let mut fixed = record("fixed", FindingStatus::Resolved);
+        fixed.status_reason = Some("No longer reported".into());
+        let other = record("other", FindingStatus::Resolved);
+        let fixes = [crate::incremental::CarriedFix {
+            finding_id: fixed.finding.id.clone(),
+            fingerprint: fixed.finding.fingerprint.clone(),
+            path: "src/kind.go".into(),
+            line: 98,
+            quote: "case KindAdded: return \"added\" // @alice".into(),
+        }];
+        let threads = build_resolved_hosting_threads(
+            &[fixed, other],
+            &BTreeSet::new(),
+            &BTreeSet::from(["sha256:fixed".to_owned(), "sha256:other".to_owned()]),
+            &pull_request(),
+            "review",
+            "snap",
+            &fixes,
+        );
+        let body = |fingerprint: &str| {
+            threads
+                .iter()
+                .find(|thread| thread.fingerprint == fingerprint)
+                .unwrap()
+                .body
+                .clone()
+        };
+        let named = body("sha256:fixed");
+        assert!(
+            named.contains("Shown fixed at the reviewed head by `src/kind.go:98`"),
+            "{named}"
+        );
+        assert!(!named.contains("@alice"), "{named}");
+        assert!(!body("sha256:other").contains("Shown fixed"));
     }
 
     #[test]
@@ -1219,6 +1275,7 @@ mod tests {
             &pull_request(),
             "review-2",
             "sha256:snapshot",
+            &[],
         );
         assert_eq!(threads.len(), 1);
         assert_eq!(threads[0].fingerprint, "sha256:resolved");
