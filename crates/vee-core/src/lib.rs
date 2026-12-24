@@ -474,6 +474,23 @@ pub struct Finding {
     /// Not part of the finding's identity.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub restated_fingerprints: Vec<String>,
+    /// The reviewer's claim that the finding is already known (#169), such
+    /// as a limit the pull request's text names. A claim from model output
+    /// about untrusted text: it may move a finding of medium or lower that
+    /// does not block to its own list, and never anything else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known: Option<KnownFinding>,
+}
+
+/// Why a reviewer says a finding is already known (#169).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum KnownFinding {
+    /// The pull request's title or description names this as a limit.
+    StatedLimit {
+        /// The words of the pull request's text that name it, quoted.
+        quote: String,
+    },
 }
 
 /// Replace lines `line..=end_line` of the finding's file with `replacement`.
@@ -600,6 +617,9 @@ pub struct ProviderFinding {
     /// Web pages the finding relies on (ADR 0054); filtered on normalization.
     #[serde(default)]
     pub sources: Vec<String>,
+    /// The reviewer's claim that the finding is already known (#169).
+    #[serde(default)]
+    pub known: Option<KnownFinding>,
 }
 
 /// Untrusted replacement text from a reviewer for the finding's lines.
@@ -977,6 +997,7 @@ where
         .findings
         .into_iter()
         .map(|finding| Finding {
+            known: finding.known,
             restated_fingerprints: Vec::new(),
             id: String::new(),
             fingerprint: String::new(),
@@ -1474,6 +1495,7 @@ mod tests {
 
     fn finding(id: &str, severity: Severity, confidence: Option<u8>) -> Finding {
         Finding {
+            known: None,
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: id.into(),
@@ -2623,6 +2645,23 @@ mod tests {
         assert!(findings[0].id.starts_with("find_"));
         assert_ne!(findings[0].fingerprint, "");
         assert_eq!(findings[0].provenance, "model_inference");
+    }
+
+    /// A reviewer's `known` claim is carried through, and an unknown kind is
+    /// refused like any other field outside the contract (#169).
+    #[test]
+    fn provider_output_carries_a_stated_limit_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("src.rs"), "fn f() {}\n").unwrap();
+        let bytes = br#"{"schema_version":1,"findings":[{"category":"correctness","severity":"medium","confidence":80,"rationale":"panics on one item","path":"src.rs","line":1,"known":{"kind":"stated_limit","quote":"a one-item slice panics"}},{"category":"correctness","severity":"low","confidence":80,"rationale":"other","path":"src.rs","line":1,"known":null}]}"#;
+        let findings = parse_provider_findings(bytes, dir.path()).unwrap();
+        assert!(findings.iter().any(|finding| finding.known
+            == Some(KnownFinding::StatedLimit {
+                quote: "a one-item slice panics".into()
+            })));
+        assert!(findings.iter().any(|finding| finding.known.is_none()));
+        let unknown = br#"{"schema_version":1,"findings":[{"category":"correctness","severity":"low","confidence":80,"rationale":"x","path":"src.rs","line":1,"known":{"kind":"waived","quote":"anything at all"}}]}"#;
+        assert!(parse_provider_findings(unknown, dir.path()).is_err());
     }
 
     #[test]
