@@ -97,9 +97,50 @@ pub(crate) fn description_blocks(
     symbols: &BTreeSet<String>,
     skip: &[(u64, u64)],
 ) -> Vec<DescriptionExcerpt> {
-    // Red first (#174 b): not built yet.
-    let _ = (path, text, symbols, skip, MARKERS, ABOVE, BELOW);
-    Vec::new()
+    let lines: Vec<&str> = text.lines().collect();
+    let mut blocks: Vec<DescriptionExcerpt> = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let number = index as u64 + 1;
+        if !MARKERS.iter().any(|marker| line.contains(marker))
+            || skip
+                .iter()
+                .any(|(start, end)| (*start..=*end).contains(&number))
+        {
+            continue;
+        }
+        let (start, end) = (
+            index.saturating_sub(ABOVE),
+            (index + BELOW).min(lines.len() - 1),
+        );
+        let window = lines[start..=end].join("\n");
+        let named: Vec<String> = symbols
+            .iter()
+            .filter(|symbol| names(&window, symbol))
+            .cloned()
+            .collect();
+        if named.is_empty() {
+            continue;
+        }
+        match blocks.last_mut() {
+            Some(last) if last.end_line >= start => {
+                last.end_line = end + 1;
+                last.text = lines[last.start_line - 1..=end].join("\n");
+                for name in named {
+                    if !last.names.contains(&name) {
+                        last.names.push(name);
+                    }
+                }
+            }
+            _ => blocks.push(DescriptionExcerpt {
+                path: path.to_owned(),
+                start_line: start + 1,
+                end_line: end + 1,
+                text: window,
+                names: named,
+            }),
+        }
+    }
+    blocks
 }
 
 /// The blocks to send, in the given order (the changed files' first), within

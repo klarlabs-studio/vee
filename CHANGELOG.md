@@ -8,6 +8,17 @@ change configuration and output contracts.
 
 ### Changes
 
+- When a change touches a declaration that a tool's, command's or
+  endpoint's description names (its handler, its result type, or a tool of
+  that name), reviewers get that description, with a few lines around it,
+  and a note asking whether it still says what happens: agents read the
+  description, not the code. At most 6 KiB per review; a change that
+  touches nothing a description names sends nothing more. Without a
+  model: on mnemos#622 as it was reviewed, the request now holds
+  `recall_at_time`'s description, which no longer described its result
+  (about 2,900 of 137,500 input tokens); about 320 on the synthetic tool
+  case, none on the other two cases or on mnemos#620, about 1,100 and 330
+  on vee #187 and #190. Whether it finds more is not measured yet (#174).
 - Three synthetic benchmark cases (`benchmarks/context-174`) of defects
   that need context the change does not touch: the table definitions
   behind a query (a foreign-key lock that deadlocks), the description of a
