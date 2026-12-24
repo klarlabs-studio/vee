@@ -37,6 +37,7 @@ pub(crate) struct TableDefinition {
     pub start_line: usize,
     pub end_line: usize,
     pub text: String,
+    pub references: Option<String>,
 }
 
 /// The tables named in SQL on the given 1-based inclusive `lines` of `text`,
@@ -113,6 +114,7 @@ pub(crate) fn definitions(
                         start_line: index + 1,
                         end_line: end + 1,
                         text: lines[index..=end].join("\n"),
+                        references: None,
                     });
                     index = end + 1;
                 }
@@ -121,6 +123,15 @@ pub(crate) fn definitions(
         }
     }
     found
+}
+
+/// Red first (#174 review): a) as it was, under the new name.
+pub(crate) fn definitions_for(
+    _changed: &str,
+    schema_files: &[(String, String)],
+    tables: &BTreeSet<String>,
+) -> Vec<TableDefinition> {
+    definitions(schema_files, tables)
 }
 
 /// The table a `CREATE TABLE` or `ALTER TABLE` line defines.

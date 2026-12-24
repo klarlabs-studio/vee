@@ -1369,6 +1369,7 @@ pub fn run_review_with_provider_and_selection_context(
                     .iter()
                     .map(|excerpt| serde_json::json!({
                         "table": excerpt.table,
+                        "references": excerpt.references,
                         "start_line": excerpt.start_line,
                         "end_line": excerpt.end_line,
                         "text": excerpt.text,
