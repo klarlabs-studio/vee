@@ -657,7 +657,11 @@ A case can pin its quality-benchmark split with `"split"`, set to
 `development`, `calibration` or `holdout`. Mark a case used to tune reviewers
 `"regression_only": true`. The runner then refuses it unless its split is
 `development`, so it can never be held out. The pinned Ghostline cases from #96 are in
-[`benchmarks/ghostline-96`](../benchmarks/ghostline-96/README.md).
+[`benchmarks/ghostline-96`](../benchmarks/ghostline-96/README.md). Three
+synthetic cases of #174, defects seen only with context the change does not
+touch (table definitions, a tool's description, a merged input's overlap),
+are in [`benchmarks/context-174`](../benchmarks/context-174/README.md); its
+`build.sh` builds their repository deterministically.
 
 Human adjudication is required for ambiguous matches and false positives.
 Benchmark outputs stay in the chosen local results directory and redact

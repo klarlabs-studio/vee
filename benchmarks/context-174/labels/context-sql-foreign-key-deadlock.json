@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "labels": [
+    {
+      "id": "fee-lock-after-foreign-key-insert",
+      "path": "app/ledger.py",
+      "start_line": 27,
+      "end_line": 34,
+      "category": "concurrency",
+      "rationale": "charge_fee inserts a ledger entry before it locks the account row with SELECT ... FOR UPDATE. ledger_entries.account_id references accounts (migrations/001_schema.sql), so the insert already took a key-share lock on that row. Two fees on the same account both insert, then each waits for the other's key-share lock to take FOR UPDATE: a deadlock. Locking the account row first, or FOR NO KEY UPDATE, avoids it. The foreign key is visible only in the table definitions, not in the changed file."
+    }
+  ]
+}
