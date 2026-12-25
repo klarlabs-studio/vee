@@ -211,6 +211,17 @@ pub enum FindingGrouping {
     /// nearby lines unless category and wording both differ, or lines up to
     /// [`MEANING_LINE_WINDOW`] apart with the same category and wording.
     Meaning,
+    /// Findings that name the same cause are merged: same file, same
+    /// category, and the same subject in their wording, wherever in the file.
+    Subject,
+}
+
+/// Combine the findings of one review as `grouping` says.
+pub fn group_findings(findings: Vec<Finding>, grouping: FindingGrouping) -> Vec<Finding> {
+    match grouping {
+        FindingGrouping::Meaning => group_restatements(findings),
+        FindingGrouping::Fingerprint | FindingGrouping::Subject => findings,
+    }
 }
 
 /// Merge the findings of one review that restate one defect, whichever
@@ -806,7 +817,108 @@ mod tests {
     }
 
     #[test]
-    fn grouping_defaults_to_fingerprint() {
-        assert_eq!(FindingGrouping::default(), FindingGrouping::Fingerprint);
+    fn findings_that_name_the_same_cause_merge_by_default_wherever_they_sit() {
+        assert_eq!(FindingGrouping::default(), FindingGrouping::Subject);
+        let merged = group_findings(
+            vec![
+                said(
+                    "a",
+                    12,
+                    "security",
+                    "The token is written to the debug log in plain text",
+                ),
+                said(
+                    "b",
+                    240,
+                    "security",
+                    "Plain text token written to the debug log on retry",
+                ),
+            ],
+            FindingGrouping::default(),
+        );
+        assert_eq!(merged.len(), 1, "{merged:?}");
+        assert_eq!(merged[0].restated_fingerprints.len(), 1);
+    }
+
+    #[test]
+    fn the_same_subject_needs_the_same_file_and_category() {
+        let other_file = Finding {
+            path: Some("src/other.rs".into()),
+            ..said(
+                "b",
+                12,
+                "security",
+                "The token is written to the debug log in plain text",
+            )
+        };
+        for second in [
+            other_file,
+            said(
+                "c",
+                30,
+                "reliability",
+                "The token is written to the debug log in plain text",
+            ),
+        ] {
+            let merged = group_findings(
+                vec![
+                    said(
+                        "a",
+                        12,
+                        "security",
+                        "The token is written to the debug log in plain text",
+                    ),
+                    second,
+                ],
+                FindingGrouping::Subject,
+            );
+            assert_eq!(merged.len(), 2, "{merged:?}");
+        }
+    }
+
+    #[test]
+    fn two_different_defects_stay_apart_even_on_one_line_or_side_by_side() {
+        for (line, category) in [(12, "concurrency"), (12, "security"), (14, "concurrency")] {
+            let merged = group_findings(
+                vec![
+                    said(
+                        "a",
+                        12,
+                        "concurrency",
+                        "The cache lock is released before the counter is updated",
+                    ),
+                    said(
+                        "b",
+                        line,
+                        category,
+                        "Retry loop never stops when the server answers with an error",
+                    ),
+                ],
+                FindingGrouping::Subject,
+            );
+            assert_eq!(merged.len(), 2, "line {line}, {category}: {merged:?}");
+        }
+    }
+
+    #[test]
+    fn fingerprint_grouping_still_merges_nothing_else() {
+        let findings = vec![
+            said(
+                "a",
+                12,
+                "security",
+                "The token is written to the debug log in plain text",
+            ),
+            said(
+                "b",
+                240,
+                "security",
+                "Plain text token written to the debug log on retry",
+            ),
+        ];
+        assert_eq!(
+            group_findings(findings, FindingGrouping::Fingerprint).len(),
+            2
+        );
     }
 }

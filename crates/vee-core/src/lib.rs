@@ -10,8 +10,8 @@ pub mod sampling;
 pub use lifecycle::{ActorName, FindingStatusChange, Reason, RuleApprovalStatus};
 pub use packs::{PackReference, PolicyPack};
 pub use sampling::{
-    group_restatements, merge_sampled_findings, merge_sampled_findings_by, FindingGrouping,
-    SampleAgreement, SampleGrouping,
+    group_findings, group_restatements, merge_sampled_findings, merge_sampled_findings_by,
+    FindingGrouping, SampleAgreement, SampleGrouping,
 };
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -4006,8 +4006,15 @@ policy_profiles:
         let unset = load("").unwrap();
         assert_eq!(
             unset.review.finding_grouping.unwrap_or_default(),
-            FindingGrouping::Fingerprint
+            FindingGrouping::Subject
         );
+        for (written, grouping) in [
+            ("subject", FindingGrouping::Subject),
+            ("fingerprint", FindingGrouping::Fingerprint),
+        ] {
+            let config = load(&format!("review:\n  finding_grouping: {written}\n")).unwrap();
+            assert_eq!(config.review.finding_grouping, Some(grouping));
+        }
         // unset adds nothing to the serialized config, so config digests do not change
         assert!(!serde_json::to_string(&unset.review)
             .unwrap()
