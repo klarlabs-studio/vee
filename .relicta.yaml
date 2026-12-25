@@ -1,0 +1,43 @@
+# relicta prepares releases: the version plan, notes drawn from the commits, and
+# the approval record. It never tags, pushes or publishes. The
+# release itself is described in docs/release.md.
+#
+# Checked with relicta 4.3.1. Every setting that could act on the outside world,
+# or on a tracked file, is off.
+versioning:
+  strategy: conventional
+  tag_prefix: v
+  bump_from: tag
+  # Off: the release tag is annotated and signed, made with git by hand.
+  # relicta cannot sign.
+  git_tag: false
+  git_sign: false
+  # Off: pushing a v* tag starts a public release.
+  git_push: false
+
+changelog:
+  # Empty: CHANGELOG.md is written by hand. With a file named here, relicta
+  # inserts a section of its own.
+  file: ""
+  format: keep-a-changelog
+  group_by: type
+  include_commit_hash: true
+  repository_url: https://github.com/klarlabs-studio/vee
+  exclude: [chore, ci, docs, style, test]
+
+ai:
+  # No model: notes come from the commit subjects, and nothing needs a key.
+  enabled: false
+
+plugins:
+  # Off: release.yml publishes the release from the signed tag.
+  - name: github
+    enabled: false
+
+workflow:
+  allowed_branches: [main]
+  require_approval: true
+  require_clean_working_tree: true
+  require_up_to_date: true
+  # Off: relicta commits nothing.
+  auto_commit_changelog: false

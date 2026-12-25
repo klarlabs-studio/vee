@@ -6,6 +6,10 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Documentation
+
+- The README says how to keep a script or test away from the real user configuration: `VEE_CONFIG`, because `XDG_CONFIG_HOME` goes before `HOME` where it is set. (#204)
+
 ### Changes
 
 - Findings of one review that name the same cause now merge by default (`review.finding_grouping: subject`): same file, same category and at least 40% shared wording between rationales of at least 8 meaningful words, wherever they sit in the file. Two different defects on one line stay apart. On saved reviews with judged findings, this merged 10 of 38 duplicates and no distinct real finding; `meaning` merged 7 and joined 15 distinct real findings, so it stays opt-in. `review.finding_grouping: fingerprint` keeps the former behavior ([ADR 0080](docs/adr/0080-findings-that-name-the-same-cause-merge.md)).
