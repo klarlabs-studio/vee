@@ -137,16 +137,14 @@ jobs:
         run: rustup component add rust-analyzer
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Check formatting
-        run: cargo fmt --all -- --check
+        shell: bash
+        run: scripts/rust-checks.sh fmt
       - name: Run workspace tests
-        # The language-service acceptance tests start bounded compiler servers
-        # (gopls, rust-analyzer, and tsserver). Running tests concurrently can
-        # starve those servers on smaller hosted runners and make semantic
-        # impact results time out nondeterministically.
         # Fail, rather than skip, language-server fixtures whose server is missing.
         env:
           VEE_TEST_REQUIRE_LANGUAGE_SERVERS: '1'
-        run: cargo test --workspace --locked --no-fail-fast -- --test-threads=1
+        shell: bash
+        run: scripts/rust-checks.sh test
       - name: Verify project-aware TypeScript impact
         run: cargo test -p vee-application typescript_project_references_resolve_aliases_without_same_name_false_edges --locked
       - name: Install CLI from workspace
@@ -173,4 +171,5 @@ jobs:
         if: runner.os != 'Windows'
         run: python scripts/acceptance/historical_review_benchmark.py vee
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        shell: bash
+        run: scripts/rust-checks.sh clippy
