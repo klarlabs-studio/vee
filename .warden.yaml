@@ -1,0 +1,20 @@
+# warden gate — https://github.com/klarlabs-studio/warden
+#
+# The checks CI runs, before a commit and before a push. Install the hooks once
+# per clone with `warden init --hooks`. The commands come from the script CI
+# uses, so both check the same thing.
+commands:
+  fmt: "scripts/rust-checks.sh fmt"
+  lint: "scripts/rust-checks.sh clippy"
+  test: "scripts/rust-checks.sh test"
+  # Only findings this change adds, and that .nox/baseline.json does not hold,
+  # stop a push.
+  security-scan: "nox scan . -severity-threshold high"
+steps:
+  # credentials runs first and in both: a secret in a commit cannot be taken
+  # back by the next one.
+  pre_commit: [credentials, fmt]
+  pre_push: [credentials, fmt, lint, security-scan, test]
+security_scan:
+  # Where the nox version is kept, not a second copy of it.
+  pin_file: klarlabs-studio/.github/.github/workflows/nox.yml@main
