@@ -2170,9 +2170,8 @@ pub fn run_review_with_provider_and_selection_context(
         }))
         .collect::<Vec<_>>();
     let mut findings = deduplicate_findings(policy_findings.clone());
-    if config.review.finding_grouping.unwrap_or_default() == vee_core::FindingGrouping::Meaning {
-        findings = vee_core::group_restatements(findings);
-    }
+    findings =
+        vee_core::group_findings(findings, config.review.finding_grouping.unwrap_or_default());
     let mut reviewer_outcomes = reviewer_outcomes.into_iter().flatten().collect::<Vec<_>>();
     let mut invalid_source_locations = Vec::new();
     for outcome in &mut reviewer_outcomes {

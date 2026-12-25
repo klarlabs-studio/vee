@@ -116,7 +116,7 @@
           },
           "restated_fingerprints": {
             "type": "array",
-            "description": "Fingerprints of other findings of this review that restated this one and were merged into it (review.finding_grouping: meaning). Absent when none were.",
+            "description": "Fingerprints of other findings of this review that restated this one and were merged into it (review.finding_grouping: subject, the default, or meaning). Absent when none were.",
             "items": {
               "type": "string"
             }

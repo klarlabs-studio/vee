@@ -536,7 +536,8 @@ pub struct Finding {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
     /// Fingerprints of other findings of the same review that restated this
-    /// one and were merged into it (`review.finding_grouping: meaning`).
+    /// one and were merged into it (`review.finding_grouping`: `subject`, the
+    /// default, or `meaning`).
     /// Not part of the finding's identity.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub restated_fingerprints: Vec<String>,
