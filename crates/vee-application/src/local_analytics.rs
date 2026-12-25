@@ -503,7 +503,7 @@ pub fn build(root: &Path, store: &dyn Repositories) -> Result<LocalAnalytics, St
         finding_drilldown_complete: finding_drilldown_total <= MAX_ANALYTICS_FINDING_DRILLDOWN,
         explicit_feedback_by_label,
         agent_feedback_by_label,
-        feedback_note: "Counts reflect explicit human labels only; they are not calibrated acceptance or accuracy rates.",
+        feedback_note: "explicit_feedback_by_label counts the labels people gave, agent_feedback_by_label those agents gave; they are counts, not calibrated acceptance or accuracy rates.",
         verification_run_count,
         verification_history_complete: verification_run_count <= MAX_ANALYTICS_VERIFICATION_RUNS,
         verification_runs: verification_records
@@ -632,6 +632,28 @@ mod next_action_tests {
     /// A reviewer that was not asked (`no_changed_files`, `carried`) started
     /// no provider run: it is neither a measured nor an unmeasured run, and
     /// neither a priced nor an unpriced one.
+    /// The note says which counts are whose (#165).
+    #[test]
+    fn the_feedback_note_says_whose_labels_each_count_holds() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join(".vee.yaml"), "version: 1\n").unwrap();
+        let store =
+            vee_store_sqlite::ReviewStore::open(&directory.path().join("vee.sqlite")).unwrap();
+        let analytics = build(directory.path(), &store).unwrap();
+        for part in [
+            "explicit_feedback_by_label",
+            "people",
+            "agent_feedback_by_label",
+            "agents",
+        ] {
+            assert!(
+                analytics.feedback_note.contains(part),
+                "{part}: {}",
+                analytics.feedback_note
+            );
+        }
+    }
+
     #[test]
     fn reviewers_that_were_not_asked_are_not_counted_as_runs() {
         let directory = tempfile::tempdir().unwrap();

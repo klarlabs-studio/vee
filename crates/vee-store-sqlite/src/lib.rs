@@ -559,6 +559,19 @@ fn rebuild_feedback_for_sources(connection: &mut rusqlite::Connection) -> Result
         CREATE INDEX IF NOT EXISTS idx_finding_feedback_snapshot ON finding_feedback(snapshot_id);",
     )
     .map_err(|error| error.to_string())?;
+    // Every label still has its finding; otherwise nothing changes.
+    let orphans: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_foreign_key_check('finding_feedback')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if orphans > 0 {
+        return Err(format!(
+            "schema 16: {orphans} finding feedback rows fail their foreign key check (their finding is gone); the store is unchanged"
+        ));
+    }
     tx.pragma_update(None, "user_version", 16u32)
         .map_err(|error| error.to_string())?;
     tx.commit().map_err(|error| error.to_string())?;
@@ -3372,6 +3385,49 @@ mod tests {
         assert!(
             error.contains(&format!("entry {}", MAX_FEEDBACK_BATCH + 1)),
             "{error}"
+        );
+    }
+
+    /// A row the rebuild would leave without its finding stops the step:
+    /// the store stays as it was, at version 15 (#165).
+    #[test]
+    fn the_feedback_rebuild_rolls_back_when_a_label_has_no_finding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orphan.sqlite");
+        drop(ReviewStore::open(&path).unwrap());
+        let legacy = rusqlite::Connection::open(&path).unwrap();
+        legacy
+            .execute_batch(
+                "ALTER TABLE finding_feedback DROP COLUMN duplicate_of;
+                 ALTER TABLE finding_feedback DROP COLUMN source;
+                 PRAGMA foreign_keys=OFF;
+                 INSERT INTO finding_feedback(feedback_id,finding_id,snapshot_id,label,reason,reviewer,payload,created_at)
+                 VALUES ('f1','no-such-finding','snap-1','confirmed','Seen','Ada','{}','2026-12-01 10:00:00');
+                 PRAGMA user_version=15;",
+            )
+            .unwrap();
+        drop(legacy);
+        let error = match ReviewStore::open(&path) {
+            Ok(_) => panic!("a label without its finding must stop the rebuild"),
+            Err(error) => error,
+        };
+        assert!(error.contains("foreign key"), "{error}");
+        let after = rusqlite::Connection::open(&path).unwrap();
+        let version: u32 = after
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 15);
+        let rows: u32 = after
+            .query_row("SELECT COUNT(*) FROM finding_feedback", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 1);
+        assert!(
+            after
+                .prepare("SELECT source FROM finding_feedback")
+                .is_err(),
+            "the old table is untouched"
         );
     }
 

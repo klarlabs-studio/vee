@@ -228,3 +228,29 @@ fn a_batch_stores_every_label_or_none_and_names_the_bad_entry() {
         .iter()
         .all(|label| label["source"] == "agent"));
 }
+
+/// The document says it too: `duplicate_of` comes with `duplicate` and
+/// with no other label.
+#[test]
+fn the_feedback_schema_ties_duplicate_of_to_the_duplicate_label() {
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/finding-feedback-v1.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let label = |label: &str, duplicate_of: Option<&str>| {
+        let mut document = serde_json::json!({
+            "schema_version": 1, "feedback_id": "f", "finding_id": "a", "snapshot_id": "s",
+            "label": label, "reason": "r", "reviewer": "dev", "source": "person",
+            "created_at": "2026-12-25 10:00:00"
+        });
+        if let Some(other) = duplicate_of {
+            document["duplicate_of"] = other.into();
+        }
+        validator.is_valid(&document)
+    };
+    assert!(label("duplicate", Some("b")));
+    assert!(!label("duplicate", None));
+    assert!(!label("confirmed", Some("b")));
+    assert!(label("confirmed", None));
+}

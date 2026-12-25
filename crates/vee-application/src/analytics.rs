@@ -23,7 +23,8 @@ pub struct QualityAnalytics {
     /// These are observed event counts, not complete CI test-run denominators.
     pub test_diagnostics_by_profile: BTreeMap<String, BTreeMap<String, usize>>,
     pub test_diagnostics_limitations: Vec<String>,
-    /// Explicit human feedback labels; these are counts, not quality-rate estimates.
+    /// The labels people gave; agents' are in `agent_feedback_by_label`.
+    /// These are counts, not quality-rate estimates.
     pub reviewed_feedback_by_label: BTreeMap<String, usize>,
     /// Labels agents gave (#165), kept out of the counts above.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

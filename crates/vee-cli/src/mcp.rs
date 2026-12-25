@@ -226,7 +226,7 @@ struct ExternalReviewFeedbackInput {
     /// Finding category the comment concerns (for example correctness or security).
     category: String,
     /// Human judgment of the comment.
-    label: FeedbackLabelInput,
+    label: ExternalFeedbackLabelInput,
     /// Why the label applies (1 to 4000 characters).
     reason: String,
     /// Name of the human who made the judgment (1 to 200 characters).
@@ -274,6 +274,28 @@ struct RecordFindingFeedbackInput {
     /// With label `duplicate`: the finding this one repeats.
     #[serde(default)]
     duplicate_of: Option<String>,
+}
+
+/// The labels imported feedback takes: archived comments are judged, not
+/// deduplicated or triaged.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ExternalFeedbackLabelInput {
+    Confirmed,
+    FalsePositive,
+    Actionable,
+    NotActionable,
+}
+
+impl From<ExternalFeedbackLabelInput> for FindingFeedbackLabel {
+    fn from(value: ExternalFeedbackLabelInput) -> Self {
+        match value {
+            ExternalFeedbackLabelInput::Confirmed => FindingFeedbackLabel::Confirmed,
+            ExternalFeedbackLabelInput::FalsePositive => FindingFeedbackLabel::FalsePositive,
+            ExternalFeedbackLabelInput::Actionable => FindingFeedbackLabel::Actionable,
+            ExternalFeedbackLabelInput::NotActionable => FindingFeedbackLabel::NotActionable,
+        }
+    }
 }
 
 /// Who gave a label, as declared.
