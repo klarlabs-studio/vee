@@ -4,6 +4,8 @@ Vee installs from release binaries, a container image, or a source checkout. A c
 
 ## Before tagging a version
 
+For the version and a first draft of the notes, run `relicta plan`, then `relicta bump`, `relicta notes` and `relicta approve` on an up-to-date main. It does not continue a prerelease series (after 0.2.0-alpha.7 it proposes 0.3.0), so choose an alpha's version by hand. relicta changes no tracked file and makes no tag; `relicta publish` only closes the run, although it prints "published"; `relicta cancel` ends the run. Its state is in `.relicta/`, which Git ignores.
+
 1. Confirm the intended workspace version and update `Cargo.lock` with the workspace manifests.
 2. Regenerate the UI bundle with `cd web && npm ci && npm run build`; commit `web/dist` with its source changes.
 3. Run `python3 scripts/verify-clean-build.py` from the repository root with Rust stable, Git, Node.js/npm, and the Playwright Chromium browser available. It stages the current source tree in a temporary directory without `.git`, `.vee`, `target`, or `node_modules`, runs `npm ci`, rebuilds and verifies generated UI assets, runs all browser workflows, checks formatting and strict workspace Clippy, runs the locked Rust workspace tests and build, installs the CLI into a temporary prefix, and checks the installed executable.

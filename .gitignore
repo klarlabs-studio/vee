@@ -1,4 +1,5 @@
 target/
+.relicta/
 node_modules/
 .vee/*
 !.vee/reviewers/
