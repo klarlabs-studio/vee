@@ -28,6 +28,18 @@ const SAME_MEANING: f64 = 0.5;
 /// Rationale word overlap below which two reports say different things.
 const DIFFERENT_MEANING: f64 = 0.15;
 
+/// Shared wording from which two findings in one file and category name the
+/// same subject. On judged reviews, 0.4 merged findings judged duplicates
+/// and joined no two findings judged distinct real defects; 0.35 already
+/// joined one such pair.
+const SAME_SUBJECT: f64 = 0.4;
+
+/// Words that carry meaning a rationale needs before its wording can say
+/// that two findings share a subject: "the first bug drops a result" and
+/// "the second bug drops a result" share most of their few words and are
+/// two defects. Judged rationales had at least 18 such words.
+const SUBJECT_MIN_WORDS: usize = 8;
+
 /// The largest number of samples a reviewer may request.
 pub const MAX_REVIEWER_SAMPLES: u32 = 5;
 
@@ -204,13 +216,30 @@ fn same_meaning_distance(left: &Finding, right: &Finding) -> Option<u32> {
 #[serde(rename_all = "snake_case")]
 pub enum FindingGrouping {
     /// Only findings with the same fingerprint are merged.
-    #[default]
     Fingerprint,
     /// Findings that restate one defect are merged too, by the rule
     /// [`SampleGrouping::Meaning`] uses across samples: same file, and
     /// nearby lines unless category and wording both differ, or lines up to
     /// [`MEANING_LINE_WINDOW`] apart with the same category and wording.
     Meaning,
+    /// Findings that name the same cause are merged: same file, same
+    /// category, and at least [`SAME_SUBJECT`] shared wording between
+    /// rationales of at least [`SUBJECT_MIN_WORDS`] words, wherever in the
+    /// file. Nearness alone never merges: two different defects on one
+    /// line stay two findings.
+    #[default]
+    Subject,
+}
+
+/// Combine the findings of one review as `grouping` says.
+pub fn group_findings(findings: Vec<Finding>, grouping: FindingGrouping) -> Vec<Finding> {
+    match grouping {
+        FindingGrouping::Fingerprint => findings,
+        FindingGrouping::Meaning => group_by(findings, |left, right| {
+            same_meaning_distance(left, right).is_some()
+        }),
+        FindingGrouping::Subject => group_by(findings, same_subject),
+    }
 }
 
 /// Merge the findings of one review that restate one defect, whichever
@@ -226,6 +255,24 @@ pub enum FindingGrouping {
 /// gives the group its sample agreement. The output is ordered by
 /// fingerprint, like [`merge_sampled_findings`].
 pub fn group_restatements(findings: Vec<Finding>) -> Vec<Finding> {
+    group_findings(findings, FindingGrouping::Meaning)
+}
+
+/// Whether two findings name the same cause: the same fingerprint, or the
+/// same file and category with at least [`SAME_SUBJECT`] shared wording.
+fn same_subject(left: &Finding, right: &Finding) -> bool {
+    left.fingerprint == right.fingerprint
+        || (left.path.is_some()
+            && left.path == right.path
+            && left.category.eq_ignore_ascii_case(&right.category)
+            && rationale_words(&left.rationale).len() >= SUBJECT_MIN_WORDS
+            && rationale_words(&right.rationale).len() >= SUBJECT_MIN_WORDS
+            && rationale_similarity(&left.rationale, &right.rationale) >= SAME_SUBJECT)
+}
+
+/// Merge the findings that `same` links, transitively; see
+/// [`group_restatements`] for how a group is merged and ordered.
+fn group_by(findings: Vec<Finding>, same: impl Fn(&Finding, &Finding) -> bool) -> Vec<Finding> {
     let mut parent: Vec<usize> = (0..findings.len()).collect();
     fn root(parent: &mut [usize], mut index: usize) -> usize {
         while parent[index] != index {
@@ -236,7 +283,7 @@ pub fn group_restatements(findings: Vec<Finding>) -> Vec<Finding> {
     }
     for left in 0..findings.len() {
         for right in left + 1..findings.len() {
-            if same_meaning_distance(&findings[left], &findings[right]).is_some() {
+            if same(&findings[left], &findings[right]) {
                 let (left_root, right_root) = (root(&mut parent, left), root(&mut parent, right));
                 parent[left_root.max(right_root)] = left_root.min(right_root);
             }
@@ -806,7 +853,120 @@ mod tests {
     }
 
     #[test]
-    fn grouping_defaults_to_fingerprint() {
-        assert_eq!(FindingGrouping::default(), FindingGrouping::Fingerprint);
+    fn findings_that_name_the_same_cause_merge_by_default_wherever_they_sit() {
+        assert_eq!(FindingGrouping::default(), FindingGrouping::Subject);
+        let merged = group_findings(
+            vec![
+                said(
+                    "a",
+                    12,
+                    "security",
+                    "The access token is written to the debug log in plain text whenever the upload request fails",
+                ),
+                said(
+                    "b",
+                    240,
+                    "security",
+                    "Plain text access token written to the debug log after a failed upload request is retried",
+                ),
+            ],
+            FindingGrouping::default(),
+        );
+        assert_eq!(merged.len(), 1, "{merged:?}");
+        assert_eq!(merged[0].restated_fingerprints.len(), 1);
+    }
+
+    #[test]
+    fn the_same_subject_needs_the_same_file_and_category() {
+        let other_file = Finding {
+            path: Some("src/other.rs".into()),
+            ..said(
+                "b",
+                12,
+                "security",
+                "The access token is written to the debug log in plain text whenever the upload request fails",
+            )
+        };
+        for second in [
+            other_file,
+            said(
+                "c",
+                30,
+                "reliability",
+                "The access token is written to the debug log in plain text whenever the upload request fails",
+            ),
+        ] {
+            let merged = group_findings(
+                vec![
+                    said(
+                        "a",
+                        12,
+                        "security",
+                        "The access token is written to the debug log in plain text whenever the upload request fails",
+                    ),
+                    second,
+                ],
+                FindingGrouping::Subject,
+            );
+            assert_eq!(merged.len(), 2, "{merged:?}");
+        }
+    }
+
+    #[test]
+    fn two_different_defects_stay_apart_even_on_one_line_or_side_by_side() {
+        for (line, category) in [(12, "concurrency"), (12, "security"), (14, "concurrency")] {
+            let merged = group_findings(
+                vec![
+                    said(
+                        "a",
+                        12,
+                        "concurrency",
+                        "The cache lock is released before the shared counter is updated, so concurrent writers lose increments",
+                    ),
+                    said(
+                        "b",
+                        line,
+                        category,
+                        "The retry loop never stops when the server keeps answering with an error status, exhausting the worker pool",
+                    ),
+                ],
+                FindingGrouping::Subject,
+            );
+            assert_eq!(merged.len(), 2, "line {line}, {category}: {merged:?}");
+        }
+    }
+
+    #[test]
+    fn short_rationales_that_differ_in_one_word_stay_apart() {
+        let merged = group_findings(
+            vec![
+                said("a", 1, "correctness", "The first bug drops a result."),
+                said("b", 2, "correctness", "The second bug drops a result."),
+            ],
+            FindingGrouping::Subject,
+        );
+        assert_eq!(merged.len(), 2, "{merged:?}");
+    }
+
+    #[test]
+    fn fingerprint_grouping_still_merges_nothing_else() {
+        let findings = vec![
+            said(
+                "a",
+                12,
+                "security",
+                "The access token is written to the debug log in plain text whenever the upload request fails",
+            ),
+            said(
+                "b",
+                240,
+                "security",
+                "Plain text access token written to the debug log after a failed upload request is retried",
+            ),
+        ];
+        assert_eq!(
+            group_findings(findings, FindingGrouping::Fingerprint).len(),
+            2
+        );
     }
 }
