@@ -20,7 +20,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
+          # Pinned: a new Rust release brings new clippy lints, which would
+          # turn main red by themselves. Move it up in its own pull request.
+          toolchain: 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install cargo-audit
         run: cargo install cargo-audit --version 0.23.0 --locked
@@ -127,7 +129,9 @@ jobs:
           test -f "$(npm root --global)/typescript/lib/tsserver.js"
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
+          # Pinned: a new Rust release brings new clippy lints, which would
+          # turn main red by themselves. Move it up in its own pull request.
+          toolchain: 1.100.1
           components: clippy, rustfmt
       - name: Install rust-analyzer for Rust impact acceptance
         run: rustup component add rust-analyzer

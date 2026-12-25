@@ -9,7 +9,8 @@
 
 # The web UI is prebuilt in web/dist and compiled into the binary, so only Rust
 # is needed to build from source.
-FROM rust:1-bookworm AS source-build
+# Pinned like CI (.github/workflows/ci.yml); move both together.
+FROM rust:1.100.1-bookworm AS source-build
 WORKDIR /src
 COPY . .
 RUN cargo build --release --locked --bin vee
