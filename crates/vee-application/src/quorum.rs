@@ -188,7 +188,13 @@ pub fn calibrate(
     records: &[FindingRecord],
     feedback: &[FindingFeedback],
 ) -> QuorumCalibration {
-    let labels = latest_labels(feedback);
+    // Only labels that count, whoever the caller is (#165).
+    let counted: Vec<FindingFeedback> = feedback
+        .iter()
+        .filter(|label| label.counts_for_learning())
+        .cloned()
+        .collect();
+    let labels = latest_labels(&counted);
     let reviewers = config
         .reviewers
         .iter()

@@ -10994,12 +10994,24 @@ fn mcp_tools_declare_titles_safety_annotations_and_documented_inputs() {
         ["critical", "high", "medium", "low", "info"]
     );
     assert_eq!(
-        enum_values("record_finding_feedback", "label"),
+        enum_values("record_external_review_feedback", "label"),
         [
             "confirmed",
             "false_positive",
             "actionable",
             "not_actionable"
+        ],
+        "imported feedback keeps its four labels"
+    );
+    assert_eq!(
+        enum_values("record_finding_feedback", "label"),
+        [
+            "confirmed",
+            "false_positive",
+            "actionable",
+            "not_actionable",
+            "duplicate",
+            "not_worth_changing"
         ]
     );
 }

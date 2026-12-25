@@ -980,32 +980,73 @@ pub struct FeedbackRequest<'a> {
     pub snapshot_id: &'a str,
     pub label: FindingFeedbackLabel,
     pub reason: &'a str,
+    /// The person's or the agent's name.
     pub reviewer: &'a str,
+    /// Whether a person or an agent gives the label, as declared (#165).
+    pub source: vee_core::FeedbackSource,
+    /// The finding a `duplicate` label says this one repeats.
+    pub duplicate_of: Option<&'a str>,
 }
 
 pub fn record_finding_feedback(
     workspace: &Workspace,
     request: FeedbackRequest<'_>,
 ) -> Result<FindingFeedback> {
-    let reason = Reason::new(request.reason).map_err(usage_failure)?;
-    let reviewer = ActorName::new("reviewer", request.reviewer).map_err(usage_failure)?;
+    record_finding_feedback_batch(workspace, &[request])?
+        .pop()
+        .ok_or_else(|| anyhow::anyhow!("no feedback was stored"))
+}
+
+/// Store several labels together, or none: an invalid entry is named by its
+/// position and finding (#165).
+pub fn record_finding_feedback_batch(
+    workspace: &Workspace,
+    requests: &[FeedbackRequest<'_>],
+) -> Result<Vec<FindingFeedback>> {
+    let mut entries = Vec::with_capacity(requests.len());
+    for (index, request) in requests.iter().enumerate() {
+        let named = |error: String| {
+            if requests.len() == 1 {
+                usage_failure(error)
+            } else {
+                usage_failure(format!(
+                    "entry {} (finding {}): {error}",
+                    index + 1,
+                    request.finding_id
+                ))
+            }
+        };
+        entries.push(vee_core::NewFindingFeedback {
+            finding_id: request.finding_id.to_owned(),
+            snapshot_id: request.snapshot_id.to_owned(),
+            label: request.label,
+            reason: Reason::new(request.reason).map_err(named)?,
+            reviewer: ActorName::new(
+                match request.source {
+                    vee_core::FeedbackSource::Person => "reviewer",
+                    vee_core::FeedbackSource::Agent => "agent",
+                },
+                request.reviewer,
+            )
+            .map_err(named)?,
+            source: request.source,
+            duplicate_of: request.duplicate_of.map(str::to_owned),
+        });
+    }
     let mut store = workspace.store()?;
-    let feedback = store
-        .add_finding_feedback(
-            request.finding_id,
-            request.snapshot_id,
-            request.label,
-            &reason,
-            &reviewer,
-        )
+    let stored = store
+        .add_finding_feedback_batch(&entries)
         .map_err(anyhow::Error::msg)?;
-    if matches!(
-        feedback.label,
-        FindingFeedbackLabel::FalsePositive | FindingFeedbackLabel::NotActionable
-    ) {
+    if stored.iter().any(|feedback| {
+        feedback.counts_for_learning()
+            && matches!(
+                feedback.label,
+                FindingFeedbackLabel::FalsePositive | FindingFeedbackLabel::NotActionable
+            )
+    }) {
         suspend_noisy_rules(&mut *store)?;
     }
-    Ok(feedback)
+    Ok(stored)
 }
 
 /// Suspend the rules people keep rejecting, each with an audit event
@@ -1018,7 +1059,12 @@ fn suspend_noisy_rules(store: &mut dyn Repositories) -> Result<Vec<crate::learni
     let (records, _) = store
         .list_findings_page(None, None, None, RULE_MINING_FINDING_LIMIT, 0)
         .map_err(anyhow::Error::msg)?;
-    let feedback = store.list_finding_feedback().map_err(anyhow::Error::msg)?;
+    let feedback = store
+        .list_finding_feedback()
+        .map_err(anyhow::Error::msg)?
+        .into_iter()
+        .filter(vee_core::FindingFeedback::counts_for_learning)
+        .collect::<Vec<_>>();
     let noisy = crate::learning::noisy_rules(&approvals, &records, &feedback);
     let vee = ActorName::new("actor", "vee").map_err(anyhow::Error::msg)?;
     for rule in &noisy {
@@ -1729,7 +1775,12 @@ pub fn quorum_calibration(workspace: &Workspace) -> Result<crate::quorum::Quorum
     let (records, _) = store
         .list_findings_page(None, None, None, RULE_MINING_FINDING_LIMIT, 0)
         .map_err(anyhow::Error::msg)?;
-    let feedback = store.list_finding_feedback().map_err(anyhow::Error::msg)?;
+    let feedback = store
+        .list_finding_feedback()
+        .map_err(anyhow::Error::msg)?
+        .into_iter()
+        .filter(vee_core::FindingFeedback::counts_for_learning)
+        .collect::<Vec<_>>();
     Ok(crate::quorum::calibrate(&config, &records, &feedback))
 }
 
@@ -1897,6 +1948,14 @@ pub fn record_external_feedback(
 ) -> Result<ExternalFeedbackRecorded> {
     Reason::new(request.reason).map_err(usage_failure)?;
     ActorName::new("reviewer", request.reviewer).map_err(usage_failure)?;
+    if matches!(
+        request.label,
+        FindingFeedbackLabel::Duplicate | FindingFeedbackLabel::NotWorthChanging
+    ) {
+        return Err(usage_failure(
+            "imported feedback takes confirmed, false_positive, actionable or not_actionable",
+        ));
+    }
     let feedback = crate::imported_history::record_feedback(
         workspace.root(),
         crate::imported_history::FeedbackRecordInput {
@@ -1957,7 +2016,12 @@ fn mine_candidates(
     let (records, total) = store
         .list_findings_page(None, None, None, RULE_MINING_FINDING_LIMIT, 0)
         .map_err(anyhow::Error::msg)?;
-    let feedback = store.list_finding_feedback().map_err(anyhow::Error::msg)?;
+    let feedback = store
+        .list_finding_feedback()
+        .map_err(anyhow::Error::msg)?
+        .into_iter()
+        .filter(vee_core::FindingFeedback::counts_for_learning)
+        .collect::<Vec<_>>();
     let mut report = crate::rule_candidates::mine_with_external(
         &records,
         &feedback,

@@ -2470,7 +2470,11 @@ pub fn run_review_with_provider_and_selection_context(
     let finding_history = crate::finding_history::history_for(
         &findings,
         &store.list_findings(None, None, None)?,
-        &store.list_finding_feedback()?,
+        &store
+            .list_finding_feedback()?
+            .into_iter()
+            .filter(vee_core::FindingFeedback::counts_for_learning)
+            .collect::<Vec<_>>(),
         pull_request_history.unwrap_or(&Default::default()),
     );
     let result = ReviewResult {

@@ -285,24 +285,34 @@ pub(crate) fn feedback_label(label: FindingFeedbackLabel) -> Cell {
     let tone = match label {
         FindingFeedbackLabel::Confirmed | FindingFeedbackLabel::Actionable => Tone::Success,
         FindingFeedbackLabel::FalsePositive | FindingFeedbackLabel::NotActionable => Tone::Warning,
+        FindingFeedbackLabel::Duplicate | FindingFeedbackLabel::NotWorthChanging => Tone::Neutral,
     };
     Cell::badge(tone, label.as_str())
 }
 
 impl ToView for FindingFeedback {
     fn to_view(&self) -> View {
+        let mut fields = vec![
+            ("Snapshot".into(), Cell::code(&self.snapshot_id)),
+            ("Reason".into(), Cell::plain(&self.reason)),
+            (
+                "Reviewer".into(),
+                Cell::plain(format!("{} ({})", self.reviewer, self.source.as_str())),
+            ),
+        ];
+        if let Some(other) = &self.duplicate_of {
+            fields.push(("Duplicate of".into(), Cell::id(other)));
+        }
+        fields.extend([
+            ("Recorded".into(), Cell::plain(&self.created_at)),
+            ("Feedback".into(), Cell::id(&self.feedback_id)),
+        ]);
         View::new()
             .title(
                 format!("Feedback recorded for finding {}", self.finding_id),
                 Some(feedback_label(self.label)),
             )
-            .fields(vec![
-                ("Snapshot".into(), Cell::code(&self.snapshot_id)),
-                ("Reason".into(), Cell::plain(&self.reason)),
-                ("Reviewer".into(), Cell::plain(&self.reviewer)),
-                ("Recorded".into(), Cell::plain(&self.created_at)),
-                ("Feedback".into(), Cell::id(&self.feedback_id)),
-            ])
+            .fields(fields)
             .next_step(format!(
                 "vee findings feedback list --finding {}",
                 self.finding_id

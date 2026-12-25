@@ -46,6 +46,8 @@ fn label(index: usize, label: FindingFeedbackLabel, at: &str) -> vee_core::Findi
         label,
         reason: "checked".into(),
         reviewer: "dev".into(),
+        source: Default::default(),
+        duplicate_of: None,
         created_at: at.into(),
     }
 }
@@ -144,4 +146,39 @@ fn the_latest_label_counts_and_ties_keep_the_configured_quorum() {
         .all(|outcome| outcome.kept_confirmed == 10));
     assert_eq!(reviewer.recommended_quorum, Some(2));
     assert!(reviewer.reason.contains("already keeps"));
+}
+
+/// Calibration itself takes only labels that count: an agent's label, a
+/// duplicate or "not worth a change" never moves it, whoever calls it.
+#[test]
+fn calibration_ignores_labels_that_do_not_count_whoever_calls_it() {
+    let mut records = Vec::new();
+    let mut feedback = Vec::new();
+    let confirmed = [3, 3, 4, 5, 5, 3, 4];
+    let rejected = [1, 1, 2, 2, 1];
+    for (index, reported) in confirmed.iter().chain(rejected.iter()).enumerate() {
+        records.push(record(index, "correctness", *reported, 5));
+        let kind = if index < confirmed.len() {
+            FindingFeedbackLabel::Confirmed
+        } else {
+            FindingFeedbackLabel::FalsePositive
+        };
+        feedback.push(label(index, kind, "2026-11-20 10:00:00"));
+        // Later labels that must not replace the person's.
+        let mut agent = label(
+            index,
+            FindingFeedbackLabel::FalsePositive,
+            "2026-11-21 10:00:00",
+        );
+        agent.source = vee_core::FeedbackSource::Agent;
+        feedback.push(agent);
+        feedback.push(label(
+            index,
+            FindingFeedbackLabel::NotWorthChanging,
+            "2026-11-22 10:00:00",
+        ));
+    }
+    let reviewer = &calibrate(&config(5, Some(4)), &records, &feedback).reviewers[0];
+    assert_eq!(reviewer.labeled, 12);
+    assert_eq!(reviewer.recommended_quorum, Some(3));
 }

@@ -38,7 +38,7 @@ fn validate_snapshot_manifest(snapshot_id: &str, manifest_json: &str) -> Result<
     Ok(())
 }
 
-const STORAGE_SCHEMA_VERSION: u32 = 15;
+const STORAGE_SCHEMA_VERSION: u32 = 16;
 
 fn migrate_storage(connection: &mut rusqlite::Connection) -> Result<(), String> {
     use rusqlite::TransactionBehavior;
@@ -512,8 +512,74 @@ fn migrate_storage(connection: &mut rusqlite::Connection) -> Result<(), String> 
             .map_err(|error| error.to_string())?;
         tx.commit().map_err(|error| error.to_string())?;
     }
+    if version < 16 {
+        // The documented way to rebuild a table: foreign keys off around
+        // it, outside the transaction (they cannot change inside one).
+        connection
+            .execute_batch("PRAGMA foreign_keys=OFF")
+            .map_err(|error| error.to_string())?;
+        let rebuilt = rebuild_feedback_for_sources(connection);
+        connection
+            .execute_batch("PRAGMA foreign_keys=ON")
+            .map_err(|error| error.to_string())?;
+        rebuilt?;
+    }
     Ok(())
 }
+
+/// Schema 16 (#165): who gave a label, and the finding a duplicate repeats.
+fn rebuild_feedback_for_sources(connection: &mut rusqlite::Connection) -> Result<(), String> {
+    let tx = connection
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|error| error.to_string())?;
+    // Rebuilt rather than altered: the label check gains two labels, and
+    // `source` and `duplicate_of` come from each row's payload, so the
+    // step gives the same table whatever columns it finds.
+    tx.execute_batch(
+        "CREATE TABLE finding_feedback_v16 (
+            feedback_id TEXT PRIMARY KEY,
+            finding_id TEXT NOT NULL REFERENCES findings(id) ON DELETE CASCADE,
+            snapshot_id TEXT NOT NULL,
+            label TEXT NOT NULL CHECK(label IN ('confirmed','false_positive','actionable','not_actionable','duplicate','not_worth_changing')),
+            reason TEXT NOT NULL,
+            reviewer TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            source TEXT NOT NULL DEFAULT 'person' CHECK(source IN ('person','agent')),
+            duplicate_of TEXT
+        );
+        INSERT INTO finding_feedback_v16(feedback_id,finding_id,snapshot_id,label,reason,reviewer,payload,created_at,source,duplicate_of)
+            SELECT feedback_id,finding_id,snapshot_id,label,reason,reviewer,payload,created_at,
+                   COALESCE(json_extract(payload,'$.source'),'person'),
+                   json_extract(payload,'$.duplicate_of')
+            FROM finding_feedback;
+        DROP TABLE finding_feedback;
+        ALTER TABLE finding_feedback_v16 RENAME TO finding_feedback;
+        CREATE INDEX IF NOT EXISTS idx_finding_feedback_finding ON finding_feedback(finding_id,created_at);
+        CREATE INDEX IF NOT EXISTS idx_finding_feedback_snapshot ON finding_feedback(snapshot_id);",
+    )
+    .map_err(|error| error.to_string())?;
+    // Every label still has its finding; otherwise nothing changes.
+    let orphans: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_foreign_key_check('finding_feedback')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if orphans > 0 {
+        return Err(format!(
+            "schema 16: {orphans} finding feedback rows fail their foreign key check (their finding is gone); the store is unchanged"
+        ));
+    }
+    tx.pragma_update(None, "user_version", 16u32)
+        .map_err(|error| error.to_string())?;
+    tx.commit().map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// The most labels one call may store (#165).
+pub const MAX_FEEDBACK_BATCH: usize = 500;
 
 struct ReviewPersistence<'a> {
     id: &'a str,
@@ -856,65 +922,119 @@ impl FindingRepository for ReviewStore {
         Ok(())
     }
 
-    fn add_finding_feedback(
+    fn add_finding_feedback_batch(
         &mut self,
-        finding_id: &str,
-        snapshot_id: &str,
-        label: FindingFeedbackLabel,
-        reason: &Reason,
-        reviewer: &ActorName,
-    ) -> Result<FindingFeedback, String> {
+        entries: &[vee_core::NewFindingFeedback],
+    ) -> Result<Vec<FindingFeedback>, String> {
+        if entries.is_empty() {
+            return Err("no feedback to store".into());
+        }
+        if entries.len() > MAX_FEEDBACK_BATCH {
+            return Err(format!(
+                "entry {} (finding {}) is over the limit of {MAX_FEEDBACK_BATCH} labels in one call; nothing was stored",
+                MAX_FEEDBACK_BATCH + 1,
+                entries[MAX_FEEDBACK_BATCH].finding_id
+            ));
+        }
         let tx = self
             .connection
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .map_err(|error| error.to_string())?;
-        let occurrence_exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM finding_occurrences WHERE finding_id=?1 AND snapshot_id=?2)",
-            rusqlite::params![finding_id, snapshot_id],
-            |row| row.get(0),
-        ).map_err(|error| error.to_string())?;
-        if !occurrence_exists {
-            return Err(
-                "finding feedback must reference a snapshot where the finding occurred".into(),
-            );
-        }
-        let feedback_id = digest(
-            format!(
-                "{finding_id}\0{snapshot_id}\0{}\0{}\0{}",
-                label.as_str(),
-                reviewer.as_str(),
-                reason.as_str()
-            )
-            .as_bytes(),
-        );
         let created_at: String = tx
             .query_row("SELECT CURRENT_TIMESTAMP", [], |row| row.get(0))
             .map_err(|error| error.to_string())?;
-        let feedback = FindingFeedback {
-            schema_version: 1,
-            feedback_id: feedback_id.clone(),
-            finding_id: finding_id.to_owned(),
-            snapshot_id: snapshot_id.to_owned(),
-            label,
-            reason: reason.as_str().to_owned(),
-            reviewer: reviewer.as_str().to_owned(),
-            created_at,
-        };
-        let payload = serde_json::to_string(&feedback).map_err(|error| error.to_string())?;
-        tx.execute(
-            "INSERT OR IGNORE INTO finding_feedback(feedback_id,finding_id,snapshot_id,label,reason,reviewer,payload,created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            rusqlite::params![feedback.feedback_id, finding_id, snapshot_id, label.as_str(), feedback.reason, feedback.reviewer, payload, feedback.created_at],
-        ).map_err(|error| error.to_string())?;
-        let persisted = tx
-            .query_row(
-                "SELECT payload FROM finding_feedback WHERE feedback_id=?1",
-                [&feedback_id],
-                |row| row.get::<_, String>(0),
+        let mut stored = Vec::with_capacity(entries.len());
+        for (index, entry) in entries.iter().enumerate() {
+            let fail = |why: &str| {
+                if entries.len() == 1 {
+                    why.to_owned()
+                } else {
+                    format!(
+                        "entry {} (finding {}): {why}; nothing was stored",
+                        index + 1,
+                        entry.finding_id
+                    )
+                }
+            };
+            let occurred = |finding_id: &str| -> Result<bool, String> {
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM finding_occurrences WHERE finding_id=?1 AND snapshot_id=?2)",
+                    rusqlite::params![finding_id, entry.snapshot_id],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())
+            };
+            if !occurred(&entry.finding_id)? {
+                return Err(fail(
+                    "finding feedback must reference a snapshot where the finding occurred",
+                ));
+            }
+            match (&entry.label, &entry.duplicate_of) {
+                (FindingFeedbackLabel::Duplicate, None) => {
+                    return Err(fail("a duplicate label names the finding it repeats"));
+                }
+                (FindingFeedbackLabel::Duplicate, Some(other)) => {
+                    if other == &entry.finding_id {
+                        return Err(fail("a finding cannot repeat itself"));
+                    }
+                    if !occurred(other)? {
+                        return Err(fail(&format!(
+                            "the finding it repeats, {other}, did not occur in that review"
+                        )));
+                    }
+                }
+                (_, Some(_)) => {
+                    return Err(fail("only a duplicate label names another finding"));
+                }
+                (_, None) => {}
+            }
+            // A person's label keeps the id it had before #165.
+            let mut key = format!(
+                "{}\0{}\0{}\0{}\0{}",
+                entry.finding_id,
+                entry.snapshot_id,
+                entry.label.as_str(),
+                entry.reviewer.as_str(),
+                entry.reason.as_str()
+            );
+            if entry.source != vee_core::FeedbackSource::Person {
+                key.push_str(&format!("\0{}", entry.source.as_str()));
+            }
+            if let Some(other) = &entry.duplicate_of {
+                key.push_str(&format!("\0{other}"));
+            }
+            let feedback_id = digest(key.as_bytes());
+            let feedback = FindingFeedback {
+                schema_version: 1,
+                feedback_id: feedback_id.clone(),
+                finding_id: entry.finding_id.clone(),
+                snapshot_id: entry.snapshot_id.clone(),
+                label: entry.label,
+                reason: entry.reason.as_str().to_owned(),
+                reviewer: entry.reviewer.as_str().to_owned(),
+                source: entry.source,
+                duplicate_of: entry.duplicate_of.clone(),
+                created_at: created_at.clone(),
+            };
+            let payload = serde_json::to_string(&feedback).map_err(|error| error.to_string())?;
+            tx.execute(
+                // Only a repeat of the same label is skipped; a failed check
+                // is an error, never a label dropped in silence.
+                "INSERT INTO finding_feedback(feedback_id,finding_id,snapshot_id,label,reason,reviewer,payload,created_at,source,duplicate_of) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(feedback_id) DO NOTHING",
+                rusqlite::params![feedback.feedback_id, feedback.finding_id, feedback.snapshot_id, feedback.label.as_str(), feedback.reason, feedback.reviewer, payload, feedback.created_at, feedback.source.as_str(), feedback.duplicate_of],
             )
             .map_err(|error| error.to_string())?;
-        let persisted = serde_json::from_str(&persisted).map_err(|error| error.to_string())?;
+            let persisted: String = tx
+                .query_row(
+                    "SELECT payload FROM finding_feedback WHERE feedback_id=?1",
+                    [&feedback_id],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            stored.push(serde_json::from_str(&persisted).map_err(|error| error.to_string())?);
+        }
         tx.commit().map_err(|error| error.to_string())?;
-        Ok(persisted)
+        Ok(stored)
     }
 
     fn list_finding_feedback(&self) -> Result<Vec<FindingFeedback>, String> {
@@ -3188,6 +3308,172 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some(expected_manifest.as_str())
+        );
+    }
+
+    fn agent_label(
+        finding_id: &str,
+        label: FindingFeedbackLabel,
+        duplicate_of: Option<&str>,
+    ) -> vee_core::NewFindingFeedback {
+        vee_core::NewFindingFeedback {
+            finding_id: finding_id.into(),
+            snapshot_id: "snap-1".into(),
+            label,
+            reason: Reason::new("Checked against the code").unwrap(),
+            reviewer: ActorName::new("triage-agent", "agent@example.invalid").unwrap(),
+            source: vee_core::FeedbackSource::Agent,
+            duplicate_of: duplicate_of.map(str::to_owned),
+        }
+    }
+
+    /// Several labels of one review in one call, kept apart from people's
+    /// by their source; an invalid entry stores nothing and is named (#165).
+    #[test]
+    fn a_batch_of_agent_labels_is_stored_together_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = ReviewStore::open(&dir.path().join("batch.sqlite")).unwrap();
+        store
+            .save_review(
+                "rev-1",
+                "snap-1",
+                "cfg",
+                "block",
+                "{}",
+                &[
+                    finding("id-one", Severity::High, Some(95)),
+                    finding("id-two", Severity::Low, Some(60)),
+                ],
+            )
+            .unwrap();
+        let error = store
+            .add_finding_feedback_batch(&[
+                agent_label("id-one", FindingFeedbackLabel::Confirmed, None),
+                agent_label("id-missing", FindingFeedbackLabel::FalsePositive, None),
+            ])
+            .unwrap_err();
+        assert!(
+            error.contains("entry 2") && error.contains("id-missing"),
+            "{error}"
+        );
+        assert!(
+            store.list_finding_feedback().unwrap().is_empty(),
+            "nothing stored"
+        );
+        let error = store
+            .add_finding_feedback_batch(&[agent_label(
+                "id-two",
+                FindingFeedbackLabel::Duplicate,
+                None,
+            )])
+            .unwrap_err();
+        assert!(error.contains("repeats"), "{error}");
+        let stored = store
+            .add_finding_feedback_batch(&[
+                agent_label("id-one", FindingFeedbackLabel::NotWorthChanging, None),
+                agent_label("id-two", FindingFeedbackLabel::Duplicate, Some("id-one")),
+            ])
+            .unwrap();
+        assert_eq!(stored.len(), 2);
+        assert!(stored.iter().all(|label| !label.by_person()));
+        assert_eq!(stored[1].duplicate_of.as_deref(), Some("id-one"));
+        assert_eq!(store.list_finding_feedback().unwrap(), stored);
+        let over: Vec<_> = (0..=MAX_FEEDBACK_BATCH)
+            .map(|_| agent_label("id-one", FindingFeedbackLabel::Confirmed, None))
+            .collect();
+        let error = store.add_finding_feedback_batch(&over).unwrap_err();
+        assert!(
+            error.contains(&format!("entry {}", MAX_FEEDBACK_BATCH + 1)),
+            "{error}"
+        );
+    }
+
+    /// A row the rebuild would leave without its finding stops the step:
+    /// the store stays as it was, at version 15 (#165).
+    #[test]
+    fn the_feedback_rebuild_rolls_back_when_a_label_has_no_finding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orphan.sqlite");
+        drop(ReviewStore::open(&path).unwrap());
+        let legacy = rusqlite::Connection::open(&path).unwrap();
+        legacy
+            .execute_batch(
+                "ALTER TABLE finding_feedback DROP COLUMN duplicate_of;
+                 ALTER TABLE finding_feedback DROP COLUMN source;
+                 PRAGMA foreign_keys=OFF;
+                 INSERT INTO finding_feedback(feedback_id,finding_id,snapshot_id,label,reason,reviewer,payload,created_at)
+                 VALUES ('f1','no-such-finding','snap-1','confirmed','Seen','Ada','{}','2026-12-01 10:00:00');
+                 PRAGMA user_version=15;",
+            )
+            .unwrap();
+        drop(legacy);
+        let error = match ReviewStore::open(&path) {
+            Ok(_) => panic!("a label without its finding must stop the rebuild"),
+            Err(error) => error,
+        };
+        assert!(error.contains("foreign key"), "{error}");
+        let after = rusqlite::Connection::open(&path).unwrap();
+        let version: u32 = after
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 15);
+        let rows: u32 = after
+            .query_row("SELECT COUNT(*) FROM finding_feedback", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 1);
+        assert!(
+            after
+                .prepare("SELECT source FROM finding_feedback")
+                .is_err(),
+            "the old table is untouched"
+        );
+    }
+
+    /// A store from before #165 opens, its labels read as people's, and a
+    /// store this version wrote is refused by an older one.
+    #[test]
+    fn labels_from_before_165_are_peoples_and_an_older_vee_refuses_the_new_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.sqlite");
+        let mut store = ReviewStore::open(&path).unwrap();
+        store
+            .save_review(
+                "rev-1",
+                "snap-1",
+                "cfg",
+                "block",
+                "{}",
+                &[finding("id-one", Severity::High, Some(95))],
+            )
+            .unwrap();
+        drop(store);
+        // As alpha.7 wrote it: version 15, no source column, a payload
+        // without `source`.
+        let legacy = rusqlite::Connection::open(&path).unwrap();
+        legacy
+            .execute_batch(
+                "ALTER TABLE finding_feedback DROP COLUMN duplicate_of;
+                 ALTER TABLE finding_feedback DROP COLUMN source;
+                 INSERT INTO finding_feedback(feedback_id,finding_id,snapshot_id,label,reason,reviewer,payload,created_at)
+                 VALUES ('f1','id-one','snap-1','confirmed','Seen','Ada','{\"schema_version\":1,\"feedback_id\":\"f1\",\"finding_id\":\"id-one\",\"snapshot_id\":\"snap-1\",\"label\":\"confirmed\",\"reason\":\"Seen\",\"reviewer\":\"Ada\",\"created_at\":\"2026-12-01 10:00:00\"}','2026-12-01 10:00:00');
+                 PRAGMA user_version=15;",
+            )
+            .unwrap();
+        drop(legacy);
+        let upgraded = ReviewStore::open(&path).unwrap();
+        let labels = upgraded.list_finding_feedback().unwrap();
+        assert_eq!(labels.len(), 1);
+        assert!(labels[0].by_person());
+        drop(upgraded);
+        let version: u32 = rusqlite::Connection::open(&path)
+            .unwrap()
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            version, 16,
+            "an older Vee refuses a store newer than it knows"
         );
     }
 

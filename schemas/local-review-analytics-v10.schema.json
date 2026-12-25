@@ -274,6 +274,14 @@
     "finding_drilldown_complete": {
       "type": "boolean"
     },
+    "agent_feedback_by_label": {
+      "type": "object",
+      "description": "Labels agents gave, by label; explicit_feedback_by_label counts only people's (#165).",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
     "explicit_feedback_by_label": {
       "type": "object",
       "additionalProperties": {

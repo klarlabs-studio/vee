@@ -10,9 +10,14 @@
     "feedback_id": { "type": "string", "minLength": 1 },
     "finding_id": { "type": "string", "minLength": 1 },
     "snapshot_id": { "type": "string", "minLength": 1 },
-    "label": { "enum": ["confirmed", "false_positive", "actionable", "not_actionable"] },
+    "label": { "enum": ["confirmed", "false_positive", "actionable", "not_actionable", "duplicate", "not_worth_changing"] },
     "reason": { "type": "string", "minLength": 1 },
-    "reviewer": { "type": "string", "minLength": 1 },
+    "reviewer": { "type": "string", "minLength": 1, "description": "The person's or the agent's name." },
+    "source": { "enum": ["person", "agent"], "description": "Who gave the label, as declared; quorum, rule mining and history learn only from people's labels. Absent in labels from before this field: a person." },
+    "duplicate_of": { "type": "string", "minLength": 1, "description": "With label duplicate: the finding this one repeats." },
     "created_at": { "type": "string", "minLength": 1 }
-  }
+  },
+  "if": { "properties": { "label": { "const": "duplicate" } }, "required": ["label"] },
+  "then": { "required": ["duplicate_of"] },
+  "else": { "not": { "required": ["duplicate_of"] } }
 }

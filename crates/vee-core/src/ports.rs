@@ -32,6 +32,7 @@ pub trait ReviewRepository {
 pub trait FindingRepository {
     fn set_finding_status(&mut self, id: &str, change: &FindingStatusChange) -> Result<(), String>;
 
+    /// One person's label; see [`Self::add_finding_feedback_batch`].
     fn add_finding_feedback(
         &mut self,
         finding_id: &str,
@@ -39,7 +40,27 @@ pub trait FindingRepository {
         label: FindingFeedbackLabel,
         reason: &Reason,
         reviewer: &ActorName,
-    ) -> Result<FindingFeedback, String>;
+    ) -> Result<FindingFeedback, String> {
+        let mut stored = self.add_finding_feedback_batch(&[crate::NewFindingFeedback {
+            finding_id: finding_id.to_owned(),
+            snapshot_id: snapshot_id.to_owned(),
+            label,
+            reason: reason.clone(),
+            reviewer: reviewer.clone(),
+            source: crate::FeedbackSource::Person,
+            duplicate_of: None,
+        }])?;
+        stored
+            .pop()
+            .ok_or_else(|| "no feedback was stored".to_owned())
+    }
+
+    /// Store `entries` together, or none of them: an invalid entry stores
+    /// nothing, and the error names it by position and finding (#165).
+    fn add_finding_feedback_batch(
+        &mut self,
+        entries: &[crate::NewFindingFeedback],
+    ) -> Result<Vec<FindingFeedback>, String>;
 
     fn list_finding_feedback(&self) -> Result<Vec<FindingFeedback>, String>;
 

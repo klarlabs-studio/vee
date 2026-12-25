@@ -6,6 +6,26 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Changes
+
+- A finding label says who gave it: a person (`--reviewer`) or an agent
+  (`--agent`), declared, never both. MCP's `record_finding_feedback` takes
+  `source: agent`. Quorum calibration, rule mining, rule suspension and the
+  category history learn only from people's labels; analytics count
+  agents' labels apart (`agent_feedback_by_label`). (#165)
+- Two labels: `duplicate`, with `--duplicate-of` naming the finding it
+  repeats, and `not_worth_changing`, for a true finding not worth a change.
+  Neither counts as accepted or rejected. (#165)
+- `vee findings feedback batch --input <file|->` stores several labels of
+  one review together, up to 500, or none; an invalid entry is named by
+  its position and finding. (#165)
+
+### Moving to this version
+
+- The review store moves to schema version 16 on first use. An older Vee
+  then refuses it ("newer than supported"); to go back, keep a copy of
+  `.vee/vee.sqlite` from before the update.
+
 ## 0.2.0-alpha.7 — 2026-12-24
 
 A seventh alpha of 0.2.0. Review sessions get only Vee's MCP servers,

@@ -64,6 +64,10 @@
     "reviewed_feedback_by_label": {
       "$ref": "#/$defs/counts"
     },
+    "agent_feedback_by_label": {
+      "$ref": "#/$defs/counts",
+      "description": "Labels agents gave, by label; reviewed_feedback_by_label and its metrics count only people's (#165)."
+    },
     "reviewed_feedback_metrics": {
       "$ref": "#/$defs/feedbackMetrics"
     },

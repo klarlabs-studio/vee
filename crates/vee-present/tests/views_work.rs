@@ -291,6 +291,8 @@ fn feedback() -> FindingFeedback {
         label: FindingFeedbackLabel::FalsePositive,
         reason: "The lock is held by the caller.".into(),
         reviewer: "reviewer".into(),
+        source: Default::default(),
+        duplicate_of: None,
         created_at: "2026-11-21T10:00:00Z".into(),
     }
 }
@@ -308,7 +310,7 @@ fn recorded_feedback_shows_label_and_how_to_list_it() {
         text.contains("  Reason    The lock is held by the caller.\n"),
         "{text}"
     );
-    assert!(text.contains("  Reviewer  reviewer\n"), "{text}");
+    assert!(text.contains("  Reviewer  reviewer (person)\n"), "{text}");
     assert!(
         text.ends_with("→ vee findings feedback list --finding find_a\n"),
         "{text}"

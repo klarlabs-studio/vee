@@ -198,7 +198,10 @@ pub fn mine(
                     "Review why findings in category '{}' were marked not actionable. Consider improving reviewer instructions, evidence requirements, or message quality; do not suppress findings solely on this basis.",
                     category
                 ),
-                FindingFeedbackLabel::Confirmed | FindingFeedbackLabel::Actionable => return None,
+                FindingFeedbackLabel::Confirmed
+                | FindingFeedbackLabel::Actionable
+                | FindingFeedbackLabel::Duplicate
+                | FindingFeedbackLabel::NotWorthChanging => return None,
             };
             Some(RuleCandidate {
                 candidate_id,
@@ -435,7 +438,11 @@ pub fn effectiveness(
         .iter()
         .map(|record| (record.finding.id.as_str(), record))
         .collect::<BTreeMap<_, _>>();
-    let feedback = store.list_finding_feedback()?;
+    let feedback = store
+        .list_finding_feedback()?
+        .into_iter()
+        .filter(vee_core::FindingFeedback::counts_for_learning)
+        .collect::<Vec<_>>();
     let mut results = Vec::new();
     for approval in approvals
         .iter()
@@ -569,12 +576,7 @@ fn normalize_category(category: &str) -> String {
 }
 
 fn feedback_label_key(label: FindingFeedbackLabel) -> &'static str {
-    match label {
-        FindingFeedbackLabel::Confirmed => "confirmed",
-        FindingFeedbackLabel::FalsePositive => "false_positive",
-        FindingFeedbackLabel::Actionable => "actionable",
-        FindingFeedbackLabel::NotActionable => "not_actionable",
-    }
+    label.as_str()
 }
 
 fn truncate(value: &str, max_chars: usize) -> String {
@@ -645,6 +647,8 @@ mod tests {
             label,
             reason: "reviewed example reason".into(),
             reviewer: reviewer.into(),
+            source: Default::default(),
+            duplicate_of: None,
             created_at: "2026-11-14T00:00:00Z".into(),
         }
     }
