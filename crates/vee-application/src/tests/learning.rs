@@ -147,6 +147,8 @@ fn rejection(index: usize, created_at: &str) -> vee_core::FindingFeedback {
         label: vee_core::FindingFeedbackLabel::FalsePositive,
         reason: "fine here".into(),
         reviewer: "dev".into(),
+        source: Default::default(),
+        duplicate_of: None,
         created_at: created_at.into(),
     }
 }

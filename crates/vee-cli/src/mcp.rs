@@ -145,6 +145,8 @@ enum FeedbackLabelInput {
     FalsePositive,
     Actionable,
     NotActionable,
+    Duplicate,
+    NotWorthChanging,
 }
 
 impl From<FeedbackLabelInput> for FindingFeedbackLabel {
@@ -154,6 +156,8 @@ impl From<FeedbackLabelInput> for FindingFeedbackLabel {
             FeedbackLabelInput::FalsePositive => FindingFeedbackLabel::FalsePositive,
             FeedbackLabelInput::Actionable => FindingFeedbackLabel::Actionable,
             FeedbackLabelInput::NotActionable => FindingFeedbackLabel::NotActionable,
+            FeedbackLabelInput::Duplicate => FindingFeedbackLabel::Duplicate,
+            FeedbackLabelInput::NotWorthChanging => FindingFeedbackLabel::NotWorthChanging,
         }
     }
 }
@@ -254,12 +258,30 @@ struct RecordFindingFeedbackInput {
     finding_id: String,
     /// Snapshot ID on which the finding occurred.
     snapshot_id: String,
-    /// Human judgment of the finding.
+    /// Judgment of the finding: `duplicate` names the finding it repeats in
+    /// `duplicate_of`; `not_worth_changing` is true, but not worth a change.
     label: FeedbackLabelInput,
     /// Why the label applies (1 to 4000 characters).
     reason: String,
-    /// Name of the human who made the judgment (1 to 200 characters).
+    /// Name of the person or the agent that made the judgment (1 to 200
+    /// characters).
     reviewer: String,
+    /// Who made the judgment, as you declare it: `person` (the default) or
+    /// `agent`. An agent's label is kept apart from people's: quorum, rule
+    /// mining and history learn only from people's.
+    #[serde(default)]
+    source: Option<FeedbackSourceInput>,
+    /// With label `duplicate`: the finding this one repeats.
+    #[serde(default)]
+    duplicate_of: Option<String>,
+}
+
+/// Who gave a label, as declared.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum FeedbackSourceInput {
+    Person,
+    Agent,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -683,13 +705,18 @@ fn build_server(workspace: Workspace) -> Result<Server, mcp_rs::RegistrationErro
 
     viewed_tool!(server, workspace, "record_finding_feedback", "Record finding feedback", write_tool(false, false, false),
         "finding-feedback-v1",
-        "Record explicit human accuracy/actionability feedback for a finding on a snapshot where it occurred. Same document as `vee findings feedback set --output json`.",
+        "Record explicit accuracy/actionability feedback for a finding on a snapshot where it occurred. An agent sets `source: agent`; its labels are kept apart from people's. Same document as `vee findings feedback set --output json`.",
         |ws, input: RecordFindingFeedbackInput| operations::record_finding_feedback(&ws, operations::FeedbackRequest {
             finding_id: &input.finding_id,
             snapshot_id: &input.snapshot_id,
             label: input.label.into(),
             reason: &input.reason,
             reviewer: &input.reviewer,
+            source: match input.source {
+                Some(FeedbackSourceInput::Agent) => vee_core::FeedbackSource::Agent,
+                Some(FeedbackSourceInput::Person) | None => vee_core::FeedbackSource::Person,
+            },
+            duplicate_of: input.duplicate_of.as_deref(),
         }));
 
     viewed_tool!(server, workspace, "list_finding_feedback", "List finding feedback", read_only_tool(),

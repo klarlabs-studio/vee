@@ -199,6 +199,9 @@ pub struct LocalAnalytics {
     pub finding_drilldown_total: usize,
     pub finding_drilldown_complete: bool,
     pub explicit_feedback_by_label: std::collections::BTreeMap<String, usize>,
+    /// Labels agents gave (#165), kept out of the counts above.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub agent_feedback_by_label: std::collections::BTreeMap<String, usize>,
     pub feedback_note: &'static str,
     pub verification_run_count: usize,
     pub verification_history_complete: bool,
@@ -466,12 +469,15 @@ pub fn build(root: &Path, store: &dyn Repositories) -> Result<LocalAnalytics, St
         })
         .collect();
     let mut explicit_feedback_by_label = std::collections::BTreeMap::new();
+    let mut agent_feedback_by_label = std::collections::BTreeMap::new();
     for feedback in store.list_finding_feedback()? {
-        let label = serde_json::to_value(feedback.label)
-            .ok()
-            .and_then(|value| value.as_str().map(str::to_owned))
-            .unwrap_or_else(|| "unknown".to_owned());
-        *explicit_feedback_by_label.entry(label).or_insert(0) += 1;
+        let label = feedback.label.as_str().to_owned();
+        let counts = if feedback.by_person() {
+            &mut explicit_feedback_by_label
+        } else {
+            &mut agent_feedback_by_label
+        };
+        *counts.entry(label).or_insert(0) += 1;
     }
     Ok(LocalAnalytics {
         schema_version: 10,
@@ -496,6 +502,7 @@ pub fn build(root: &Path, store: &dyn Repositories) -> Result<LocalAnalytics, St
         finding_drilldown_total,
         finding_drilldown_complete: finding_drilldown_total <= MAX_ANALYTICS_FINDING_DRILLDOWN,
         explicit_feedback_by_label,
+        agent_feedback_by_label,
         feedback_note: "Counts reflect explicit human labels only; they are not calibrated acceptance or accuracy rates.",
         verification_run_count,
         verification_history_complete: verification_run_count <= MAX_ANALYTICS_VERIFICATION_RUNS,

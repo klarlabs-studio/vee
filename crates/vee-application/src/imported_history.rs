@@ -102,12 +102,7 @@ pub struct ExternalReviewFeedback {
 
 impl ExternalReviewFeedback {
     pub fn label_text(&self) -> &'static str {
-        match self.label {
-            FindingFeedbackLabel::Confirmed => "confirmed",
-            FindingFeedbackLabel::FalsePositive => "false_positive",
-            FindingFeedbackLabel::Actionable => "actionable",
-            FindingFeedbackLabel::NotActionable => "not_actionable",
-        }
+        self.label.as_str()
     }
 }
 

@@ -1982,7 +1982,8 @@ enum FindingsCommand {
 }
 #[derive(Subcommand)]
 enum FindingFeedbackCommand {
-    /// Record a reasoned human review label for a finding occurrence.
+    /// Record a reasoned review label for a finding occurrence, by a person
+    /// (`--reviewer`) or an agent (`--agent`).
     Set {
         /// Finding ID.
         id: String,
@@ -1995,9 +1996,24 @@ enum FindingFeedbackCommand {
         /// Why this label applies.
         #[arg(long)]
         reason: String,
-        /// Name of the person giving feedback.
+        /// With `--label duplicate`: the finding this one repeats.
         #[arg(long)]
-        reviewer: String,
+        duplicate_of: Option<String>,
+        #[command(flatten)]
+        by: FeedbackBy,
+        /// Output format.
+        #[arg(long, value_enum, default_value = "text")]
+        output: Output,
+    },
+    /// Record several labels of one review together, or none: a JSON array
+    /// of `{"id", "snapshot", "label", "reason", "duplicate_of"?}`, from a
+    /// file or `-` for stdin.
+    Batch {
+        /// The JSON array, or `-` to read it from stdin.
+        #[arg(long)]
+        input: std::path::PathBuf,
+        #[command(flatten)]
+        by: FeedbackBy,
         /// Output format.
         #[arg(long, value_enum, default_value = "text")]
         output: Output,
@@ -2070,12 +2086,52 @@ enum StatusArg {
     Refuted,
     Resolved,
 }
+/// Who gives a label, as they declare it: exactly one of a person and an
+/// agent (#165).
+#[derive(clap::Args)]
+#[group(required = true, multiple = false)]
+struct FeedbackBy {
+    /// Name of the person giving feedback.
+    #[arg(long)]
+    reviewer: Option<String>,
+    /// Name of the agent giving feedback; its labels are kept apart from
+    /// people's, and quorum, rule mining and history do not learn from them.
+    #[arg(long)]
+    agent: Option<String>,
+}
+
+impl FeedbackBy {
+    fn source_and_name(&self) -> (vee_core::FeedbackSource, &str) {
+        match (&self.reviewer, &self.agent) {
+            (_, Some(agent)) => (vee_core::FeedbackSource::Agent, agent),
+            (Some(reviewer), None) => (vee_core::FeedbackSource::Person, reviewer),
+            (None, None) => unreachable!("clap requires --reviewer or --agent"),
+        }
+    }
+}
+
+/// One entry of `vee findings feedback batch`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FeedbackBatchEntry {
+    id: String,
+    snapshot: String,
+    label: vee_core::FindingFeedbackLabel,
+    reason: String,
+    #[serde(default)]
+    duplicate_of: Option<String>,
+}
+
 #[derive(Clone, Copy, clap::ValueEnum)]
 enum FeedbackLabelArg {
     Confirmed,
     FalsePositive,
     Actionable,
     NotActionable,
+    /// Repeats another finding, named by `--duplicate-of`.
+    Duplicate,
+    /// True, but not worth a change.
+    NotWorthChanging,
 }
 impl From<FeedbackLabelArg> for vee_core::FindingFeedbackLabel {
     fn from(value: FeedbackLabelArg) -> Self {
@@ -2084,6 +2140,8 @@ impl From<FeedbackLabelArg> for vee_core::FindingFeedbackLabel {
             FeedbackLabelArg::FalsePositive => Self::FalsePositive,
             FeedbackLabelArg::Actionable => Self::Actionable,
             FeedbackLabelArg::NotActionable => Self::NotActionable,
+            FeedbackLabelArg::Duplicate => Self::Duplicate,
+            FeedbackLabelArg::NotWorthChanging => Self::NotWorthChanging,
         }
     }
 }
@@ -4985,9 +5043,11 @@ fn run() -> Result<u8> {
                         snapshot,
                         label,
                         reason,
-                        reviewer,
+                        duplicate_of,
+                        by,
                         output,
                     } => {
+                        let (source, reviewer) = by.source_and_name();
                         let feedback = operations::record_finding_feedback(
                             &workspace,
                             operations::FeedbackRequest {
@@ -4995,12 +5055,53 @@ fn run() -> Result<u8> {
                                 snapshot_id: &snapshot,
                                 label: label.into(),
                                 reason: &reason,
-                                reviewer: &reviewer,
+                                reviewer,
+                                source,
+                                duplicate_of: duplicate_of.as_deref(),
                             },
                         )?;
                         match output {
                             Output::Json => emit_json(&feedback)?,
                             Output::Text => print_view(&feedback)?,
+                        }
+                        Ok(0)
+                    }
+                    FindingFeedbackCommand::Batch { input, by, output } => {
+                        let text = if input.as_os_str() == "-" {
+                            let mut text = String::new();
+                            std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
+                            text
+                        } else {
+                            std::fs::read_to_string(&input)?
+                        };
+                        let entries: Vec<FeedbackBatchEntry> =
+                            serde_json::from_str(&text).map_err(|error| {
+                                usage_failure(format!(
+                                    "the feedback batch is not a JSON array of {{id, snapshot, label, reason, duplicate_of?}}: {error}"
+                                ))
+                            })?;
+                        let (source, reviewer) = by.source_and_name();
+                        let requests: Vec<_> = entries
+                            .iter()
+                            .map(|entry| operations::FeedbackRequest {
+                                finding_id: &entry.id,
+                                snapshot_id: &entry.snapshot,
+                                label: entry.label,
+                                reason: &entry.reason,
+                                reviewer,
+                                source,
+                                duplicate_of: entry.duplicate_of.as_deref(),
+                            })
+                            .collect();
+                        let stored =
+                            operations::record_finding_feedback_batch(&workspace, &requests)?;
+                        match output {
+                            Output::Json => emit_json(&stored)?,
+                            Output::Text => {
+                                for feedback in &stored {
+                                    print_view(feedback)?;
+                                }
+                            }
                         }
                         Ok(0)
                     }

@@ -145,6 +145,11 @@ pub enum FindingFeedbackLabel {
     FalsePositive,
     Actionable,
     NotActionable,
+    /// The finding repeats another one, named by `duplicate_of` (#165). It
+    /// counts as neither accepted nor rejected.
+    Duplicate,
+    /// The finding is true, but not worth a change (#165).
+    NotWorthChanging,
 }
 
 impl FindingFeedbackLabel {
@@ -154,6 +159,29 @@ impl FindingFeedbackLabel {
             Self::FalsePositive => "false_positive",
             Self::Actionable => "actionable",
             Self::NotActionable => "not_actionable",
+            Self::Duplicate => "duplicate",
+            Self::NotWorthChanging => "not_worth_changing",
+        }
+    }
+}
+
+/// Who gave a label, as they declared it (#165). Self-declared: it keeps
+/// people's and agents' labels apart, it proves nothing about who gave it.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedbackSource {
+    /// A person; every label from before #165 is one.
+    #[default]
+    Person,
+    /// An agent, named by the record's `reviewer`.
+    Agent,
+}
+
+impl FeedbackSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Agent => "agent",
         }
     }
 }
@@ -166,8 +194,46 @@ pub struct FindingFeedback {
     pub snapshot_id: String,
     pub label: FindingFeedbackLabel,
     pub reason: String,
+    /// The person's or the agent's name.
     pub reviewer: String,
+    /// Whether a person or an agent gave the label, as declared (#165).
+    #[serde(default)]
+    pub source: FeedbackSource,
+    /// The finding a `duplicate` label says this one repeats (#165).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duplicate_of: Option<String>,
     pub created_at: String,
+}
+
+/// A label to store (#165).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewFindingFeedback {
+    pub finding_id: String,
+    pub snapshot_id: String,
+    pub label: FindingFeedbackLabel,
+    pub reason: Reason,
+    pub reviewer: ActorName,
+    pub source: FeedbackSource,
+    pub duplicate_of: Option<String>,
+}
+
+impl FindingFeedback {
+    /// Whether a person gave this label. Everything that learns or decides
+    /// from labels counts only these unless asked otherwise (#165).
+    pub fn by_person(&self) -> bool {
+        self.source == FeedbackSource::Person
+    }
+
+    /// Whether quorum, rule mining and the category history learn from this
+    /// label: a person's, saying the finding was right or wrong. A duplicate
+    /// and "true, but not worth a change" say neither (#165).
+    pub fn counts_for_learning(&self) -> bool {
+        self.by_person()
+            && !matches!(
+                self.label,
+                FindingFeedbackLabel::Duplicate | FindingFeedbackLabel::NotWorthChanging
+            )
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

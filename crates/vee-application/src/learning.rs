@@ -57,12 +57,7 @@ pub(crate) fn applicable_rule_guidance(
 }
 
 pub(crate) fn rule_feedback_label_name(label: vee_core::FindingFeedbackLabel) -> &'static str {
-    match label {
-        vee_core::FindingFeedbackLabel::Confirmed => "confirmed",
-        vee_core::FindingFeedbackLabel::FalsePositive => "false_positive",
-        vee_core::FindingFeedbackLabel::Actionable => "actionable",
-        vee_core::FindingFeedbackLabel::NotActionable => "not_actionable",
-    }
+    label.as_str()
 }
 
 #[cfg(test)]

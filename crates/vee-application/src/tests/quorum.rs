@@ -46,6 +46,8 @@ fn label(index: usize, label: FindingFeedbackLabel, at: &str) -> vee_core::Findi
         label,
         reason: "checked".into(),
         reviewer: "dev".into(),
+        source: Default::default(),
+        duplicate_of: None,
         created_at: at.into(),
     }
 }

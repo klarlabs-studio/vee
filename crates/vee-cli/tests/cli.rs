@@ -10999,7 +10999,9 @@ fn mcp_tools_declare_titles_safety_annotations_and_documented_inputs() {
             "confirmed",
             "false_positive",
             "actionable",
-            "not_actionable"
+            "not_actionable",
+            "duplicate",
+            "not_worth_changing"
         ]
     );
 }

@@ -240,6 +240,8 @@ mod tests {
             label,
             reason: "r".into(),
             reviewer: "dev".into(),
+            source: Default::default(),
+            duplicate_of: None,
             created_at: at.into(),
         }
     }

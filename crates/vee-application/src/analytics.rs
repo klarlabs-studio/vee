@@ -25,6 +25,9 @@ pub struct QualityAnalytics {
     pub test_diagnostics_limitations: Vec<String>,
     /// Explicit human feedback labels; these are counts, not quality-rate estimates.
     pub reviewed_feedback_by_label: BTreeMap<String, usize>,
+    /// Labels agents gave (#165), kept out of the counts above.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agent_feedback_by_label: BTreeMap<String, usize>,
     /// Rates over uniquely reviewed finding/snapshot pairs only. Conflicting
     /// labels are excluded from the denominator and reported as disputed.
     pub reviewed_feedback_metrics: ReviewedFeedbackMetrics,
@@ -179,8 +182,13 @@ pub fn summarize(
     }
     let mut reviewed_feedback_by_label = BTreeMap::new();
     let mut labels_by_occurrence: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    let mut agent_feedback_by_label = BTreeMap::new();
     for feedback in store.list_finding_feedback()? {
         let label = feedback_label_name(feedback.label).to_owned();
+        if !feedback.by_person() {
+            *agent_feedback_by_label.entry(label).or_insert(0) += 1;
+            continue;
+        }
         *reviewed_feedback_by_label.entry(label.clone()).or_insert(0) += 1;
         labels_by_occurrence
             .entry((feedback.finding_id, feedback.snapshot_id))
@@ -323,6 +331,7 @@ pub fn summarize(
             limitations
         },
         reviewed_feedback_by_label,
+        agent_feedback_by_label,
         reviewed_feedback_metrics,
         provider_latency,
         provider_latency_history_complete,
@@ -366,12 +375,7 @@ fn update_rate(metric: &mut FeedbackRate, positive: bool, negative: bool) {
 }
 
 fn feedback_label_name(label: FindingFeedbackLabel) -> &'static str {
-    match label {
-        FindingFeedbackLabel::Confirmed => "confirmed",
-        FindingFeedbackLabel::FalsePositive => "false_positive",
-        FindingFeedbackLabel::Actionable => "actionable",
-        FindingFeedbackLabel::NotActionable => "not_actionable",
-    }
+    label.as_str()
 }
 
 fn gate_status_name(status: GateStatus) -> &'static str {
