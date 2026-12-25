@@ -1,0 +1,17 @@
+# nox: secrets, insecure code, infrastructure files and known-vulnerable
+# dependencies. The shared workflow holds the nox version for every project.
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  security-events: write
+  pull-requests: write
+
+jobs:
+  nox:
+    uses: klarlabs-studio/.github/.github/workflows/nox.yml@main

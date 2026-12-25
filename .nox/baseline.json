@@ -47,15 +47,6 @@
       "created_at": "2026-11-17T20:53:07.951783Z"
     },
     {
-      "fingerprint": "a1bf35f4fb528a69520de2d777417f18a44e34406882fe7f2985b2dd05a5e8ae",
-      "rule_id": "",
-      "file_path": "",
-      "severity": "",
-      "reason": "Accepted: developer and acceptance scripts whose argv is the invoking operator's own input; subprocess calls use argument lists, not a shell.",
-      "owner": "vee-maintainers",
-      "created_at": "2026-11-17T20:53:07.951784Z"
-    },
-    {
       "fingerprint": "b89f46552a794679f93550db1558cde5b0c0aa9342a6fd3ef5e8ae6003ffad46",
       "rule_id": "",
       "file_path": "",
@@ -65,15 +56,6 @@
       "created_at": "2026-11-17T20:53:07.951785Z"
     },
     {
-      "fingerprint": "ba3a8a670984ffb05137881fb8651d590993d7e399932e22b39a6db5eaa3aa8d",
-      "rule_id": "",
-      "file_path": "",
-      "severity": "",
-      "reason": "Accepted: developer and acceptance scripts whose argv is the invoking operator's own input; subprocess calls use argument lists, not a shell.",
-      "owner": "vee-maintainers",
-      "created_at": "2026-11-17T20:53:07.951786Z"
-    },
-    {
       "fingerprint": "c30613be90f8dd0a063510977161c6b8a8f986d8efd27994b037f977b707ad47",
       "rule_id": "",
       "file_path": "",
@@ -81,24 +63,6 @@
       "reason": "Accepted: developer and acceptance scripts whose argv is the invoking operator's own input; subprocess calls use argument lists, not a shell.",
       "owner": "vee-maintainers",
       "created_at": "2026-11-17T20:53:07.951787Z"
-    },
-    {
-      "fingerprint": "c71a78c69907779f588bcc634ace51b11a9e1dbe5874a509179e2f8a637c6587",
-      "rule_id": "",
-      "file_path": "",
-      "severity": "",
-      "reason": "Accepted: developer and acceptance scripts whose argv is the invoking operator's own input; subprocess calls use argument lists, not a shell.",
-      "owner": "vee-maintainers",
-      "created_at": "2026-11-17T20:53:07.951789Z"
-    },
-    {
-      "fingerprint": "d0cabb40e4b0248394c778529ff038c6977f2643980a5ba7b5e54f361d3fc12b",
-      "rule_id": "",
-      "file_path": "",
-      "severity": "",
-      "reason": "Accepted: developer and acceptance scripts whose argv is the invoking operator's own input; subprocess calls use argument lists, not a shell.",
-      "owner": "vee-maintainers",
-      "created_at": "2026-11-17T20:53:07.95179Z"
     },
     {
       "fingerprint": "e92cd087cbe288594dbaebd3efbd2f181b75386d657a5f9b503cc6ac442c6a7d",
@@ -173,15 +137,6 @@
       "created_at": "2026-11-17T20:53:07.951791Z"
     },
     {
-      "fingerprint": "8155e83403b3eb9b3c4d9de2811da1f1a0cfcb1f637704e8c7d00b49df3078b2",
-      "rule_id": "",
-      "file_path": "",
-      "severity": "",
-      "reason": "False positive: the historical-benchmark acceptance fixture runs argument lists it builds from temporary paths and the operator's own vee path (sys.argv[1]) through subprocess.run without a shell.",
-      "owner": "vee-maintainers",
-      "created_at": "2026-11-21T15:53:05.487437Z"
-    },
-    {
       "fingerprint": "b89f46552a794679f93550db1558cde5b0c0aa9342a6fd3ef5e8ae6003ffad46",
       "rule_id": "",
       "file_path": "",
@@ -200,13 +155,220 @@
       "created_at": "2026-11-21T15:54:21.751328Z"
     },
     {
-      "fingerprint": "8155e83403b3eb9b3c4d9de2811da1f1a0cfcb1f637704e8c7d00b49df3078b2",
-      "rule_id": "",
-      "file_path": "",
-      "severity": "",
-      "reason": "False positive: the historical-benchmark acceptance fixture runs argument lists it builds from temporary paths and the operator's own vee path (sys.argv[1]) through subprocess.run without a shell.",
+      "fingerprint": "124a3077ead07680cc0547bb8ea1fe1683929001a85fe33f909ed38976779f53",
+      "rule_id": "DATA-001",
+      "file_path": "scripts/patch-release-workflow.py",
+      "severity": "low",
+      "reason": "Not personal: the no-reply addresses of two bots.",
       "owner": "vee-maintainers",
-      "created_at": "2026-11-21T15:54:21.751328Z"
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "c2a6ea5303968a71a4054e6ce4c772196a7860cb44c3669a590aa4966f68d29c",
+      "rule_id": "IAC-013",
+      "file_path": ".github/workflows/security.yml",
+      "severity": "high",
+      "reason": "By design: the shared workflow is called at @main so that one place holds the nox version for every project. It belongs to the same organization.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "8102dfcae40e8c2e47809e9f7fece18f868642147c4d352dfcde750f1fb9c815",
+      "rule_id": "IAC-121",
+      "file_path": "Dockerfile",
+      "severity": "medium",
+      "reason": "Does not apply: the image runs one command and ends. There is no service to check.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "6bb348a74d41fd0d77f694a8278ce09a618c819af62ea013b1602517e65569a8",
+      "rule_id": "IAC-155",
+      "file_path": ".github/workflows/macos-signing-check.yml",
+      "severity": "medium",
+      "reason": "By design: a maintainer starts this check by hand. Only people with write access can.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "8358d8253170d2be5eac61fce85cd53740b7b5fbf0624891008d6f92a558bd4c",
+      "rule_id": "IAC-155",
+      "file_path": "integrations/github/vee-report.yml",
+      "severity": "medium",
+      "reason": "By design: a template for users. It runs weekly, reads only, and may be started by hand.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "25be17bedda1353cb4b667e0f7ba1481f5bd3748d77951c1e0b5982b37bfdd42",
+      "rule_id": "IAC-306",
+      "file_path": ".github/workflows/container.yml",
+      "severity": "medium",
+      "reason": "Needed: the token attests where the published image was built.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "be245a4499fe01a73e9664baf0ed8c855e243ef4da2b278bd541e113a9dfae2e",
+      "rule_id": "IAC-306",
+      "file_path": ".github/workflows/release.yml",
+      "severity": "medium",
+      "reason": "Needed: passed to container.yml, which attests where the published image was built.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "10c62f07fda32ee4668bed09058d25ce1e498f6dd3a20bb31dbb2784d6d6f12d",
+      "rule_id": "IAC-308",
+      "file_path": ".github/workflows/macos-signing-check.yml",
+      "severity": "low",
+      "reason": "By design: a maintainer starts this check by hand. Only people with write access can.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "9ffc00ad90afc9250d871c34335efb4f2664a2234fa96c10621bf442eb066ded",
+      "rule_id": "IAC-308",
+      "file_path": "integrations/github/vee-report.yml",
+      "severity": "low",
+      "reason": "By design: a template for users. It runs weekly, reads only, and may be started by hand.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "7f81cf3fcf6957b4183ad4cde32b991bbb198f92d7c3ea4c3828bbd55a2dac45",
+      "rule_id": "IAC-315",
+      "file_path": ".github/workflows/container.yml",
+      "severity": "low",
+      "reason": "Needed: the job publishes the image to ghcr.io.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "67d1566bc98dd13ba7ce93f32980089dd18f1516c29d70443f17566e2ea4dea6",
+      "rule_id": "IAC-315",
+      "file_path": ".github/workflows/release.yml",
+      "severity": "medium",
+      "reason": "Needed: passed to container.yml, which publishes the image to ghcr.io.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "2fa0d212518d4070084b87ebcd14e4ccefb06d695e34e2a4a75e01060444fa22",
+      "rule_id": "SEC-080",
+      "file_path": "scripts/acceptance/macos_signing_check.py",
+      "severity": "medium",
+      "reason": "Not a secret: the passphrase of a throwaway certificate the acceptance script makes itself.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "a867225a8bbf9c1c025ec93a3dccc847ee5b269b5dc05d0d0ffc3fb2f8cf1650",
+      "rule_id": "SEC-083",
+      "file_path": "crates/vee-hosting/tests/documents.rs",
+      "severity": "medium",
+      "reason": "Not a secret: ana@example.com:secret in a test of the request header.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "932c1e51ba9bde1615571b5ed1f4354bf9ccd42388e7bc4f2f6682ddd6459e18",
+      "rule_id": "SEC-161",
+      "file_path": "crates/vee-application/src/aws_sigv4.rs",
+      "severity": "medium",
+      "reason": "Not a secret: AWS's documented example key, used to check the signature against AWS's own example.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "aabe67cdcc030c4f9d42e7e8bd86e6824ef3050c88db875c017be8463e4ce06c",
+      "rule_id": "SEC-162",
+      "file_path": "crates/vee-application/src/aws_sigv4.rs",
+      "severity": "medium",
+      "reason": "Not a secret: AWS's documented example key, used to check the signature against AWS's own example.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "e5ab6369d4883998a667197b7d9ff5507ea901f80a8830b8dbabecca9de68a80",
+      "rule_id": "TAINT-002",
+      "file_path": "crates/vee-application/src/vertex_token.rs",
+      "severity": "high",
+      "reason": "False positive (Nox-HQ/nox#1466): std::path::Path is read as a web request's path. The programs are fixed: gcloud and Windows' own taskkill.exe.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "8dc25ad39cac1f2c9ee5979152d896f72c34e7e4826e6253c200bb5ee3c1a24f",
+      "rule_id": "TAINT-002",
+      "file_path": "crates/vee-application/src/vertex_token.rs",
+      "severity": "high",
+      "reason": "False positive (Nox-HQ/nox#1466): std::path::Path is read as a web request's path. The programs are fixed: gcloud and Windows' own taskkill.exe.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "f0e6bba907c23ded676813c2c1eb95cea477becf0f669a756f5d654d4c74f98b",
+      "rule_id": "TAINT-004",
+      "file_path": "scripts/macos-signing-check.py",
+      "severity": "medium",
+      "reason": "Accepted: a CI script; its paths come from the workflow and from GitHub's own GITHUB_STEP_SUMMARY.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "195a7cbc4b002ea5afbaeb462f8b13a9e4e17930cc8633e3df5ccc39a6c1e92c",
+      "rule_id": "TAINT-004",
+      "file_path": "scripts/macos-signing-check.py",
+      "severity": "medium",
+      "reason": "Accepted: a CI script; its paths come from the workflow and from GitHub's own GITHUB_STEP_SUMMARY.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "dc6e5b363cfc430c566894aeb8395577e9368ad40d7a7b773af16eacdb3634e7",
+      "rule_id": "TAINT-004",
+      "file_path": "scripts/macos-signing-check.py",
+      "severity": "medium",
+      "reason": "Accepted: a CI script; its paths come from the workflow and from GitHub's own GITHUB_STEP_SUMMARY.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "2c4167418cc54a0494848472f2da714e228df2f393f7215584030297034730c9",
+      "rule_id": "TAINT-004",
+      "file_path": "scripts/notarize-macos.py",
+      "severity": "medium",
+      "reason": "Accepted: a CI script; its archive paths come from the release workflow.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "52a258209de400012a1046df9cab298a1627efcda0d4fa59bdbbf7d51779b19e",
+      "rule_id": "TAINT-005",
+      "file_path": "crates/vee-cli/tests/cli.rs",
+      "severity": "medium",
+      "reason": "False positive: a test that parses the JSON output of the vee program it just ran.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "030356234aa217ec0d495df20a46c039fe10651fc3b95b24a1242d2c538f40a4",
+      "rule_id": "VULN-001",
+      "file_path": "Cargo.lock",
+      "severity": "medium",
+      "reason": "Unmaintained, no weakness named and no newer version. Replacing it is klarlabs-studio/vee#208.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
+    },
+    {
+      "fingerprint": "9fd26f20f50e5f45bedb5f0a7c68887e91038a57ec34d28d88524d8fbbbc5c92",
+      "rule_id": "VULN-001",
+      "file_path": "Cargo.lock",
+      "severity": "medium",
+      "reason": "Unmaintained, no weakness named and no newer version. Replacing it is klarlabs-studio/vee#208.",
+      "owner": "vee-maintainers",
+      "created_at": "2026-12-25T22:06:53Z"
     }
   ]
 }
