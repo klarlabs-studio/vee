@@ -12,9 +12,13 @@ cd "$(dirname "$0")/.."
 
 if [ -z "${CI:-}" ] && [ -z "${RUSTUP_TOOLCHAIN:-}" ]; then
   pinned=$(sed -n 's/^ *toolchain: \([0-9][0-9.]*\) *$/\1/p' .github/workflows/ci.yml | head -n 1)
-  if [ -n "$pinned" ]; then
-    export RUSTUP_TOOLCHAIN="$pinned"
+  if [ -z "$pinned" ]; then
+    # Never fall back to the local default: that silent difference from CI
+    # is what this script exists to prevent.
+    echo "rust-checks: found no pinned Rust version (a line like 'toolchain: 1.100.1') in .github/workflows/ci.yml; fix the pin there or set RUSTUP_TOOLCHAIN" >&2
+    exit 1
   fi
+  export RUSTUP_TOOLCHAIN="$pinned"
 fi
 
 run_fmt() {
