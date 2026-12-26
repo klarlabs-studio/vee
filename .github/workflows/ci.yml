@@ -1,7 +1,10 @@
 name: CI
 
 on:
+  # A branch is checked through its pull request; running on its push as well
+  # did everything twice.
   push:
+    branches: [main]
   pull_request:
 
 permissions:
