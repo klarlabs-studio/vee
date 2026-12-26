@@ -117,8 +117,24 @@ fn thread_suggestion(
 /// a finding a severity floor raised is posted (even from `info`) and labelled
 /// with the severity that blocked it. A raised finding says so in its text.
 pub fn findings_for_publication(findings: &[Finding], gate: &GateDecision) -> Vec<Finding> {
+    let findings: Vec<Finding> = findings
+        .iter()
+        .map(|finding| {
+            let mut published = finding.clone();
+            if let Some(cited) = finding.unsupported_citation() {
+                if !gate.blocking_findings.contains(&finding.id) {
+                    published.rationale = format!(
+                        "{}\n\n{}",
+                        finding.rationale,
+                        crate::cited_lines::why_not_blocking(cited)
+                    );
+                }
+            }
+            published
+        })
+        .collect();
     let Some(inputs) = gate.replay_inputs.as_ref() else {
-        return findings.to_vec();
+        return findings;
     };
     findings
         .iter()
@@ -605,6 +621,7 @@ mod tests {
     fn a_thread_lists_the_pages_its_finding_cites() {
         let mut finding = Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: "f".into(),
@@ -742,6 +759,7 @@ mod tests {
         );
         let kept = Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: "f".into(),
@@ -865,6 +883,7 @@ mod tests {
         .unwrap();
         let finding = |id: &str, path: &str| Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: id.into(),
@@ -915,6 +934,7 @@ mod tests {
     fn finding(id: &str, line: u32, severity: Severity) -> Finding {
         Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: id.into(),

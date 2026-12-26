@@ -547,6 +547,48 @@ pub struct Finding {
     /// does not block to its own list, and never anything else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known: Option<KnownFinding>,
+    /// Code outside the finding's own line that its reviewer says it rests
+    /// on, as Vee checked it (#212). Not part of the finding's identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cited_lines: Vec<CitedLine>,
+}
+
+/// The most lines a finding may cite, and the most characters kept of each.
+pub const MAX_CITED_LINES: usize = 10;
+pub const MAX_CITED_LINE_CHARS: usize = 500;
+
+/// The version of a file a cited line is in.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CitedVersion {
+    /// With the change.
+    #[default]
+    After,
+    /// Without it, such as a line the change removes.
+    Before,
+}
+
+/// A line of code a finding rests on, and what Vee found when it looked.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CitedLine {
+    pub path: String,
+    pub quote: String,
+    #[serde(default)]
+    pub version: CitedVersion,
+    /// Why the citation does not support the finding; absent when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<CitationProblem>,
+}
+
+/// Why a cited line does not support a finding.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CitationProblem {
+    /// The cited version of the file has no such line, or there is no such
+    /// file.
+    NotInVersion,
+    /// The line may exist, but the reviewer was not shown it.
+    NotShown,
 }
 
 /// Why a reviewer says a finding is already known (#169).
@@ -609,6 +651,22 @@ impl FindingSuggestion {
 }
 
 impl Finding {
+    /// The first cited line that does not support this finding. A finding
+    /// with one is shown, but never blocks the gate (#212).
+    pub fn unsupported_citation(&self) -> Option<&CitedLine> {
+        self.cited_lines
+            .iter()
+            .find(|cited| cited.problem.is_some())
+    }
+
+    /// Merge what another report of the same defect cites: one report whose
+    /// citations hold is enough for the finding to stand.
+    pub fn merge_cited_lines(&mut self, other: &Finding) {
+        if self.unsupported_citation().is_some() && other.unsupported_citation().is_none() {
+            self.cited_lines.clone_from(&other.cited_lines);
+        }
+    }
+
     /// Whether enough of a sampled reviewer's runs reported this finding for it to block.
     /// Unsampled findings always qualify.
     pub fn meets_sample_quorum(&self) -> bool {
@@ -694,6 +752,19 @@ pub struct ProviderFinding {
     /// The reviewer's claim that the finding is already known (#169).
     #[serde(default)]
     pub known: Option<KnownFinding>,
+    /// Code elsewhere the finding rests on (#212); Vee checks every line.
+    #[serde(default)]
+    pub cited_lines: Vec<ProviderCitedLine>,
+}
+
+/// Untrusted citation from a reviewer.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderCitedLine {
+    pub path: String,
+    pub quote: String,
+    #[serde(default)]
+    pub version: Option<CitedVersion>,
 }
 
 /// Untrusted replacement text from a reviewer for the finding's lines.
@@ -1119,6 +1190,18 @@ where
         .into_iter()
         .map(|finding| Finding {
             known: finding.known,
+            cited_lines: finding
+                .cited_lines
+                .into_iter()
+                .filter(|cited| !cited.quote.trim().is_empty())
+                .take(MAX_CITED_LINES)
+                .map(|cited| CitedLine {
+                    path: cited.path,
+                    quote: cited.quote.chars().take(MAX_CITED_LINE_CHARS).collect(),
+                    version: cited.version.unwrap_or_default(),
+                    problem: None,
+                })
+                .collect(),
             restated_fingerprints: Vec::new(),
             id: String::new(),
             fingerprint: String::new(),
@@ -1271,6 +1354,7 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
         .collect();
     let meets_blocking_policy = |f: &Finding| {
         !f.advisory
+            && f.unsupported_citation().is_none()
             && f.meets_sample_quorum()
             && (policy.blocks_at(&policy.block_severities, f)
                 && f.confidence.unwrap_or(0) >= policy.minimum_confidence
@@ -1617,6 +1701,7 @@ mod tests {
     fn finding(id: &str, severity: Severity, confidence: Option<u8>) -> Finding {
         Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: id.into(),

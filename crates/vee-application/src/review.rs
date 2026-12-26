@@ -2011,6 +2011,29 @@ pub fn run_review_with_provider_and_selection_context(
                         // A reviewer's word that the base has the defect too
                         // stands only when its line is in the base (#169).
                         crate::held_back::verify_in_base_claims(root, &change_set, &mut normalized);
+                        // A finding that rests on code that is not there, or
+                        // that its reviewer never saw, must not block (#212).
+                        let request: serde_json::Value =
+                            serde_json::from_slice(&reviewer.request.stdin)
+                                .map_err(|error| format!("reading a review request: {error}"))?;
+                        let explores = reviewer.request.exploration.is_some();
+                        let read_files = match &exploration {
+                            Some(exploration) if explores => {
+                                exploration.summary(reviewer.index)?.files
+                            }
+                            _ => Vec::new(),
+                        };
+                        crate::cited_lines::check(
+                            root,
+                            &change_set,
+                            &crate::cited_lines::Shown {
+                                request: &request,
+                                read_files: read_files.into_iter().collect(),
+                                maybe_more: (explores && reviewer.cache_hit)
+                                    || !reviewer.request.mcp_servers.is_empty(),
+                            },
+                            &mut normalized,
+                        )?;
                         if let Err(error) = validate_rule_attributions(
                             &mut normalized,
                             &applicable_rule_guidance,
@@ -2982,6 +3005,7 @@ pub(crate) fn deduplicate_findings(findings: Vec<vee_core::Finding>) -> Vec<vee_
             let existing = &mut merged[index];
             // Advisory only while every reporting reviewer is advisory.
             existing.advisory &= finding.advisory;
+            existing.merge_cited_lines(&finding);
             existing.reviewer_ids.extend(finding.reviewer_ids);
             existing.reviewer_ids.sort();
             existing.reviewer_ids.dedup();
@@ -3080,6 +3104,7 @@ mod rule_attribution_contract_tests {
     fn finding() -> vee_core::Finding {
         vee_core::Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: "FIND-1".into(),
@@ -3313,6 +3338,7 @@ mod finding_deduplication_tests {
     fn finding(severity: vee_core::Severity, confidence: Option<u8>) -> vee_core::Finding {
         vee_core::Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: format!("{severity:?}-{confidence:?}"),

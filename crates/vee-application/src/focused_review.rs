@@ -102,7 +102,7 @@ pub(crate) fn fence_for(text: &str) -> String {
 
 /// Removes the `+ 12 | ` marker and line number that `numbered_source` renders,
 /// which models often copy along with the statement.
-fn strip_rendered_prefix(line: &str) -> &str {
+pub(crate) fn strip_rendered_prefix(line: &str) -> &str {
     let rest = line.trim_start();
     let rest = rest.strip_prefix('+').unwrap_or(rest).trim_start();
     let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
@@ -216,6 +216,9 @@ pub(crate) fn structure_schema(
             .get_mut("properties")
             .and_then(serde_json::Value::as_object_mut)
         {
+            // The structuring request holds one file and the notes, so a model
+            // cannot copy a line of another file exactly (#212).
+            properties.remove("cited_lines");
             if allowed.is_empty() {
                 properties.remove("rule_attributions");
             } else if let Some(attributions) = properties.get_mut("rule_attributions") {
@@ -447,9 +450,12 @@ pub(crate) fn largest_request_tokens(
         .get("instructions")
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
+    // The schema as the structuring request sends it, with every rule that
+    // may be allowed in it.
+    let guidance = rule_guidance(input)?;
     let schema = input
         .get("output_schema")
-        .map(serde_json::to_string)
+        .map(|schema| serde_json::to_string(&structure_schema(schema, &guidance)))
         .transpose()
         .map_err(|error| error.to_string())?
         .unwrap_or_default();

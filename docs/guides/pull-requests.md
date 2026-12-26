@@ -45,7 +45,9 @@ threads there stay open until someone resolves them.
 2. Add the model key as a repository secret, for example
    `ANTHROPIC_API_KEY`.
 3. Commit `.github/workflows/vee.yml`. The next pull request gets a "Vee"
-   check, and a thread on each finding on a changed line.
+   check, and a thread on each finding on a changed line. A thread that says
+   "Not blocking: this rests on …" names code its reviewer relied on that is
+   not in the change's version of the file, or that Vee did not show it.
 
 The workflow checks out the pull request's head with full history and uses
 the Vee action at the release that wrote it. The action installs that

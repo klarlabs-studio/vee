@@ -607,6 +607,7 @@ mod tests {
             assessments: Vec::new(),
             finding: Finding {
                 known: None,
+                cited_lines: Vec::new(),
                 restated_fingerprints: Vec::new(),
                 suggestion: None,
                 id: id.into(),

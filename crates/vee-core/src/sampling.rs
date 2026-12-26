@@ -160,6 +160,7 @@ impl Group {
         let reported = self.samples.len() as u32;
         let mut representative = self.reports.swap_remove(0);
         for report in &self.reports {
+            representative.merge_cited_lines(report);
             for evidence_id in &report.evidence_ids {
                 if !representative.evidence_ids.contains(evidence_id) {
                     representative.evidence_ids.push(evidence_id.clone());
@@ -315,6 +316,7 @@ fn merge_restatements(mut members: Vec<Finding>) -> Finding {
     let mut representative = members.remove(0);
     for member in members {
         representative.advisory &= member.advisory;
+        representative.merge_cited_lines(&member);
         if representative.suggestion.is_none() {
             representative.suggestion = member.suggestion;
         }
@@ -399,6 +401,7 @@ mod tests {
     fn finding(fingerprint: &str, path: &str, line: Option<u32>, severity: Severity) -> Finding {
         Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: format!("find_{fingerprint}"),
@@ -422,6 +425,7 @@ mod tests {
     fn said(fingerprint: &str, line: u32, category: &str, rationale: &str) -> Finding {
         Finding {
             known: None,
+            cited_lines: Vec::new(),
             category: category.into(),
             rationale: rationale.into(),
             ..finding(fingerprint, "src/lib.rs", Some(line), Severity::High)

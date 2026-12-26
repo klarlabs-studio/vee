@@ -6,6 +6,7 @@ pub mod approval_report;
 pub mod attestation;
 mod aws_sigv4;
 pub mod ci;
+mod cited_lines;
 pub mod conditions;
 mod config;
 mod context_budget;

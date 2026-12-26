@@ -5,6 +5,7 @@ fn record(index: usize, reviewer: &str, reported: u32, samples: u32) -> vee_core
     vee_core::FindingRecord {
         finding: vee_core::Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: format!("find_{index:012x}"),

@@ -114,6 +114,25 @@
               "maxLength": 2048
             }
           },
+          "cited_lines": {
+            "type": "array",
+            "maxItems": 10,
+            "description": "Code outside the finding's own line that it rests on, as its reviewer cited it and Vee checked it. A finding with a problem on any of these lines never blocks the gate. Absent when none were cited.",
+            "items": {
+              "type": "object",
+              "required": ["path", "quote", "version"],
+              "properties": {
+                "path": { "type": "string" },
+                "quote": { "type": "string", "maxLength": 500 },
+                "version": { "enum": ["after", "before"] },
+                "problem": {
+                  "enum": ["not_in_version", "not_shown"],
+                  "description": "not_in_version: the file has no such line in that version. not_shown: the reviewer was not shown the line. Absent when the line was found."
+                }
+              },
+              "additionalProperties": false
+            }
+          },
           "restated_fingerprints": {
             "type": "array",
             "description": "Fingerprints of other findings of this review that restated this one and were merged into it (review.finding_grouping: subject, the default, or meaning). Absent when none were.",

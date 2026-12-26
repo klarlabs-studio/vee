@@ -767,6 +767,7 @@ mod tests {
         {
             let finding = vee_core::Finding {
                 known: None,
+                cited_lines: Vec::new(),
                 restated_fingerprints: Vec::new(),
                 suggestion: None,
                 id: finding_id.into(),
