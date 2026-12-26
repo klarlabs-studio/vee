@@ -1194,6 +1194,32 @@ fn a_finding_blocks_only_when_the_lines_it_cites_hold() {
         let reason =
             format!("1 finding does not block, because the code it rests on does not hold: {id}");
         let section = crate::cited_lines::held_section(&review.held_by_citations);
+        // What people read in the pull request: the summary and the thread.
+        let summary = crate::ci::summary_text(
+            &review,
+            review.gate.status,
+            "0123456789",
+            None,
+            None,
+            Default::default(),
+        );
+        let threads = crate::publication::findings_for_publication(&review.findings, &review.gate);
+        let note = "Not blocking: this rests on `if visible(path) != want {` in `core/panic_test.go`, and that file has no such line with this change.";
+        assert_eq!(
+            threads[0].rationale.ends_with(note),
+            problem.is_some(),
+            "{name}"
+        );
+        assert_eq!(
+            summary.contains(note),
+            problem.is_some(),
+            "{name}: {summary}"
+        );
+        assert_eq!(
+            summary.contains("1 finding does not block"),
+            problem.is_some(),
+            "{name}"
+        );
         if problem.is_some() {
             assert_eq!(held, [id], "{name}");
             assert!(

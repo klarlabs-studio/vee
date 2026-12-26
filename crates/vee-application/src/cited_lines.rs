@@ -301,6 +301,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_reader_learns_which_line_failed_and_why() {
+        use CitationProblem::{FileNotShown, NotInVersion, NotShown};
+        use CitedVersion::{After, Before};
+        for (quote, version, problem, expected) in [
+            (
+                "run()",
+                After,
+                NotInVersion,
+                "`run()` in `a.go`, and that file has no such line with this change.",
+            ),
+            (
+                "run()",
+                Before,
+                NotInVersion,
+                "`run()` in `a.go`, and that file had no such line before this change.",
+            ),
+            (
+                "run()",
+                Before,
+                NotShown,
+                "`run()` in `a.go`, which Vee did not show the reviewer.",
+            ),
+            (
+                "",
+                After,
+                FileNotShown,
+                "code in `a.go`, which Vee did not show the reviewer.",
+            ),
+            // Neither can end the code span and add text of its own.
+            (
+                "a ` b",
+                After,
+                NotShown,
+                "`a ' b` in `a.go`, which Vee did not show the reviewer.",
+            ),
+        ] {
+            let text = why_not_blocking(&CitedLine {
+                path: "a.go".into(),
+                quote: quote.into(),
+                version,
+                problem: Some(problem),
+            });
+            assert_eq!(text, format!("Not blocking: this rests on {expected}"));
+        }
+    }
+
+    #[test]
     fn a_quote_holds_however_a_model_copied_it() {
         let text = "func a(args ...string) {\n\tif visible( path ) != want {\n\t}\n}\n";
         for quote in [

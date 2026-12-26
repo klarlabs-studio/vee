@@ -1644,7 +1644,7 @@ fn publish_summary(
 
 /// The optional sections of Vee's summary comment.
 #[derive(Clone, Copy, Default)]
-struct SummarySections<'a> {
+pub(crate) struct SummarySections<'a> {
     walkthrough: Option<&'a str>,
     self_review: Option<&'a str>,
     /// The findings held back by earlier dismissals (#169).
@@ -1657,7 +1657,7 @@ struct SummarySections<'a> {
     in_base: Option<&'a str>,
 }
 
-fn summary_text(
+pub(crate) fn summary_text(
     review: &crate::ReviewResult,
     gate: vee_core::GateStatus,
     head_oid: &str,
