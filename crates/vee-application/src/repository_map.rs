@@ -4485,6 +4485,7 @@ fn cross_impact_with_baselines(
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
     let (rust_coverage_complete, rust_limitations) = resolve_rust_consumer_references(
+        find_rust_analyzer_executable().as_deref(),
         &mut references,
         &rust_references,
         producer_impact,
@@ -5081,7 +5082,10 @@ impl RustSemanticBudget {
     };
 }
 
+/// `executable` is the rust-analyzer to ask. The caller finds it, so a test can
+/// name its own server without changing the environment of the whole process.
 fn resolve_rust_consumer_references(
+    executable: Option<&Path>,
     references: &mut Vec<ConsumerSymbolReference>,
     candidate_indices: &[usize],
     producer_impact: &crate::ImpactAssessment,
@@ -5095,7 +5099,7 @@ fn resolve_rust_consumer_references(
     let _lock = RUST_CROSS_REPO_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some(executable) = find_rust_analyzer_executable() else {
+    let Some(executable) = executable else {
         return (
             true,
             vec![
@@ -5159,21 +5163,18 @@ fn resolve_rust_consumer_references(
             break;
         }
         let remaining = budget.total.saturating_sub(started.elapsed());
-        let mut session = match RustAnalyzerSession::start(
-            &executable,
-            &root,
-            remaining.min(budget.initialize),
-        ) {
-            Ok(session) => session,
-            Err(error) => {
-                complete = false;
-                limitations.push(format!(
+        let mut session =
+            match RustAnalyzerSession::start(executable, &root, remaining.min(budget.initialize)) {
+                Ok(session) => session,
+                Err(error) => {
+                    complete = false;
+                    limitations.push(format!(
                     "rust-analyzer could not initialize for {} ({error}); syntax matches retained.",
                     root.display()
                 ));
-                continue;
-            }
-        };
+                    continue;
+                }
+            };
         let total_deadline = started + budget.total;
         if let Err(error) = session.wait_until_quiescent(total_deadline) {
             complete = false;
@@ -7183,9 +7184,6 @@ mod tests {
         let mut permissions = std::fs::metadata(&fake_server).unwrap().permissions();
         permissions.set_mode(0o755);
         std::fs::set_permissions(&fake_server, permissions).unwrap();
-        let previous = std::env::var_os("VEE_RUST_ANALYZER");
-        std::env::set_var("VEE_RUST_ANALYZER", &fake_server);
-
         let mut references = vec![
             super::ConsumerSymbolReference {
                 consumer_repository: consumer.canonical().unwrap().display().to_string(),
@@ -7226,6 +7224,7 @@ mod tests {
             limitations: Vec::new(),
         };
         let (complete, limitations) = super::resolve_rust_consumer_references(
+            Some(&fake_server),
             &mut references,
             &[0, 1],
             &impact,
@@ -7233,12 +7232,6 @@ mod tests {
             std::slice::from_ref(&consumer),
             super::RustSemanticBudget::DEFAULT,
         );
-        if let Some(previous) = previous {
-            std::env::set_var("VEE_RUST_ANALYZER", previous);
-        } else {
-            std::env::remove_var("VEE_RUST_ANALYZER");
-        }
-
         assert!(complete, "{limitations:?}");
         assert!(limitations.is_empty(), "{limitations:?}");
         assert_eq!(references.len(), 1);
