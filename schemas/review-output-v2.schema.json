@@ -117,7 +117,7 @@
           "cited_lines": {
             "type": "array",
             "maxItems": 10,
-            "description": "Code outside the finding's own line that it rests on, as its reviewer cited it and Vee checked it. A finding with a problem on any of these lines never blocks the gate. Absent when none were cited.",
+            "description": "Code outside the finding's own line that it rests on, as its reviewer cited it and Vee checked it. A finding does not block the gate when none of these lines holds, or when nothing of its own file was shown. Absent when none were cited.",
             "items": {
               "type": "object",
               "required": ["path", "quote", "version"],
@@ -126,8 +126,8 @@
                 "quote": { "type": "string", "maxLength": 500 },
                 "version": { "enum": ["after", "before"] },
                 "problem": {
-                  "enum": ["not_in_version", "not_shown"],
-                  "description": "not_in_version: the file has no such line in that version. not_shown: the reviewer was not shown the line. Absent when the line was found."
+                  "enum": ["not_in_version", "not_shown", "file_not_shown"],
+                  "description": "not_in_version: the file has no such line in that version. not_shown: the reviewer was not shown the line. file_not_shown: the reviewer was shown nothing of the finding's own file. Absent when the line was found."
                 }
               },
               "additionalProperties": false
@@ -620,6 +620,24 @@
     "repository_index_digest": {
       "type": "string",
       "description": "Digest of the local repository index whose cross-repository references reviewers received (ADR 0053)."
+    },
+    "held_by_citations": {
+      "type": "array",
+      "description": "Findings that do not block only because the code they rest on is not there or was not shown to their reviewer (ADR 0081). gate.reasons counts and names them too. Absent when there are none.",
+      "items": {
+        "type": "object",
+        "required": ["finding_id", "path", "line", "cited"],
+        "properties": {
+          "finding_id": { "type": "string" },
+          "path": { "type": ["string", "null"] },
+          "line": { "type": ["integer", "null"], "minimum": 1 },
+          "cited": {
+            "type": "object",
+            "description": "The cited line that did not hold, as in the finding's cited_lines."
+          }
+        },
+        "additionalProperties": false
+      }
     },
     "linked_context": {
       "type": "array",

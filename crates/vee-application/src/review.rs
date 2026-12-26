@@ -51,6 +51,11 @@ pub struct ReviewResult {
     /// by finding ID. Shown to people; never part of the gate.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub finding_history: std::collections::BTreeMap<String, crate::finding_history::FindingHistory>,
+    /// The findings that do not block only because the code they rest on is not
+    /// there or was not shown to their reviewer (#212). The gate's reasons
+    /// count and name them too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_by_citations: Vec<crate::cited_lines::HeldFinding>,
     /// What the change's description links to, as reviewers received it
     /// (ADR 0050). Context only: never part of the gate.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2545,6 +2550,7 @@ pub fn run_review_with_provider_and_selection_context(
             .iter()
             .map(crate::documentation::DocumentationReference::from)
             .collect(),
+        held_by_citations: crate::cited_lines::held_findings(&decision, &findings),
         linked_context: linked_items
             .iter()
             .map(|item| crate::linked_context::LinkedItem {

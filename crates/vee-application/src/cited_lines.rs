@@ -4,14 +4,15 @@
 //! definition. Vee looks each one up in the version of the file it is said to
 //! be in, and in what the reviewer was shown. A finding that rests on a line
 //! that is not there, or that its reviewer never saw, stays visible but does
-//! not block.
+//! not block, unless another line it cites holds. Every such finding is counted
+//! and named in the review, its summary and the gate's reasons.
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use vee_core::{ChangeSet, CitationProblem, CitedLine, CitedVersion, Finding};
+use vee_core::{ChangeSet, CitationProblem, CitedLine, CitedVersion, Finding, GateDecision};
 
 /// How a reviewer cites the code its finding rests on.
-pub(crate) const CITED_LINES_INSTRUCTIONS: &str = "When a finding rests on code outside its own `path` and `line`, such as a caller, a test or a definition that no longer fits, list each such line in `cited_lines`: its `path` and, as `quote`, the line copied exactly. Vee looks the line up in the file as it is with the change, and a finding with a citation that does not hold cannot block. So check first that the change does not remove the line, and cite only code you were shown. Set `version` to `before` only for a line of the version before the change, such as one the change wrongly removes.";
+pub(crate) const CITED_LINES_INSTRUCTIONS: &str = "When a finding rests on code outside its own `path` and `line`, such as a caller, a test or a definition that no longer fits, list each such line in `cited_lines`: its `path` and, as `quote`, the line copied exactly. Vee looks the line up in the file as it is with the change, and a finding none of whose citations holds cannot block. So check first that the change does not remove the line, and cite only code you were shown. Set `version` to `before` only for a line of the version before the change, such as one the change wrongly removes.";
 
 /// What one reviewer had in front of it.
 pub(crate) struct Shown<'a> {
@@ -33,6 +34,20 @@ pub(crate) fn check(
     findings: &mut [Finding],
 ) -> Result<(), String> {
     for finding in findings {
+        let own_line = match (&finding.path, finding.line) {
+            (Some(path), Some(line)) => read(root, change_set, path, CitedVersion::After)?
+                .and_then(|text| Some(text.lines().nth(line.checked_sub(1)? as usize)?.to_owned())),
+            _ => None,
+        };
+        // Citing the finding's own line again supports nothing.
+        let own_path = finding.path.clone();
+        finding.cited_lines.retain(|cited| {
+            cited.version != CitedVersion::After
+                || crate::exploration::normalize_path(&cited.path) != own_path
+                || !own_line
+                    .as_deref()
+                    .is_some_and(|line| holds(line, &cited.quote))
+        });
         for cited in &mut finding.cited_lines {
             let Some(path) = crate::exploration::normalize_path(&cited.path) else {
                 cited.problem = Some(CitationProblem::NotInVersion);
@@ -43,23 +58,19 @@ pub(crate) fn check(
         }
         // The finding's own file counts too: a reviewer that only knew its
         // name cannot know what is on a line of it.
-        let (Some(path), Some(line)) = (&finding.path, finding.line) else {
-            continue;
-        };
-        if !shown.has_file(path) {
-            let source = read(root, change_set, path, CitedVersion::After)?.unwrap_or_default();
-            finding.cited_lines.push(CitedLine {
-                path: path.clone(),
-                quote: source
-                    .lines()
-                    .nth(line.saturating_sub(1) as usize)
-                    .unwrap_or_default()
-                    .chars()
-                    .take(vee_core::MAX_CITED_LINE_CHARS)
-                    .collect(),
-                version: CitedVersion::After,
-                problem: Some(CitationProblem::NotShown),
-            });
+        if let (Some(path), Some(_)) = (&finding.path, finding.line) {
+            if !shown.has_file(path) {
+                finding.cited_lines.push(CitedLine {
+                    path: path.clone(),
+                    quote: own_line
+                        .unwrap_or_default()
+                        .chars()
+                        .take(vee_core::MAX_CITED_LINE_CHARS)
+                        .collect(),
+                    version: CitedVersion::After,
+                    problem: Some(CitationProblem::FileNotShown),
+                });
+            }
         }
     }
     Ok(())
@@ -213,6 +224,56 @@ fn collapsed(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// A finding that would block, had the code it rests on held.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct HeldFinding {
+    pub finding_id: String,
+    pub path: Option<String>,
+    pub line: Option<u32>,
+    pub cited: CitedLine,
+}
+
+/// The findings of a review that do not block only because of what they cite,
+/// judged by the policy its gate used.
+pub(crate) fn held_findings(gate: &GateDecision, findings: &[Finding]) -> Vec<HeldFinding> {
+    let Some(inputs) = gate.replay_inputs.as_ref() else {
+        return Vec::new();
+    };
+    let mut held: Vec<HeldFinding> = inputs
+        .policy
+        .held_by_citations(&inputs.reviewer_policies, findings)
+        .filter_map(|finding| {
+            Some(HeldFinding {
+                finding_id: finding.id.clone(),
+                path: finding.path.clone(),
+                line: finding.line,
+                cited: finding.unsupported_citation()?.clone(),
+            })
+        })
+        .collect();
+    held.sort_by(|a, b| a.finding_id.cmp(&b.finding_id));
+    held
+}
+
+/// The summary's section naming those findings. It is open, not collapsed: a
+/// right finding that lost its weight must be easy to notice.
+pub(crate) fn held_section(held: &[HeldFinding]) -> Option<String> {
+    if held.is_empty() {
+        return None;
+    }
+    let mut text = format!("**{}:**", vee_core::held_by_citations_reason(held.len()));
+    for finding in held {
+        text.push_str(&format!(
+            "\n- `{}:{}` ({}). {}",
+            finding.path.as_deref().unwrap_or("").replace('`', "'"),
+            finding.line.unwrap_or(0),
+            finding.finding_id,
+            crate::posted_text::neutralize(&why_not_blocking(&finding.cited)),
+        ));
+    }
+    Some(text)
+}
+
 /// Why a finding of blocking severity does not block, for people to read.
 pub(crate) fn why_not_blocking(cited: &CitedLine) -> String {
     let quote = collapsed(&cited.quote).replace('`', "'");
@@ -223,7 +284,7 @@ pub(crate) fn why_not_blocking(cited: &CitedLine) -> String {
     };
     let path = cited.path.replace('`', "'");
     match (cited.problem, cited.version) {
-        (Some(CitationProblem::NotShown), _) => format!(
+        (Some(CitationProblem::NotShown | CitationProblem::FileNotShown), _) => format!(
             "Not blocking: this rests on {line} in `{path}`, which Vee did not show the reviewer."
         ),
         (_, CitedVersion::After) => format!(

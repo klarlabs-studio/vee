@@ -1,6 +1,6 @@
 # ADR 0081: A finding blocks only on code that is there and was shown
 
-- Status: proposed
+- Status: Accepted by the owner, 2026-12-26, with two safeguards (points 4 and 5)
 - Date: 2026-12-26
 - Issue: #212
 - Builds on: [ADR 0075](0075-findings-next-to-a-changed-line-anchor-to-it.md)
@@ -18,14 +18,16 @@ Two things were missing:
 
 1. Every file in a request says what the change does to it: `added`, `changed`, `only_deletions`, `deleted`, `renamed`, `content_unchanged` (only another mode) or `not_changed` (there as context). It also names the lines the change removes, numbered in the old version. A file counts as renamed only when exactly one deleted file had the same content.
 2. A reviewer lists the code outside its finding's own line in `cited_lines`: path, the line copied exactly, and `version: before` for a line of the old version.
-3. Vee looks up each cited line. A finding does not block when the cited version of the file has no such line, when there is no such file, or when the reviewer was not shown it. The same holds when the reviewer was shown nothing of the finding's own file.
-4. Such a finding stays in the review with its severity, and its thread says which line did not hold.
-5. When several reports of one defect merge, one whose citations hold is enough for it to block.
+3. Vee looks up each cited line. A citation does not hold when that version of the file has no such line, when there is no such file, or when the reviewer was not shown it. A finding that cites code does not block when none of its citations holds. It also does not block when the reviewer was shown nothing of the finding's own file.
+4. **Safeguard: one wrong extra citation is not enough.** Vee cannot tell which of several cited lines a finding rests on. So a finding keeps blocking as long as one line it cites, other than its own, holds.
+5. **Safeguard: nothing loses its weight unseen.** Every finding that does not block only for this reason is counted and named: in the review's JSON (`held_by_citations`), in the gate's reasons, which the check and the command line show, and directly under the verdict in the pull request summary. It stays in the review with its severity, and its thread says which line did not hold.
+6. When several reports of one defect merge, one that may block is enough for it to block.
 
 Vee compares lines, not the wording of the finding. White space does not count, a quote may be part of a line, and copied marks such as `+` or a line number are ignored, so a real finding does not stop blocking over how it was quoted.
 
 ## Limits
 
+- The finding of nox#1481 does not block when the removed call is what it cites. Had the reviewer also cited another line that is there, it would still block, by point 4.
 - A finding that names other code only in its text, without citing it, is judged as before. The prompt asks for the citation; Vee cannot force it.
 - A finding about a wrongly removed line must cite it with `version: before`. Cited as `after`, the line is not found and the finding does not block. It stays visible.
 - For a reviewer with its own MCP servers, and for a cached answer of a reviewer that read files itself, Vee does not know everything the reviewer saw. It then checks only that the line exists.

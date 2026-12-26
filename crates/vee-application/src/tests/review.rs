@@ -519,6 +519,7 @@ fn legacy_review_without_policy_findings_falls_back_to_display_findings() {
         finding_history: Default::default(),
         work_item: None,
         work_item_token_env: None,
+        held_by_citations: Vec::new(),
         linked_context: Vec::new(),
         repository_index_digest: None,
         documentation_context: Vec::new(),
@@ -1148,24 +1149,26 @@ fn review_of_a_finding_that_cites(root: &Path, cited_lines: serde_json::Value) -
 #[test]
 fn a_finding_blocks_only_when_the_lines_it_cites_hold() {
     let directory = repository_with_every_kind_of_change();
-    for (name, quote, problem, status) in [
+    let cite = |quote: &str| serde_json::json!({"path": "core/panic_test.go", "quote": quote});
+    let (removed, there) = (
+        "if visible(path) != want {",
+        "func TestLast(t *testing.T) {}",
+    );
+    for (name, cited, problem, status) in [
         (
             "the change removes the cited line",
-            "if visible(path) != want {",
+            serde_json::json!([cite(removed)]),
             Some(vee_core::CitationProblem::NotInVersion),
             vee_core::GateStatus::Pass,
         ),
         (
-            "the cited line is there",
-            "func TestLast(t *testing.T) {}",
+            "one right and one wrong citation",
+            serde_json::json!([cite(removed), cite(there)]),
             None,
             vee_core::GateStatus::Block,
         ),
     ] {
-        let review = review_of_a_finding_that_cites(
-            directory.path(),
-            serde_json::json!([{"path": "core/panic_test.go", "quote": quote}]),
-        );
+        let review = review_of_a_finding_that_cites(directory.path(), cited);
         assert_eq!(
             review.findings.len(),
             1,
@@ -1179,6 +1182,66 @@ fn a_finding_blocks_only_when_the_lines_it_cites_hold() {
             review.gate.status, status,
             "{name}: {:?}",
             review.gate.reasons
+        );
+        // A finding that lost its weight is counted and named wherever people
+        // or programs look: the review, the gate's reasons and the summary.
+        let id = &review.findings[0].id;
+        let held: Vec<&String> = review
+            .held_by_citations
+            .iter()
+            .map(|held| &held.finding_id)
+            .collect();
+        let reason =
+            format!("1 finding does not block, because the code it rests on does not hold: {id}");
+        let section = crate::cited_lines::held_section(&review.held_by_citations);
+        if problem.is_some() {
+            assert_eq!(held, [id], "{name}");
+            assert!(
+                review.gate.reasons.contains(&reason),
+                "{:?}",
+                review.gate.reasons
+            );
+            let section = section.unwrap();
+            for part in ["1 finding does not block", "core/panic.go:3", id, removed] {
+                assert!(section.contains(part), "{part} is not in {section}");
+            }
+        } else {
+            assert!(held.is_empty() && section.is_none(), "{name}: {held:?}");
+            assert!(!review.gate.reasons.contains(&reason), "{name}");
+        }
+    }
+}
+
+/// Which citations keep a finding from blocking. Vee cannot tell which of
+/// several lines a finding rests on, so one that holds is enough.
+#[test]
+fn one_citation_that_holds_is_enough_unless_the_own_file_was_not_shown() {
+    use vee_core::CitationProblem::{FileNotShown, NotInVersion, NotShown};
+    for (problems, expected) in [
+        (vec![], None),
+        (vec![None], None),
+        (vec![Some(NotInVersion)], Some(NotInVersion)),
+        (vec![Some(NotInVersion), Some(NotShown)], Some(NotInVersion)),
+        (vec![Some(NotInVersion), None], None),
+        (vec![None, Some(NotShown)], None),
+        (vec![None, Some(FileNotShown)], Some(FileNotShown)),
+    ] {
+        let mut finding = finding_at("cites", 3);
+        finding.cited_lines = problems
+            .iter()
+            .map(|problem| vee_core::CitedLine {
+                path: "a.go".into(),
+                quote: "call()".into(),
+                version: vee_core::CitedVersion::After,
+                problem: *problem,
+            })
+            .collect();
+        assert_eq!(
+            finding
+                .unsupported_citation()
+                .and_then(|cited| cited.problem),
+            expected,
+            "{problems:?}"
         );
     }
 }
@@ -1318,6 +1381,46 @@ fn a_cited_line_is_looked_up_in_its_version_and_in_what_was_shown() {
     }
 }
 
+/// Citing the finding's own line supports nothing, so it cannot save a finding
+/// whose other citation is wrong.
+#[test]
+fn the_own_line_is_no_citation() {
+    let directory = repository_with_every_kind_of_change();
+    let root = directory.path();
+    let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
+    let request = serde_json::json!({"context_files": [
+        {"path": "core/panic.go", "content": "func record(p string) string { return report.Visible(p) }"},
+    ]});
+    let mut finding = finding_at("own", 3);
+    finding.path = Some("core/panic.go".into());
+    finding.cited_lines = [
+        ("core/panic.go", "return report.Visible(p)"),
+        ("core/panic_test.go", "visible(path)"),
+    ]
+    .map(|(path, quote)| vee_core::CitedLine {
+        path: path.into(),
+        quote: quote.into(),
+        version: vee_core::CitedVersion::After,
+        problem: None,
+    })
+    .to_vec();
+    crate::cited_lines::check(
+        root,
+        &snapshot,
+        &crate::cited_lines::Shown {
+            request: &request,
+            read_files: Default::default(),
+            maybe_more: false,
+        },
+        std::slice::from_mut(&mut finding),
+    )
+    .unwrap();
+    let cited = finding
+        .unsupported_citation()
+        .expect("only the own line holds");
+    assert_eq!(cited.path, "core/panic_test.go");
+}
+
 /// A reviewer that was shown nothing of a file cannot know what is on a line
 /// of it, so a finding there does not block.
 #[test]
@@ -1344,7 +1447,7 @@ fn a_finding_in_a_file_that_was_not_shown_does_not_hold() {
     let cited = finding
         .unsupported_citation()
         .expect("the file was not shown");
-    assert_eq!(cited.problem, Some(vee_core::CitationProblem::NotShown));
+    assert_eq!(cited.problem, Some(vee_core::CitationProblem::FileNotShown));
     assert!(cited.quote.contains("report.Visible"), "{cited:?}");
 }
 

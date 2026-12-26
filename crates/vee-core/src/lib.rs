@@ -589,6 +589,9 @@ pub enum CitationProblem {
     NotInVersion,
     /// The line may exist, but the reviewer was not shown it.
     NotShown,
+    /// The reviewer was shown nothing of the finding's own file, so it cannot
+    /// know what is on the line it names.
+    FileNotShown,
 }
 
 /// Why a reviewer says a finding is already known (#169).
@@ -651,12 +654,22 @@ impl FindingSuggestion {
 }
 
 impl Finding {
-    /// The first cited line that does not support this finding. A finding
-    /// with one is shown, but never blocks the gate (#212).
+    /// The cited line that keeps this finding from blocking the gate, or `None`
+    /// when it may block (#212).
+    ///
+    /// A finding whose own file was not shown never blocks. Otherwise one cited
+    /// line that holds is enough: a wrong citation beside a right one does not
+    /// take the weight off a finding, since Vee cannot tell which of them it
+    /// rests on.
     pub fn unsupported_citation(&self) -> Option<&CitedLine> {
-        self.cited_lines
+        let unseen = self
+            .cited_lines
             .iter()
-            .find(|cited| cited.problem.is_some())
+            .find(|cited| cited.problem == Some(CitationProblem::FileNotShown));
+        if unseen.is_some() || self.cited_lines.iter().any(|cited| cited.problem.is_none()) {
+            return unseen;
+        }
+        self.cited_lines.first()
     }
 
     /// Merge what another report of the same defect cites: one report whose
@@ -914,6 +927,40 @@ impl Policy {
     pub fn effective_severity(&self, finding: &Finding) -> Severity {
         self.raising_floor(finding)
             .map_or(finding.severity, |floor| floor.minimum)
+    }
+
+    /// Whether severity, confidence and agreement let a finding block, by this
+    /// policy or that of a reviewer that reported it. Whether the code it
+    /// rests on holds is asked apart, so that Vee can name the findings that do
+    /// not block for that reason alone (#212).
+    fn would_block(
+        &self,
+        reviewer_policies: &std::collections::BTreeMap<String, ReviewerPolicy>,
+        finding: &Finding,
+    ) -> bool {
+        let confidence = finding.confidence.unwrap_or(0);
+        !finding.advisory
+            && finding.meets_sample_quorum()
+            && (self.blocks_at(&self.block_severities, finding)
+                && confidence >= self.minimum_confidence
+                || finding.reviewer_ids.iter().any(|reviewer_id| {
+                    reviewer_policies.get(reviewer_id).is_some_and(|reviewer| {
+                        self.blocks_at(&reviewer.block_severities, finding)
+                            && confidence >= reviewer.minimum_confidence
+                    })
+                }))
+    }
+
+    /// The findings that would block, but rest on code that is not there or
+    /// that their reviewer was not shown.
+    pub fn held_by_citations<'a>(
+        &'a self,
+        reviewer_policies: &'a std::collections::BTreeMap<String, ReviewerPolicy>,
+        findings: &'a [Finding],
+    ) -> impl Iterator<Item = &'a Finding> {
+        findings.iter().filter(move |finding| {
+            finding.unsupported_citation().is_some() && self.would_block(reviewer_policies, finding)
+        })
     }
 
     /// Whether `severities` blocks this finding: some severity from the reported
@@ -1353,19 +1400,7 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
         .map(|waiver| waiver.finding_fingerprint.as_str())
         .collect();
     let meets_blocking_policy = |f: &Finding| {
-        !f.advisory
-            && f.unsupported_citation().is_none()
-            && f.meets_sample_quorum()
-            && (policy.blocks_at(&policy.block_severities, f)
-                && f.confidence.unwrap_or(0) >= policy.minimum_confidence
-                || f.reviewer_ids.iter().any(|reviewer_id| {
-                    reviewer_policies
-                        .get(reviewer_id)
-                        .is_some_and(|reviewer_policy| {
-                            policy.blocks_at(&reviewer_policy.block_severities, f)
-                                && f.confidence.unwrap_or(0) >= reviewer_policy.minimum_confidence
-                        })
-                }))
+        f.unsupported_citation().is_none() && policy.would_block(reviewer_policies, f)
     };
     let unlocated_blockers: Vec<String> = findings
         .iter()
@@ -1593,6 +1628,18 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
             ));
         }
     }
+    let held: std::collections::BTreeSet<&str> = policy
+        .held_by_citations(reviewer_policies, findings)
+        .filter(|finding| !waived_fingerprints.contains(finding.fingerprint.as_str()))
+        .map(|finding| finding.id.as_str())
+        .collect();
+    if !held.is_empty() {
+        reasons.push(format!(
+            "{}: {}",
+            held_by_citations_reason(held.len()),
+            held.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
     let status_name = match status {
         GateStatus::Pass => "pass",
         GateStatus::Block => "block",
@@ -1634,6 +1681,16 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
             analyzer_reports: analyzer_reports.into_iter().cloned().collect(),
             evaluation_time_unix: waiver_evaluation.evaluation_time_unix,
         }),
+    }
+}
+
+/// How many findings do not block because of what they cite, in one phrase for
+/// the gate and the summary.
+pub fn held_by_citations_reason(count: usize) -> String {
+    if count == 1 {
+        "1 finding does not block, because the code it rests on does not hold".into()
+    } else {
+        format!("{count} findings do not block, because the code they rest on does not hold")
     }
 }
 

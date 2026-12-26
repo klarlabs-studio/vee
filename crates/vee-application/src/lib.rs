@@ -85,6 +85,7 @@ pub mod walkthrough;
 pub mod work_items;
 
 pub use approval::*;
+pub use cited_lines::HeldFinding;
 pub use config::*;
 pub use gate::*;
 pub use impact::*;
