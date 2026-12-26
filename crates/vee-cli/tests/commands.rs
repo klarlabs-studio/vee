@@ -1258,6 +1258,190 @@ fn a_push_reviews_only_the_files_it_changed_and_keeps_earlier_findings() {
     server.join().unwrap();
 }
 
+/// A review in which any reviewer failed, required or not, publishes nothing
+/// and leaves no record. Otherwise the next review would skip files that nobody
+/// had reviewed, and call "new" what the failed reviewer had missed (ADR 0082).
+#[test]
+fn a_review_with_a_failed_reviewer_leaves_no_record() {
+    use std::os::unix::fs::PermissionsExt;
+    let outside = tempfile::tempdir().unwrap();
+    let log = outside.path().join("requests");
+    std::fs::create_dir_all(&log).unwrap();
+    let provider = outside.path().join("provider");
+    std::fs::write(
+        &provider,
+        format!(
+            "#!/bin/sh\ninput=$(cat)\nprintf '%s' \"$input\" > \"{}/$(date +%s%N)-$$\"\ncase \"$input\" in\n  *BUG_A*) printf '%s' '{{\"schema_version\":1,\"findings\":[{{\"category\":\"correctness\",\"severity\":\"high\",\"confidence\":90,\"rationale\":\"a() drops the result.\",\"path\":\"src/a.rs\",\"line\":1}}]}}' ;;\n  *) printf '%s' '{{\"schema_version\":1,\"findings\":[]}}' ;;\nesac\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&provider, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // A second reviewer that nothing requires, and that fails while `down`
+    // exists.
+    let down = outside.path().join("down");
+    let optional = outside.path().join("optional");
+    std::fs::write(
+        &optional,
+        format!(
+            "#!/bin/sh\n[ -f '{}' ] && exit 1\nexec '{}'\n",
+            down.display(),
+            provider.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&optional, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    git(root, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/a.rs"), "pub fn a() {}\n").unwrap();
+    std::fs::write(root.join("src/b.rs"), "pub fn b() {}\n").unwrap();
+    std::fs::write(root.join("reviewer.md"), "Review the change.\n").unwrap();
+    std::fs::write(
+        root.join(".vee.yaml"),
+        format!(
+            "version: 1\noffline: false\nproviders:\n  fake: {{ kind: cli, executable: {} }}\n  other: {{ kind: cli, executable: {} }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md }}\n  optional: {{ provider: other, instructions_file: reviewer.md }}\npolicy:\n  required_reviewers: [correctness]\n",
+            provider.display(),
+            optional.display()
+        ),
+    )
+    .unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    let base = git(root, &["rev-parse", "HEAD"]);
+    git(root, &["checkout", "-q", "-b", "feature"]);
+    let commit = |a: Option<&str>, b: Option<&str>| {
+        if let Some(a) = a {
+            std::fs::write(root.join("src/a.rs"), a).unwrap();
+        }
+        if let Some(b) = b {
+            std::fs::write(root.join("src/b.rs"), b).unwrap();
+        }
+        git(root, &["commit", "-qam", "push"]);
+        git(root, &["rev-parse", "HEAD"])
+    };
+    let first_head = commit(Some("pub fn a() { BUG_A }\n"), Some("pub fn b() { 1 }\n"));
+
+    let state = Arc::new(Mutex::new(State::default()));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let server = serve(
+        listener,
+        stop.clone(),
+        state.clone(),
+        base.clone(),
+        first_head.clone(),
+    );
+    // Each run: the paths reviewers were sent, and the run's output.
+    let run_ci = |head: &str, extra: &[&str]| {
+        state.lock().unwrap().head = Some(head.to_owned());
+        for entry in std::fs::read_dir(&log).unwrap() {
+            std::fs::remove_file(entry.unwrap().path()).unwrap();
+        }
+        let event = outside.path().join("event.json");
+        std::fs::write(
+            &event,
+            serde_json::json!({"pull_request": {"number": 9, "base": {"sha": base}, "head": {"sha": head}}}).to_string(),
+        )
+        .unwrap();
+        let output = vee()
+            .args(["ci", "run", "--output", "json"])
+            .args(extra)
+            .env("GITHUB_ACTIONS", "true")
+            .env("GITHUB_EVENT_NAME", "pull_request")
+            .env("GITHUB_EVENT_PATH", &event)
+            .env("GITHUB_REPOSITORY", "team/repo")
+            .env("GITHUB_SERVER_URL", "http://127.0.0.1")
+            .env("GITHUB_API_URL", format!("http://{address}"))
+            .env("GH_TOKEN", "fixture-token")
+            .current_dir(root)
+            .output()
+            .unwrap();
+        let mut sent = std::collections::BTreeSet::new();
+        for entry in std::fs::read_dir(&log).unwrap() {
+            let request: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(entry.unwrap().path()).unwrap()).unwrap();
+            for file in request["context_files"].as_array().unwrap() {
+                sent.insert(file["path"].as_str().unwrap().to_owned());
+            }
+        }
+        (output, sent)
+    };
+    let summary = || {
+        let state = state.lock().unwrap();
+        let summaries: Vec<_> = state
+            .conversation
+            .iter()
+            .filter(|c| c["body"].as_str().unwrap().contains("<!-- vee:summary -->"))
+            .map(|c| c["body"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(summaries.len(), 1, "one summary comment, edited in place");
+        summaries[0].clone()
+    };
+
+    // What a run said about the review before it: in its JSON and, unless
+    // absent, as a line of the summary (ADR 0082).
+    let since = |output: &std::process::Output| {
+        let run: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let since = run["since_last_review"].clone();
+        let line = summary()
+            .lines()
+            .find(|line| line.starts_with("Since `"))
+            .map(str::to_owned);
+        assert_eq!(since.is_null(), line.is_none(), "{since} {line:?}");
+        line
+    };
+    let rounds = || {
+        vee_application::incremental::decode(&summary())
+            .unwrap()
+            .rounds
+            .iter()
+            .map(|round| (round.head_oid.clone(), round.new_findings))
+            .collect::<Vec<_>>()
+    };
+
+    // Without a record, nothing is called reviewed: the first review fails
+    // because of the optional reviewer, and the next one sees every file.
+    std::fs::write(&down, "").unwrap();
+    let (output, _) = run_ci(&first_head, &[]);
+    assert!(!output.status.success());
+    assert!(
+        state.lock().unwrap().conversation.is_empty(),
+        "an incomplete review left a comment"
+    );
+    std::fs::remove_file(&down).unwrap();
+    let (output, sent) = run_ci(&first_head, &[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(sent, ["src/a.rs", "src/b.rs"].map(String::from).into());
+    assert_eq!(since(&output), None);
+
+    // The record of the last complete review stays as it was, and the next
+    // complete one is compared with that, not with the one that failed.
+    let before = summary();
+    std::fs::write(&down, "").unwrap();
+    let failed_head = commit(None, Some("pub fn b() { 2 }\n"));
+    let (output, _) = run_ci(&failed_head, &[]);
+    assert!(!output.status.success());
+    assert_eq!(summary(), before);
+    std::fs::remove_file(&down).unwrap();
+    let third_head = commit(None, Some("pub fn b() { 3 }\n"));
+    let (output, sent) = run_ci(&third_head, &[]);
+    assert_eq!(sent, ["src/b.rs"].map(String::from).into());
+    assert_eq!(
+        since(&output),
+        Some(format!(
+            "Since `{}`: 0 new finding(s), 0 fixed, 0 not raised again, 1 still there.",
+            &first_head[..7]
+        ))
+    );
+    assert_eq!(rounds(), [(first_head, 1), (third_head, 0)]);
+
+    stop.store(true, Ordering::SeqCst);
+    server.join().unwrap();
+}
+
 /// In a file a push changed again, the hunks that are the same keep their
 /// findings where they moved, and reviewers are pointed only at the rest
 /// (ADR 0036). Reviewers are asked about those findings in the same request,

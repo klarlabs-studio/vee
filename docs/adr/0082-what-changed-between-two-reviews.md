@@ -23,7 +23,7 @@ Each review round costs a push, a CI run and a person's attention. Several chang
 - *Not raised again*: the finding is gone without such a proof. A model's output varies, so calling it fixed would be a guess.
 - *Still there*: both reviews have it.
 
-Several reviewers' findings at one line are shown as one, and count as one. The line is left out for the first review, a second review of the same head, and an incomplete review: a reviewer that failed says nothing by being silent.
+Several reviewers' findings at one line are shown as one, and count as one. The line is left out for the first review, a second review of the same head, and an incomplete review: a reviewer that failed says nothing by being silent. An incomplete review also leaves no record, so the next one is compared with the last complete review.
 
 **2. For reading only.** The numbers and the rounds never block, approve, close a thread or change a severity. No model is asked for them.
 
