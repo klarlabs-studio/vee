@@ -173,25 +173,18 @@ jobs:
       - name: Run Clippy
         shell: bash
         run: scripts/rust-checks.sh clippy
-
-  coverage:
-    name: Coverage per crate
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          # The same version as in the jobs above; move them together.
-          toolchain: 1.100.1
-          components: llvm-tools
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Coverage is measured here and not in a job of its own, because it needs
+      # every tool installed above: a test whose tool is missing is skipped, and
+      # the values come out too low.
       - name: Install cargo-llvm-cov and coverctl
+        if: runner.os == 'Linux'
         env:
           LLVM_COV_VERSION: "0.9.4"
           LLVM_COV_SHA256: "d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482"
           COVERCTL_VERSION: "1.21.0"
           COVERCTL_SHA256: "fc0268a53ef8b5274968a143ed33fd3572f2f0d8b38a3845e76296c61d12af00"
         run: |
+          rustup component add llvm-tools
           cd "$RUNNER_TEMP"
           curl -fsSL --retry 3 -o llvm-cov.tar.gz "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v${LLVM_COV_VERSION}/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz"
           curl -fsSL --retry 3 -o coverctl.tar.gz "https://github.com/klarlabs-studio/coverctl/releases/download/v${COVERCTL_VERSION}/coverctl-linux-amd64.tar.gz"
@@ -202,4 +195,7 @@ jobs:
           install -m 0755 cargo-llvm-cov "$HOME/.cargo/bin/cargo-llvm-cov"
           install -m 0755 coverctl-linux-amd64 "$HOME/.cargo/bin/coverctl"
       - name: Check coverage per crate
+        if: runner.os == 'Linux'
+        env:
+          VEE_TEST_REQUIRE_LANGUAGE_SERVERS: '1'
         run: scripts/rust-checks.sh coverage
