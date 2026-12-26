@@ -24,9 +24,9 @@ jobs:
       - name: Install Vee
         run: |
           # The installer checks the archive against the checksum built into it.
-          curl --proto '=https' --tlsv1.2 -LsSf \
-            "https://github.com/klarlabs-studio/vee/releases/download/${VEE_VERSION}/vee-installer.sh" \
-            | VEE_NO_MODIFY_PATH=1 sh
+          curl --proto '=https' --tlsv1.2 -LsSf --retry 5 --retry-all-errors -o vee-installer.sh \
+            "https://github.com/klarlabs-studio/vee/releases/download/${VEE_VERSION}/vee-installer.sh"
+          VEE_NO_MODIFY_PATH=1 sh vee-installer.sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Report by repository and by author
         env:

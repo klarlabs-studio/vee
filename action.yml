@@ -158,7 +158,19 @@ runs:
           exit 2
         fi
         # The installer checks the archive against the checksum built into it.
-        curl --proto '=https' --tlsv1.2 -LsSf "$url" | VEE_NO_MODIFY_PATH=1 sh
+        # Downloaded first, so that a failed download says so. curl before 7.71
+        # knows no --retry-all-errors, and this runs on other people's runners.
+        installer="$(mktemp)"
+        for attempt in 1 2 3 4 5; do
+          if curl --proto '=https' --tlsv1.2 -LsSf -o "$installer" "$url"; then break; fi
+          if [ "$attempt" = 5 ]; then
+            echo "::error::Could not download Vee's installer from $url. Nothing was reviewed." >&2
+            exit 2
+          fi
+          sleep $((attempt * 3))
+        done
+        VEE_NO_MODIFY_PATH=1 sh "$installer"
+        rm -f "$installer"
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
     - name: Review the pull request

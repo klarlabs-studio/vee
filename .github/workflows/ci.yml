@@ -37,10 +37,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Test the download of pinned tools
+        run: scripts/test-install-pinned-tool.sh
       - name: Lint workflows and the action
         run: |
-          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.10/scripts/download-actionlint.bash) 1.7.10
-          ./actionlint -color
+          scripts/install-pinned-tool.sh actionlint
+          ~/.cargo/bin/actionlint -color
       - name: Check the release workflow patch is applied and stable
         run: |
           python3 scripts/patch-release-workflow.py
@@ -59,6 +61,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # A release needs it on all three systems and has no other rehearsal.
+      - name: Install the pinned release tool
+        shell: bash
+        run: scripts/install-pinned-tool.sh cargo-dist
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
@@ -181,22 +187,10 @@ jobs:
       # the values come out too low.
       - name: Install cargo-llvm-cov and coverctl
         if: runner.os == 'Linux'
-        env:
-          LLVM_COV_VERSION: "0.9.4"
-          LLVM_COV_SHA256: "d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482"
-          COVERCTL_VERSION: "1.21.0"
-          COVERCTL_SHA256: "fc0268a53ef8b5274968a143ed33fd3572f2f0d8b38a3845e76296c61d12af00"
         run: |
           rustup component add llvm-tools
-          cd "$RUNNER_TEMP"
-          curl -fsSL --retry 3 -o llvm-cov.tar.gz "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v${LLVM_COV_VERSION}/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz"
-          curl -fsSL --retry 3 -o coverctl.tar.gz "https://github.com/klarlabs-studio/coverctl/releases/download/v${COVERCTL_VERSION}/coverctl-linux-amd64.tar.gz"
-          echo "${LLVM_COV_SHA256}  llvm-cov.tar.gz" | sha256sum -c -
-          echo "${COVERCTL_SHA256}  coverctl.tar.gz" | sha256sum -c -
-          tar xzf llvm-cov.tar.gz cargo-llvm-cov
-          tar xzf coverctl.tar.gz coverctl-linux-amd64
-          install -m 0755 cargo-llvm-cov "$HOME/.cargo/bin/cargo-llvm-cov"
-          install -m 0755 coverctl-linux-amd64 "$HOME/.cargo/bin/coverctl"
+          scripts/install-pinned-tool.sh cargo-llvm-cov
+          scripts/install-pinned-tool.sh coverctl
       - name: Check coverage per crate
         if: runner.os == 'Linux'
         env:
