@@ -143,6 +143,7 @@ fn source_evidence_marks_unchanged_finding_lines_as_unknown() {
     let mut findings = vec![
         vee_core::Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: "changed".into(),
@@ -163,6 +164,7 @@ fn source_evidence_marks_unchanged_finding_lines_as_unknown() {
         },
         vee_core::Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: "unchanged".into(),
@@ -222,6 +224,7 @@ fn source_evidence_marks_unchanged_finding_lines_as_unknown() {
 fn finding_at(id: &str, line: u32) -> vee_core::Finding {
     vee_core::Finding {
         known: None,
+        cited_lines: Vec::new(),
         restated_fingerprints: Vec::new(),
         suggestion: None,
         id: id.into(),
@@ -395,6 +398,7 @@ fn invalid_finding_line_preserves_other_source_evidence_and_is_reported() {
     let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
     let make_finding = |id: &str, line| vee_core::Finding {
         known: None,
+        cited_lines: Vec::new(),
         restated_fingerprints: Vec::new(),
         suggestion: None,
         id: id.into(),
@@ -442,6 +446,7 @@ fn legacy_review_without_policy_findings_falls_back_to_display_findings() {
     };
     let finding = vee_core::Finding {
         known: None,
+        cited_lines: Vec::new(),
         restated_fingerprints: Vec::new(),
         suggestion: None,
         id: "legacy-blocker".into(),
@@ -514,6 +519,7 @@ fn legacy_review_without_policy_findings_falls_back_to_display_findings() {
         finding_history: Default::default(),
         work_item: None,
         work_item_token_env: None,
+        held_by_citations: Vec::new(),
         linked_context: Vec::new(),
         repository_index_digest: None,
         documentation_context: Vec::new(),
@@ -700,7 +706,7 @@ fn captured_provider_request_under(root: &Path, yaml: &str) -> (ProviderRequest,
     let captured = Arc::new(Mutex::new(None));
     std::fs::create_dir_all(root.join(".vee")).unwrap();
     let mut store = ReviewStore::open(&root.join(".vee/vee.sqlite")).unwrap();
-    run_review_with_provider(
+    let review = run_review_with_provider(
         root,
         snapshot.clone(),
         &config,
@@ -709,7 +715,10 @@ fn captured_provider_request_under(root: &Path, yaml: &str) -> (ProviderRequest,
         None,
     )
     .unwrap();
-    let request = captured.lock().unwrap().clone().unwrap();
+    let request =
+        captured.lock().unwrap().clone().unwrap_or_else(|| {
+            panic!("the provider was not asked: {:?}", review.reviewer_outcomes)
+        });
     (request, snapshot)
 }
 
@@ -929,6 +938,543 @@ fn context_file<'a>(request: &'a serde_json::Value, path: &str) -> Option<&'a se
         .unwrap()
         .iter()
         .find(|file| file["path"] == path)
+}
+
+/// A repository whose working tree does something else to each file. As in
+/// Nox-HQ/nox#1481, `visible` and its test move to another package, so the
+/// old test file only loses lines.
+fn repository_with_every_kind_of_change() -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    git(&["config", "core.fileMode", "true"]);
+    std::fs::create_dir_all(root.join("core/report")).unwrap();
+    let write = |path: &str, text: &str| std::fs::write(root.join(path), text).unwrap();
+    write(
+        "core/panic.go",
+        "package core\n\nfunc record(p string) string { return visible(p) }\n\nfunc visible(p string) string { return p }\n",
+    );
+    write(
+        "core/panic_test.go",
+        "package core\n\nfunc TestRecord(t *testing.T) { record(\"a\") }\n\nfunc TestVisible(t *testing.T) {\n\tif visible(path) != want {\n\t\tt.Error(path)\n\t}\n}\n\nfunc TestLast(t *testing.T) {}\n",
+    );
+    write("core/gone.go", "package core\n\nvar gone = 1\n");
+    write(
+        "core/old_name.go",
+        "package core\n\nvar moved = \"the same\"\n",
+    );
+    write("core/run.sh", "echo run\n");
+    std::fs::create_dir_all(root.join("cli")).unwrap();
+    write("cli/use.go", "package cli\n\nvar shown = core.Shown(1)\n");
+    write("reviewer.md", "Review changed behavior.\n");
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+
+    write(
+        "core/panic.go",
+        "package core\n\nfunc record(p string) string { return report.Visible(p) }\n",
+    );
+    write(
+        "core/panic_test.go",
+        "package core\n\nfunc TestRecord(t *testing.T) { record(\"a\") }\n\nfunc TestLast(t *testing.T) {}\n",
+    );
+    write(
+        "core/report/visible.go",
+        "package report\n\nfunc Visible(p string) string { return p }\n",
+    );
+    std::fs::remove_file(root.join("core/gone.go")).unwrap();
+    std::fs::rename(root.join("core/old_name.go"), root.join("core/new_name.go")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            root.join("core/run.sh"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    directory
+}
+
+/// The request one reviewer gets for that change, with `context` as the
+/// `review:` body.
+fn request_for_every_kind_of_change(context: &str) -> serde_json::Value {
+    let directory = repository_with_every_kind_of_change();
+    let root = directory.path();
+    let yaml = format!("version: 1\nreview:\n{context}providers:\n  p: {{ kind: cli, executable: unused }}\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    include: ['core/**']\npolicy:\n  on_incomplete: block\n");
+    let (request, _) = captured_provider_request_under(root, &yaml);
+    serde_json::from_slice(&request.stdin).unwrap()
+}
+
+/// Every changed file says what the change does to it (#212). A file that only
+/// loses lines has no changed line in its new version, so its empty
+/// `changed_line_ranges` looked like those of an unchanged file, and a reviewer
+/// that also got the old version blocked a change over a test it had removed.
+#[test]
+fn a_changed_file_says_what_the_change_does_to_it() {
+    for context in [
+        "",
+        "  context: { changed_files: whole }\n",
+        "  context: { changed_files: head_and_diff }\n",
+    ] {
+        let request = request_for_every_kind_of_change(context);
+        for (path, change) in [
+            ("core/panic.go", "changed"),
+            ("core/panic_test.go", "only_deletions"),
+            ("core/report/visible.go", "added"),
+            ("core/gone.go", "deleted"),
+            ("core/old_name.go", "deleted"),
+            ("core/new_name.go", "renamed"),
+        ] {
+            let file = context_file(&request, path)
+                .unwrap_or_else(|| panic!("{path} is not in the request under {context:?}"));
+            assert_eq!(file["change"], change, "{path} under {context:?}: {file}");
+        }
+        let trimmed = context_file(&request, "core/panic_test.go").unwrap();
+        assert_eq!(trimmed["changed_line_ranges"], serde_json::json!([]));
+        assert_eq!(
+            trimmed["removed_line_ranges"],
+            serde_json::json!([[5, 10]]),
+            "{trimmed}"
+        );
+        let renamed = context_file(&request, "core/new_name.go").unwrap();
+        assert_eq!(renamed["renamed_from"], "core/old_name.go");
+        let edited = context_file(&request, "core/panic.go").unwrap();
+        assert!(
+            !edited["removed_line_ranges"].as_array().unwrap().is_empty(),
+            "{edited}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_with_only_another_mode_says_that_its_content_is_the_same() {
+    let request = request_for_every_kind_of_change("");
+    let script = context_file(&request, "core/run.sh").expect("the mode change is in the request");
+    assert_eq!(script["change"], "content_unchanged", "{script}");
+}
+
+#[test]
+fn a_file_that_is_only_context_says_that_it_is_not_changed() {
+    let request = request_under_review_settings("");
+    let reference = context_file(&request, "src/caller.rs").unwrap();
+    assert_eq!(reference["change"], "not_changed", "{reference}");
+    assert_eq!(
+        context_file(&request, "src/lib.rs").unwrap()["change"],
+        "changed"
+    );
+}
+
+#[test]
+fn the_prompt_says_how_to_read_what_the_change_does_to_a_file() {
+    let prompt = provider_request_prompt(
+        &serde_json::json!({"context_files": []}),
+        "Review the supplied change context.",
+        "task request",
+    )
+    .unwrap();
+    for word in [
+        "only_deletions",
+        "removed_line_ranges",
+        "content_unchanged",
+        "not_changed",
+    ] {
+        assert!(prompt.contains(word), "{word} is not explained: {prompt}");
+    }
+}
+
+/// The review of the change in `root` by a reviewer that reports the finding of
+/// Nox-HQ/nox#1481, resting on `cited_lines`.
+fn review_of_a_finding_that_cites(root: &Path, cited_lines: serde_json::Value) -> ReviewResult {
+    struct Reporting(Vec<u8>);
+    impl ReviewProvider for Reporting {
+        fn execute(
+            &self,
+            _request: &ProviderRequest,
+            _cancellation: Option<&tokio_util::sync::CancellationToken>,
+        ) -> Result<ProviderResult, String> {
+            Ok(ProviderResult {
+                stdout: self.0.clone(),
+                stderr: Vec::new(),
+                exit_code: Some(0),
+                usage: None,
+            })
+        }
+    }
+    std::fs::write(
+        root.join(".vee.yaml"),
+        "version: 1\nproviders:\n  p: { kind: cli, executable: unused }\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    include: ['core/**']\npolicy:\n  required_reviewers: [correctness]\n  block_severities: [critical, high]\n  minimum_confidence: 80\n  on_incomplete: block\n",
+    )
+    .unwrap();
+    let config = RepositoryConfig::load(&root.join(".vee.yaml")).unwrap();
+    let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
+    std::fs::create_dir_all(root.join(".vee")).unwrap();
+    let mut store = ReviewStore::open(&root.join(".vee/vee.sqlite")).unwrap();
+    let answer = serde_json::json!({"schema_version": 1, "findings": [{
+        "category": "correctness",
+        "severity": "high",
+        "confidence": 90,
+        "rationale": "The change removes `visible`, which a test in another file still calls, so package `core` no longer compiles.",
+        "path": "core/panic.go",
+        "line": 3,
+        "cited_lines": cited_lines,
+    }]});
+    run_review_with_provider(
+        root,
+        snapshot,
+        &config,
+        &mut store,
+        &Reporting(serde_json::to_vec(&answer).unwrap()),
+        None,
+    )
+    .unwrap()
+}
+
+/// A finding blocks only when the code it rests on is there and was shown to
+/// its reviewer (#212). The first case is Nox-HQ/nox#1481: the cited call is in
+/// a test the same change removes. The other ways a citation can fail are
+/// checked without a whole review, in the next test.
+#[test]
+fn a_finding_blocks_only_when_the_lines_it_cites_hold() {
+    let directory = repository_with_every_kind_of_change();
+    let cite = |quote: &str| serde_json::json!({"path": "core/panic_test.go", "quote": quote});
+    let (removed, there) = (
+        "if visible(path) != want {",
+        "func TestLast(t *testing.T) {}",
+    );
+    for (name, cited, problem, status) in [
+        (
+            "the change removes the cited line",
+            serde_json::json!([cite(removed)]),
+            Some(vee_core::CitationProblem::NotInVersion),
+            vee_core::GateStatus::Pass,
+        ),
+        (
+            "one right and one wrong citation",
+            serde_json::json!([cite(removed), cite(there)]),
+            None,
+            vee_core::GateStatus::Block,
+        ),
+    ] {
+        let review = review_of_a_finding_that_cites(directory.path(), cited);
+        assert_eq!(
+            review.findings.len(),
+            1,
+            "{name}: the finding stays visible"
+        );
+        let found = review.findings[0]
+            .unsupported_citation()
+            .and_then(|cited| cited.problem);
+        assert_eq!(found, problem, "{name}");
+        assert_eq!(
+            review.gate.status, status,
+            "{name}: {:?}",
+            review.gate.reasons
+        );
+        // A finding that lost its weight is counted and named wherever people
+        // or programs look: the review, the gate's reasons and the summary.
+        let id = &review.findings[0].id;
+        let held: Vec<&String> = review
+            .held_by_citations
+            .iter()
+            .map(|held| &held.finding_id)
+            .collect();
+        let reason =
+            format!("1 finding does not block, because the code it rests on does not hold: {id}");
+        let section = crate::cited_lines::held_section(&review.held_by_citations);
+        // What people read in the pull request: the summary and the thread.
+        let summary = crate::ci::summary_text(
+            &review,
+            review.gate.status,
+            "0123456789",
+            None,
+            None,
+            Default::default(),
+        );
+        let threads = crate::publication::findings_for_publication(&review.findings, &review.gate);
+        let note = "Not blocking: this rests on `if visible(path) != want {` in `core/panic_test.go`, and that file has no such line with this change.";
+        assert_eq!(
+            threads[0].rationale.ends_with(note),
+            problem.is_some(),
+            "{name}"
+        );
+        assert_eq!(
+            summary.contains(note),
+            problem.is_some(),
+            "{name}: {summary}"
+        );
+        assert_eq!(
+            summary.contains("1 finding does not block"),
+            problem.is_some(),
+            "{name}"
+        );
+        if problem.is_some() {
+            assert_eq!(held, [id], "{name}");
+            assert!(
+                review.gate.reasons.contains(&reason),
+                "{:?}",
+                review.gate.reasons
+            );
+            let section = section.unwrap();
+            for part in ["1 finding does not block", "core/panic.go:3", id, removed] {
+                assert!(section.contains(part), "{part} is not in {section}");
+            }
+        } else {
+            assert!(held.is_empty() && section.is_none(), "{name}: {held:?}");
+            assert!(!review.gate.reasons.contains(&reason), "{name}");
+        }
+    }
+}
+
+/// Which citations keep a finding from blocking. Vee cannot tell which of
+/// several lines a finding rests on, so one that holds is enough.
+#[test]
+fn one_citation_that_holds_is_enough_unless_the_own_file_was_not_shown() {
+    use vee_core::CitationProblem::{FileNotShown, NotInVersion, NotShown};
+    for (problems, expected) in [
+        (vec![], None),
+        (vec![None], None),
+        (vec![Some(NotInVersion)], Some(NotInVersion)),
+        (vec![Some(NotInVersion), Some(NotShown)], Some(NotInVersion)),
+        (vec![Some(NotInVersion), None], None),
+        (vec![None, Some(NotShown)], None),
+        (vec![None, Some(FileNotShown)], Some(FileNotShown)),
+    ] {
+        let mut finding = finding_at("cites", 3);
+        finding.cited_lines = problems
+            .iter()
+            .map(|problem| vee_core::CitedLine {
+                path: "a.go".into(),
+                quote: "call()".into(),
+                version: vee_core::CitedVersion::After,
+                problem: *problem,
+            })
+            .collect();
+        assert_eq!(
+            finding
+                .unsupported_citation()
+                .and_then(|cited| cited.problem),
+            expected,
+            "{problems:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cited_line_is_looked_up_in_its_version_and_in_what_was_shown() {
+    use vee_core::{
+        CitationProblem::{NotInVersion, NotShown},
+        CitedVersion::{After, Before},
+    };
+    let directory = repository_with_every_kind_of_change();
+    let root = directory.path();
+    let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
+    let request = serde_json::json!({"context_files": [
+        {"path": "core/panic.go", "content": null, "diff": "@@ -3 +3 @@\n+func record(p string) string { return report.Visible(p) }"},
+    ]});
+    let check = |path: &str, quote: &str, version, read: &[&str], maybe_more| {
+        let mut finding = finding_at("cites", 3);
+        finding.path = Some("core/panic.go".into());
+        finding.cited_lines = vec![vee_core::CitedLine {
+            path: path.into(),
+            quote: quote.into(),
+            version,
+            problem: None,
+        }];
+        let shown = crate::cited_lines::Shown {
+            request: &request,
+            read_files: read.iter().map(|path| (*path).to_owned()).collect(),
+            maybe_more,
+        };
+        crate::cited_lines::check(root, &snapshot, &shown, std::slice::from_mut(&mut finding))
+            .unwrap();
+        finding
+            .unsupported_citation()
+            .and_then(|cited| cited.problem)
+    };
+    let test_file = "core/panic_test.go";
+    let last = "func TestLast(t *testing.T) {}";
+    let caller = "var shown = core.Shown(1)";
+    for (name, path, quote, version, read, maybe_more, expected) in [
+        (
+            "part of a removed line",
+            test_file,
+            "visible(path)",
+            After,
+            &[test_file][..],
+            false,
+            Some(NotInVersion),
+        ),
+        (
+            "a removed line cited as removed",
+            test_file,
+            "visible(path)",
+            Before,
+            &[test_file][..],
+            false,
+            None,
+        ),
+        (
+            "no such file",
+            "core/nowhere.go",
+            "visible(path)",
+            After,
+            &[][..],
+            false,
+            Some(NotInVersion),
+        ),
+        (
+            "outside the repository",
+            "../elsewhere.go",
+            "visible(path)",
+            After,
+            &[][..],
+            false,
+            Some(NotInVersion),
+        ),
+        (
+            "there, but not shown",
+            "cli/use.go",
+            caller,
+            After,
+            &[][..],
+            false,
+            Some(NotShown),
+        ),
+        (
+            "read through the tools",
+            "cli/use.go",
+            caller,
+            After,
+            &["cli/use.go"][..],
+            false,
+            None,
+        ),
+        (
+            "the reviewer may have seen more",
+            "cli/use.go",
+            caller,
+            After,
+            &[][..],
+            true,
+            None,
+        ),
+        (
+            "not there, whatever else it saw",
+            "cli/use.go",
+            "other()",
+            After,
+            &[][..],
+            true,
+            Some(NotInVersion),
+        ),
+        (
+            "shown in the request",
+            "core/panic.go",
+            "report.Visible(p)",
+            After,
+            &[][..],
+            false,
+            None,
+        ),
+        (
+            "another path to the same file",
+            "core/../core/panic_test.go",
+            last,
+            After,
+            &[test_file][..],
+            false,
+            None,
+        ),
+    ] {
+        assert_eq!(
+            check(path, quote, version, read, maybe_more),
+            expected,
+            "{name}"
+        );
+    }
+}
+
+/// Citing the finding's own line supports nothing, so it cannot save a finding
+/// whose other citation is wrong.
+#[test]
+fn the_own_line_is_no_citation() {
+    let directory = repository_with_every_kind_of_change();
+    let root = directory.path();
+    let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
+    let request = serde_json::json!({"context_files": [
+        {"path": "core/panic.go", "content": "func record(p string) string { return report.Visible(p) }"},
+    ]});
+    let mut finding = finding_at("own", 3);
+    finding.path = Some("core/panic.go".into());
+    finding.cited_lines = [
+        ("core/panic.go", "return report.Visible(p)"),
+        ("core/panic_test.go", "visible(path)"),
+    ]
+    .map(|(path, quote)| vee_core::CitedLine {
+        path: path.into(),
+        quote: quote.into(),
+        version: vee_core::CitedVersion::After,
+        problem: None,
+    })
+    .to_vec();
+    crate::cited_lines::check(
+        root,
+        &snapshot,
+        &crate::cited_lines::Shown {
+            request: &request,
+            read_files: Default::default(),
+            maybe_more: false,
+        },
+        std::slice::from_mut(&mut finding),
+    )
+    .unwrap();
+    let cited = finding
+        .unsupported_citation()
+        .expect("only the own line holds");
+    assert_eq!(cited.path, "core/panic_test.go");
+}
+
+/// A reviewer that was shown nothing of a file cannot know what is on a line
+/// of it, so a finding there does not block.
+#[test]
+fn a_finding_in_a_file_that_was_not_shown_does_not_hold() {
+    let directory = repository_with_every_kind_of_change();
+    let root = directory.path();
+    let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
+    let request = serde_json::json!({"context_files": [
+        {"path": "core/panic.go", "content": null, "diff": null, "note": "omitted"},
+    ]});
+    let mut finding = finding_at("unseen", 3);
+    finding.path = Some("core/panic.go".into());
+    crate::cited_lines::check(
+        root,
+        &snapshot,
+        &crate::cited_lines::Shown {
+            request: &request,
+            read_files: Default::default(),
+            maybe_more: false,
+        },
+        std::slice::from_mut(&mut finding),
+    )
+    .unwrap();
+    let cited = finding
+        .unsupported_citation()
+        .expect("the file was not shown");
+    assert_eq!(cited.problem, Some(vee_core::CitationProblem::FileNotShown));
+    assert!(cited.quote.contains("report.Visible"), "{cited:?}");
 }
 
 /// A text file replaced by binary content is settled before the context

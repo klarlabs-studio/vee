@@ -295,6 +295,7 @@ fn passing_review() -> ReviewResult {
         finding_history: Default::default(),
         work_item: None,
         work_item_token_env: None,
+        held_by_citations: Vec::new(),
         linked_context: Vec::new(),
         repository_index_digest: None,
         documentation_context: Vec::new(),

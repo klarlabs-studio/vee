@@ -1644,7 +1644,7 @@ fn publish_summary(
 
 /// The optional sections of Vee's summary comment.
 #[derive(Clone, Copy, Default)]
-struct SummarySections<'a> {
+pub(crate) struct SummarySections<'a> {
     walkthrough: Option<&'a str>,
     self_review: Option<&'a str>,
     /// The findings held back by earlier dismissals (#169).
@@ -1657,7 +1657,7 @@ struct SummarySections<'a> {
     in_base: Option<&'a str>,
 }
 
-fn summary_text(
+pub(crate) fn summary_text(
     review: &crate::ReviewResult,
     gate: vee_core::GateStatus,
     head_oid: &str,
@@ -1685,6 +1685,12 @@ fn summary_text(
         review.findings.len(),
         review.gate.blocking_findings.len()
     );
+    // Directly under the verdict, never collapsed: a right finding that lost
+    // its weight must be easy to notice (#212).
+    if let Some(held) = crate::cited_lines::held_section(&review.held_by_citations) {
+        text.push_str("\n\n");
+        text.push_str(&held);
+    }
     if let Some(carried) = &review.carried {
         let changed = review.change_set.files.len();
         let partial = match carried.partial_paths.len() {

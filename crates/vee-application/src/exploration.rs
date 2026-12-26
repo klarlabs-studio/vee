@@ -623,7 +623,7 @@ impl ReviewExploration {
 
 /// `dir/./a/../b` → `dir/b`; `None` for absolute paths, paths that climb
 /// above the root, and the root itself.
-fn normalize_path(raw: &str) -> Option<String> {
+pub(crate) fn normalize_path(raw: &str) -> Option<String> {
     let mut parts = Vec::new();
     for component in Path::new(raw.trim()).components() {
         match component {

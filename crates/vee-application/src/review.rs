@@ -51,6 +51,11 @@ pub struct ReviewResult {
     /// by finding ID. Shown to people; never part of the gate.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub finding_history: std::collections::BTreeMap<String, crate::finding_history::FindingHistory>,
+    /// The findings that do not block only because the code they rest on is not
+    /// there or was not shown to their reviewer (#212). The gate's reasons
+    /// count and name them too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub held_by_citations: Vec<crate::cited_lines::HeldFinding>,
     /// What the change's description links to, as reviewers received it
     /// (ADR 0050). Context only: never part of the gate.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -890,6 +895,7 @@ pub fn run_review_with_provider_and_selection_context(
     // call log per reviewer, removed when the review ends.
     let exploration =
         crate::exploration::ReviewExploration::prepare(root, &change_set, &config.review)?;
+    let deleted_files = crate::file_change::deleted_files(root, &change_set)?;
     for (index, (reviewer_id, reviewer)) in enabled_reviewers.iter().enumerate() {
         let provider = config.providers.get(&reviewer.provider).ok_or_else(|| {
             format!(
@@ -1010,6 +1016,7 @@ pub fn run_review_with_provider_and_selection_context(
             },
         }
         let mut changed = Vec::new();
+        let mut file_changes = std::collections::BTreeMap::new();
         for file in &change_set.files {
             if !review_path_is_included(&file.path, &config.review)
                 || !reviewer_path_is_included(&file.path, reviewer)
@@ -1024,6 +1031,15 @@ pub fn run_review_with_provider_and_selection_context(
             let relative = Path::new(&file.path);
             let base_bytes = vee_git::read_snapshot_base_file(root, &change_set, relative)?;
             let source_bytes = vee_git::read_snapshot_file(root, &change_set, relative)?;
+            file_changes.insert(
+                file.path.clone(),
+                crate::file_change::FileChange::of(
+                    base_bytes.as_deref(),
+                    source_bytes.as_deref(),
+                    &deleted_files,
+                    config.review.max_context_file_bytes,
+                )?,
+            );
             let mut changed_line_ranges = changed_line_ranges(
                 base_bytes.as_deref(),
                 source_bytes.as_deref(),
@@ -1493,6 +1509,7 @@ pub fn run_review_with_provider_and_selection_context(
                 "classification": "untrusted_external_requirements_context",
             })
         });
+        crate::file_change::describe(&mut context_files, &file_changes, &change_set);
         // Changed files of this change that this reviewer does not get, and
         // why, so it never takes the part it sees for the whole (#179).
         let shown_changed_paths = context_files
@@ -1999,6 +2016,29 @@ pub fn run_review_with_provider_and_selection_context(
                         // A reviewer's word that the base has the defect too
                         // stands only when its line is in the base (#169).
                         crate::held_back::verify_in_base_claims(root, &change_set, &mut normalized);
+                        // A finding that rests on code that is not there, or
+                        // that its reviewer never saw, must not block (#212).
+                        let request: serde_json::Value =
+                            serde_json::from_slice(&reviewer.request.stdin)
+                                .map_err(|error| format!("reading a review request: {error}"))?;
+                        let explores = reviewer.request.exploration.is_some();
+                        let read_files = match &exploration {
+                            Some(exploration) if explores => {
+                                exploration.summary(reviewer.index)?.files
+                            }
+                            _ => Vec::new(),
+                        };
+                        crate::cited_lines::check(
+                            root,
+                            &change_set,
+                            &crate::cited_lines::Shown {
+                                request: &request,
+                                read_files: read_files.into_iter().collect(),
+                                maybe_more: (explores && reviewer.cache_hit)
+                                    || !reviewer.request.mcp_servers.is_empty(),
+                            },
+                            &mut normalized,
+                        )?;
                         if let Err(error) = validate_rule_attributions(
                             &mut normalized,
                             &applicable_rule_guidance,
@@ -2510,6 +2550,7 @@ pub fn run_review_with_provider_and_selection_context(
             .iter()
             .map(crate::documentation::DocumentationReference::from)
             .collect(),
+        held_by_citations: crate::cited_lines::held_findings(&decision, &findings),
         linked_context: linked_items
             .iter()
             .map(|item| crate::linked_context::LinkedItem {
@@ -2970,6 +3011,7 @@ pub(crate) fn deduplicate_findings(findings: Vec<vee_core::Finding>) -> Vec<vee_
             let existing = &mut merged[index];
             // Advisory only while every reporting reviewer is advisory.
             existing.advisory &= finding.advisory;
+            existing.merge_cited_lines(&finding);
             existing.reviewer_ids.extend(finding.reviewer_ids);
             existing.reviewer_ids.sort();
             existing.reviewer_ids.dedup();
@@ -3068,6 +3110,7 @@ mod rule_attribution_contract_tests {
     fn finding() -> vee_core::Finding {
         vee_core::Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: "FIND-1".into(),
@@ -3301,6 +3344,7 @@ mod finding_deduplication_tests {
     fn finding(severity: vee_core::Severity, confidence: Option<u8>) -> vee_core::Finding {
         vee_core::Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: format!("{severity:?}-{confidence:?}"),

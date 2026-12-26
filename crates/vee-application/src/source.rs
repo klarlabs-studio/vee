@@ -149,6 +149,15 @@ pub fn text_diff(
     Ok(Some(hunks))
 }
 
+/// The one-based lines a change touches in a text file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChangedLines {
+    /// Lines the change adds or rewrites, numbered in the new version.
+    pub added: std::collections::BTreeSet<u64>,
+    /// Lines the change removes or rewrites, numbered in the old version.
+    pub removed: std::collections::BTreeSet<u64>,
+}
+
 /// Return one-based line numbers added by a bounded unified diff. `None` means
 /// the diff was not textual or exceeded the caller's output bound.
 pub fn changed_line_numbers(
@@ -156,14 +165,37 @@ pub fn changed_line_numbers(
     current: Option<&[u8]>,
     max_output_bytes: usize,
 ) -> Result<Option<std::collections::BTreeSet<u64>>, String> {
+    Ok(changed_lines(baseline, current, max_output_bytes)?.map(|lines| lines.added))
+}
+
+/// Return the lines a bounded unified diff adds and removes. `None` means the
+/// diff was not textual or exceeded the caller's output bound.
+pub fn changed_lines(
+    baseline: Option<&[u8]>,
+    current: Option<&[u8]>,
+    max_output_bytes: usize,
+) -> Result<Option<ChangedLines>, String> {
+    fn start_of(header: &str, side: char) -> Result<u64, String> {
+        let range = header
+            .split_whitespace()
+            .find_map(|range| range.strip_prefix(side))
+            .ok_or("unified diff hunk is missing a range")?;
+        range
+            .split_once(',')
+            .map_or(range, |(start, _)| start)
+            .parse::<u64>()
+            .map_err(|_| "invalid unified diff line number".into())
+    }
+
     let Some(diff) = bounded_text_diff(baseline, current, max_output_bytes)? else {
         return Ok(None);
     };
+    let mut lines = ChangedLines::default();
     if diff == "No textual line changes were present." {
-        return Ok(Some(std::collections::BTreeSet::new()));
+        return Ok(Some(lines));
     }
-    let mut added = std::collections::BTreeSet::new();
-    let mut new_line = None;
+    // The next line of the old and of the new version, once inside a hunk.
+    let mut position = None;
     for row in diff.lines() {
         if row.starts_with("@@ ") {
             let header = row
@@ -171,34 +203,30 @@ pub fn changed_line_numbers(
                 .and_then(|value| value.split_once(" @@"))
                 .map(|(ranges, _)| ranges)
                 .ok_or("malformed unified diff hunk header")?;
-            let new_range = header
-                .split_whitespace()
-                .find(|range| range.starts_with('+'))
-                .ok_or("unified diff hunk is missing its new range")?
-                .trim_start_matches('+');
-            let start = new_range
-                .split_once(',')
-                .map_or(new_range, |(start, _)| start)
-                .parse::<u64>()
-                .map_err(|_| "invalid unified diff line number")?;
-            new_line = Some(start);
+            position = Some((start_of(header, '-')?, start_of(header, '+')?));
             continue;
         }
-        let Some(line) = new_line.as_mut() else {
+        let Some((old_line, new_line)) = position.as_mut() else {
             continue;
         };
         match row.as_bytes().first().copied() {
             Some(b'+') => {
-                added.insert(*line);
-                *line += 1;
+                lines.added.insert(*new_line);
+                *new_line += 1;
             }
-            Some(b'-') => {}
-            Some(b' ') => *line += 1,
+            Some(b'-') => {
+                lines.removed.insert(*old_line);
+                *old_line += 1;
+            }
+            Some(b' ') => {
+                *old_line += 1;
+                *new_line += 1;
+            }
             Some(b'\\') => {}
             _ => return Err("malformed unified diff hunk row".into()),
         }
     }
-    Ok(Some(added))
+    Ok(Some(lines))
 }
 
 /// Return compact inclusive changed-line ranges for the captured current file.
@@ -208,17 +236,19 @@ pub fn changed_line_ranges(
     current: Option<&[u8]>,
     max_output_bytes: usize,
 ) -> Result<Option<Vec<(u64, u64)>>, String> {
-    let Some(lines) = changed_line_numbers(baseline, current, max_output_bytes)? else {
-        return Ok(None);
-    };
+    Ok(changed_line_numbers(baseline, current, max_output_bytes)?.map(|lines| line_ranges(&lines)))
+}
+
+/// Compact inclusive ranges of line numbers.
+pub(crate) fn line_ranges(lines: &std::collections::BTreeSet<u64>) -> Vec<(u64, u64)> {
     let mut ranges = Vec::<(u64, u64)>::new();
-    for line in lines {
+    for &line in lines {
         match ranges.last_mut() {
             Some((_, end)) if end.saturating_add(1) == line => *end = line,
             _ => ranges.push((line, line)),
         }
     }
-    Ok(Some(ranges))
+    ranges
 }
 
 #[cfg(test)]

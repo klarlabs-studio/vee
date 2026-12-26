@@ -599,6 +599,7 @@ fn consolidated_findings(findings: &[Finding]) -> Vec<Finding> {
         unique
             .entry(finding.fingerprint.clone())
             .and_modify(|saved| {
+                saved.merge_cited_lines(finding);
                 let severity_rank = |severity| match severity {
                     Severity::Critical => 5,
                     Severity::High => 4,
@@ -2409,6 +2410,7 @@ mod tests {
     fn finding(id: &str, severity: Severity, confidence: Option<u8>) -> Finding {
         Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: id.into(),

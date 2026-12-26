@@ -1,6 +1,8 @@
 //! Reviewer providers: CLI agents, OpenAI-compatible APIs, and Ollama, with prompt budgeting and response caching.
 
 use super::*;
+use crate::cited_lines::CITED_LINES_INSTRUCTIONS;
+use crate::file_change::FILE_CHANGE_INSTRUCTIONS;
 use crate::operator_pins::{self, how_to_set, OperatorPins, Pin};
 use vee_core::paths::CanonicalPath as _;
 
@@ -300,7 +302,7 @@ pub(crate) fn provider_request_prompt(
         ))
     } else {
         Ok(format!(
-            "{review_prompt}\n\n{IMPACT_CONTEXT_INSTRUCTIONS}\n\nFor each finding, use the file's `changed_line_ranges` to anchor its location to the smallest changed line that directly causes the defect. Treat those ranges as exact one-based line numbers in the captured current source. Do not guess from nearby context or report an unchanged line as the finding location. If no changed line can be identified reliably, omit the line number.\n\n{FINDING_WRITING_RULES}\n\nFor review findings, return exactly the keys defined by the findings schema. Do not include an `id` field or other extra keys; Vee assigns finding identities.\n\nVee review request JSON:\n{payload}"
+            "{review_prompt}\n\n{IMPACT_CONTEXT_INSTRUCTIONS}\n\n{FILE_CHANGE_INSTRUCTIONS}\n\nFor each finding, use the file's `changed_line_ranges` to anchor its location to the smallest changed line that directly causes the defect. Treat those ranges as exact one-based line numbers in the captured current source. Do not guess from nearby context or report an unchanged line as the finding location. If no changed line can be identified reliably, omit the line number.\n\n{CITED_LINES_INSTRUCTIONS}\n\n{FINDING_WRITING_RULES}\n\nFor review findings, return exactly the keys defined by the findings schema. Do not include an `id` field or other extra keys; Vee assigns finding identities.\n\nVee review request JSON:\n{payload}"
         ))
     }
 }

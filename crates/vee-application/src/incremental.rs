@@ -531,6 +531,7 @@ mod tests {
     fn finding(path: Option<&str>, reviewer: &str) -> Finding {
         Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             id: format!("f-{}", path.unwrap_or("none")),
             fingerprint: format!("fp-{}", path.unwrap_or("none")),

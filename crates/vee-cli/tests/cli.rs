@@ -6033,6 +6033,7 @@ fn rule_candidate_report_uses_versioned_schema_and_does_not_mutate_policy() {
         let snapshot_id = format!("snapshot-{index}");
         let finding = Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: finding_id.clone(),
@@ -7557,6 +7558,7 @@ fn mcp_stdio_exposes_findings_tool_over_the_pinned_protocol() {
         "{}",
         &[vee_core::Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: "finding-for-status-test".into(),
@@ -7580,6 +7582,7 @@ fn mcp_stdio_exposes_findings_tool_over_the_pinned_protocol() {
     for (index, finding_id) in ["rule-finding-a", "rule-finding-b"].into_iter().enumerate() {
         let finding = vee_core::Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: finding_id.into(),

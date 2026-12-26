@@ -547,6 +547,51 @@ pub struct Finding {
     /// does not block to its own list, and never anything else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known: Option<KnownFinding>,
+    /// Code outside the finding's own line that its reviewer says it rests
+    /// on, as Vee checked it (#212). Not part of the finding's identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cited_lines: Vec<CitedLine>,
+}
+
+/// The most lines a finding may cite, and the most characters kept of each.
+pub const MAX_CITED_LINES: usize = 10;
+pub const MAX_CITED_LINE_CHARS: usize = 500;
+
+/// The version of a file a cited line is in.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CitedVersion {
+    /// With the change.
+    #[default]
+    After,
+    /// Without it, such as a line the change removes.
+    Before,
+}
+
+/// A line of code a finding rests on, and what Vee found when it looked.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CitedLine {
+    pub path: String,
+    pub quote: String,
+    #[serde(default)]
+    pub version: CitedVersion,
+    /// Why the citation does not support the finding; absent when it does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<CitationProblem>,
+}
+
+/// Why a cited line does not support a finding.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CitationProblem {
+    /// The cited version of the file has no such line, or there is no such
+    /// file.
+    NotInVersion,
+    /// The line may exist, but the reviewer was not shown it.
+    NotShown,
+    /// The reviewer was shown nothing of the finding's own file, so it cannot
+    /// know what is on the line it names.
+    FileNotShown,
 }
 
 /// Why a reviewer says a finding is already known (#169).
@@ -609,6 +654,32 @@ impl FindingSuggestion {
 }
 
 impl Finding {
+    /// The cited line that keeps this finding from blocking the gate, or `None`
+    /// when it may block (#212).
+    ///
+    /// A finding whose own file was not shown never blocks. Otherwise one cited
+    /// line that holds is enough: a wrong citation beside a right one does not
+    /// take the weight off a finding, since Vee cannot tell which of them it
+    /// rests on.
+    pub fn unsupported_citation(&self) -> Option<&CitedLine> {
+        let unseen = self
+            .cited_lines
+            .iter()
+            .find(|cited| cited.problem == Some(CitationProblem::FileNotShown));
+        if unseen.is_some() || self.cited_lines.iter().any(|cited| cited.problem.is_none()) {
+            return unseen;
+        }
+        self.cited_lines.first()
+    }
+
+    /// Merge what another report of the same defect cites: one report whose
+    /// citations hold is enough for the finding to stand.
+    pub fn merge_cited_lines(&mut self, other: &Finding) {
+        if self.unsupported_citation().is_some() && other.unsupported_citation().is_none() {
+            self.cited_lines.clone_from(&other.cited_lines);
+        }
+    }
+
     /// Whether enough of a sampled reviewer's runs reported this finding for it to block.
     /// Unsampled findings always qualify.
     pub fn meets_sample_quorum(&self) -> bool {
@@ -694,6 +765,19 @@ pub struct ProviderFinding {
     /// The reviewer's claim that the finding is already known (#169).
     #[serde(default)]
     pub known: Option<KnownFinding>,
+    /// Code elsewhere the finding rests on (#212); Vee checks every line.
+    #[serde(default)]
+    pub cited_lines: Vec<ProviderCitedLine>,
+}
+
+/// Untrusted citation from a reviewer.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderCitedLine {
+    pub path: String,
+    pub quote: String,
+    #[serde(default)]
+    pub version: Option<CitedVersion>,
 }
 
 /// Untrusted replacement text from a reviewer for the finding's lines.
@@ -843,6 +927,40 @@ impl Policy {
     pub fn effective_severity(&self, finding: &Finding) -> Severity {
         self.raising_floor(finding)
             .map_or(finding.severity, |floor| floor.minimum)
+    }
+
+    /// Whether severity, confidence and agreement let a finding block, by this
+    /// policy or that of a reviewer that reported it. Whether the code it
+    /// rests on holds is asked apart, so that Vee can name the findings that do
+    /// not block for that reason alone (#212).
+    fn would_block(
+        &self,
+        reviewer_policies: &std::collections::BTreeMap<String, ReviewerPolicy>,
+        finding: &Finding,
+    ) -> bool {
+        let confidence = finding.confidence.unwrap_or(0);
+        !finding.advisory
+            && finding.meets_sample_quorum()
+            && (self.blocks_at(&self.block_severities, finding)
+                && confidence >= self.minimum_confidence
+                || finding.reviewer_ids.iter().any(|reviewer_id| {
+                    reviewer_policies.get(reviewer_id).is_some_and(|reviewer| {
+                        self.blocks_at(&reviewer.block_severities, finding)
+                            && confidence >= reviewer.minimum_confidence
+                    })
+                }))
+    }
+
+    /// The findings that would block, but rest on code that is not there or
+    /// that their reviewer was not shown.
+    pub fn held_by_citations<'a>(
+        &'a self,
+        reviewer_policies: &'a std::collections::BTreeMap<String, ReviewerPolicy>,
+        findings: &'a [Finding],
+    ) -> impl Iterator<Item = &'a Finding> {
+        findings.iter().filter(move |finding| {
+            finding.unsupported_citation().is_some() && self.would_block(reviewer_policies, finding)
+        })
     }
 
     /// Whether `severities` blocks this finding: some severity from the reported
@@ -1119,6 +1237,18 @@ where
         .into_iter()
         .map(|finding| Finding {
             known: finding.known,
+            cited_lines: finding
+                .cited_lines
+                .into_iter()
+                .filter(|cited| !cited.quote.trim().is_empty())
+                .take(MAX_CITED_LINES)
+                .map(|cited| CitedLine {
+                    path: cited.path,
+                    quote: cited.quote.chars().take(MAX_CITED_LINE_CHARS).collect(),
+                    version: cited.version.unwrap_or_default(),
+                    problem: None,
+                })
+                .collect(),
             restated_fingerprints: Vec::new(),
             id: String::new(),
             fingerprint: String::new(),
@@ -1270,18 +1400,7 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
         .map(|waiver| waiver.finding_fingerprint.as_str())
         .collect();
     let meets_blocking_policy = |f: &Finding| {
-        !f.advisory
-            && f.meets_sample_quorum()
-            && (policy.blocks_at(&policy.block_severities, f)
-                && f.confidence.unwrap_or(0) >= policy.minimum_confidence
-                || f.reviewer_ids.iter().any(|reviewer_id| {
-                    reviewer_policies
-                        .get(reviewer_id)
-                        .is_some_and(|reviewer_policy| {
-                            policy.blocks_at(&reviewer_policy.block_severities, f)
-                                && f.confidence.unwrap_or(0) >= reviewer_policy.minimum_confidence
-                        })
-                }))
+        f.unsupported_citation().is_none() && policy.would_block(reviewer_policies, f)
     };
     let unlocated_blockers: Vec<String> = findings
         .iter()
@@ -1509,6 +1628,18 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
             ));
         }
     }
+    let held: std::collections::BTreeSet<&str> = policy
+        .held_by_citations(reviewer_policies, findings)
+        .filter(|finding| !waived_fingerprints.contains(finding.fingerprint.as_str()))
+        .map(|finding| finding.id.as_str())
+        .collect();
+    if !held.is_empty() {
+        reasons.push(format!(
+            "{}: {}",
+            held_by_citations_reason(held.len()),
+            held.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
     let status_name = match status {
         GateStatus::Pass => "pass",
         GateStatus::Block => "block",
@@ -1550,6 +1681,16 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
             analyzer_reports: analyzer_reports.into_iter().cloned().collect(),
             evaluation_time_unix: waiver_evaluation.evaluation_time_unix,
         }),
+    }
+}
+
+/// How many findings do not block because of what they cite, in one phrase for
+/// the gate and the summary.
+pub fn held_by_citations_reason(count: usize) -> String {
+    if count == 1 {
+        "1 finding does not block, because the code it rests on does not hold".into()
+    } else {
+        format!("{count} findings do not block, because the code they rest on does not hold")
     }
 }
 
@@ -1617,6 +1758,7 @@ mod tests {
     fn finding(id: &str, severity: Severity, confidence: Option<u8>) -> Finding {
         Finding {
             known: None,
+            cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
             suggestion: None,
             id: id.into(),
@@ -1635,6 +1777,166 @@ mod tests {
             advisory: false,
             sources: Vec::new(),
         }
+    }
+
+    fn cited(problem: Option<CitationProblem>) -> CitedLine {
+        CitedLine {
+            path: "src/other.rs".into(),
+            quote: "call()".into(),
+            version: CitedVersion::After,
+            problem,
+        }
+    }
+
+    /// The gate counts and names what does not block only because of its
+    /// citations: not what a human waived, and not what would not block anyway.
+    #[test]
+    fn the_gate_names_the_findings_that_only_their_citations_hold_back() {
+        let policy = Policy {
+            block_severities: vec![Severity::High],
+            minimum_confidence: 80,
+            required_review_complete: true,
+            required_verifications: vec![],
+            analyzer_block_levels: Default::default(),
+            severity_floors: Vec::new(),
+        };
+        let reviewer_policies = std::collections::BTreeMap::from([(
+            "strict".to_owned(),
+            ReviewerPolicy {
+                block_severities: vec![Severity::Medium],
+                minimum_confidence: 80,
+            },
+        )]);
+        let mut wrong = finding("wrong", Severity::High, Some(95));
+        wrong.cited_lines = vec![cited(Some(CitationProblem::NotInVersion))];
+        let mut unseen = finding("unseen", Severity::High, Some(95));
+        unseen.cited_lines = vec![cited(None), cited(Some(CitationProblem::FileNotShown))];
+        let mut by_its_reviewer = finding("by-its-reviewer", Severity::Medium, Some(95));
+        by_its_reviewer.reviewer_ids = vec!["strict".into()];
+        by_its_reviewer.cited_lines = wrong.cited_lines.clone();
+        let mut minor = finding("minor", Severity::Low, Some(95));
+        minor.cited_lines = wrong.cited_lines.clone();
+        let mut unsure = finding("unsure", Severity::High, Some(10));
+        unsure.cited_lines = wrong.cited_lines.clone();
+        let mut waived = finding("waived", Severity::High, Some(95));
+        waived.cited_lines = wrong.cited_lines.clone();
+        let waiver = Waiver {
+            schema_version: 1,
+            id: "waiver-1".into(),
+            finding_fingerprint: "waived".into(),
+            snapshot_id: "snapshot".into(),
+            reason: "known".into(),
+            author: "a maintainer".into(),
+            provenance: "human".into(),
+            created_at_unix: 0,
+            expires_at_unix: 100,
+        };
+        let reasons = |findings: &[Finding]| {
+            let decision = evaluate_gate_with_waivers_and_reviewer_policies(
+                "snapshot",
+                GateDigests {
+                    effective_config_digest: "config",
+                    policy_digest: "policy",
+                },
+                findings,
+                &policy,
+                true,
+                GateEvidence {
+                    verification_runs: &[],
+                    source_evidence: &[],
+                    analyzer_reports: &[],
+                },
+                GateEvaluationOptions {
+                    waiver_evaluation: WaiverEvaluation {
+                        records: std::slice::from_ref(&waiver),
+                        evaluation_time_unix: 1,
+                    },
+                    reviewer_policies: &reviewer_policies,
+                },
+            );
+            assert_eq!(decision.status, GateStatus::Pass, "{:?}", decision.reasons);
+            assert!(decision.blocking_findings.is_empty());
+            decision
+                .reasons
+                .into_iter()
+                .filter(|reason| reason.contains("does not hold"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            reasons(&[
+                wrong.clone(),
+                unseen,
+                by_its_reviewer,
+                minor.clone(),
+                unsure,
+                waived,
+            ]),
+            ["3 findings do not block, because the code they rest on does not hold: by-its-reviewer, unseen, wrong"]
+        );
+        assert_eq!(
+            reasons(&[wrong]),
+            ["1 finding does not block, because the code it rests on does not hold: wrong"]
+        );
+        assert!(reasons(&[minor]).is_empty());
+    }
+
+    /// Of two reports of one defect, the one that may block decides, whichever
+    /// comes first.
+    #[test]
+    fn a_report_whose_citations_hold_is_enough_for_a_merged_finding() {
+        let wrong = vec![cited(Some(CitationProblem::NotShown))];
+        let right = vec![cited(None)];
+        for (first, second, kept) in [
+            (&wrong, &right, &right),
+            (&right, &wrong, &right),
+            (&wrong, &wrong, &wrong),
+        ] {
+            let mut merged = finding("merged", Severity::High, Some(95));
+            merged.cited_lines.clone_from(first);
+            let mut other = merged.clone();
+            other.cited_lines.clone_from(second);
+            merged.merge_cited_lines(&other);
+            assert_eq!(&merged.cited_lines, kept);
+        }
+        // A report that cites nothing may block, so its silence wins as well.
+        let mut merged = finding("merged", Severity::High, Some(95));
+        merged.cited_lines = wrong;
+        merged.merge_cited_lines(&finding("merged", Severity::High, Some(95)));
+        assert!(merged.cited_lines.is_empty());
+    }
+
+    /// A reviewer's citations are untrusted: empty ones go, long ones are cut,
+    /// and it cannot say itself that one holds.
+    #[test]
+    fn cited_lines_of_a_reviewer_are_bounded() {
+        let mut lines = vec![serde_json::json!({"path": "a.rs", "quote": "  "})];
+        lines.push(serde_json::json!({
+            "path": "a.rs", "quote": "x".repeat(MAX_CITED_LINE_CHARS + 1), "version": "before",
+        }));
+        lines.extend(
+            (0..MAX_CITED_LINES)
+                .map(|n| serde_json::json!({"path": "a.rs", "quote": format!("line {n}")})),
+        );
+        let output = |lines: &[serde_json::Value]| {
+            serde_json::json!({"schema_version": 1, "findings": [{
+                "category": "correctness", "severity": "high", "confidence": 90,
+                "rationale": "it breaks", "path": "src/lib.rs", "line": 1, "cited_lines": lines,
+            }]})
+            .to_string()
+            .into_bytes()
+        };
+        let findings = parse_provider_findings(&output(&lines), Path::new("/")).unwrap();
+        let kept = &findings[0].cited_lines;
+        assert_eq!(kept.len(), MAX_CITED_LINES);
+        assert_eq!(kept[0].quote.len(), MAX_CITED_LINE_CHARS);
+        assert_eq!(kept[0].version, CitedVersion::Before);
+        assert_eq!(
+            (kept[1].quote.as_str(), kept[1].version),
+            ("line 0", CitedVersion::After)
+        );
+
+        let claimed = serde_json::json!({"path": "a.rs", "quote": "x", "problem": null});
+        assert!(parse_provider_findings(&output(&[claimed]), Path::new("/")).is_err());
     }
 
     fn observed_test_evidence(findings: &mut [Finding]) -> Vec<Evidence> {

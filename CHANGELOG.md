@@ -6,6 +6,11 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Fixes
+
+- A file that only loses lines no longer looks unchanged to the reviewer. Every file in a request says what the change does to it (added, changed, only deletions, deleted, renamed, only another mode, not changed) and which lines it removes. Such a file led to a wrong blocking finding about a test the same change had removed. (#212)
+- A finding that rests on code outside its own line cites it, and Vee looks the line up. When none of the lines it cites is in that version of the file and was shown to the reviewer, the finding stays visible but does not block. The summary, the gate's reasons and the JSON (`held_by_citations`) count and name every such finding ([ADR 0081](docs/adr/0081-a-finding-must-rest-on-code-that-is-there.md)). (#212)
+
 ### Documentation
 
 - The README says how to keep a script or test away from the real user configuration: `VEE_CONFIG`, because `XDG_CONFIG_HOME` goes before `HOME` where it is set. (#204)
