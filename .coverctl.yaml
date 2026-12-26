@@ -1,0 +1,44 @@
+# Coverage per crate, checked by `scripts/rust-checks.sh coverage` and CI.
+#
+# Each minimum is the value measured when the check was added, rounded down,
+# so that coverage does not slip. Raise a minimum when its crate improves;
+# never lower one to get a change through.
+#
+# Unit tests inside a source file count as covered lines of that file, so a
+# value is a little higher than the coverage of the product code alone.
+version: 1
+language: rust
+profile:
+  format: lcov
+  path: .cover/lcov.info
+policy:
+  default:
+    min: 0  # no crate falls under it: rust-checks.sh fails when one has no line below
+  domains:
+    - name: vee-application
+      match: ["crates/vee-application/**"]
+      min: 86
+    - name: vee-cli
+      match: ["crates/vee-cli/**"]
+      min: 76
+    - name: vee-core
+      match: ["crates/vee-core/**"]
+      min: 94
+    - name: vee-git
+      match: ["crates/vee-git/**"]
+      min: 89
+    - name: vee-hosting
+      match: ["crates/vee-hosting/**"]
+      min: 84
+    - name: vee-http
+      match: ["crates/vee-http/**"]
+      min: 92
+    - name: vee-present
+      match: ["crates/vee-present/**"]
+      min: 89
+    - name: vee-process
+      match: ["crates/vee-process/**"]
+      min: 94
+    - name: vee-store-sqlite
+      match: ["crates/vee-store-sqlite/**"]
+      min: 84
