@@ -84,7 +84,10 @@ install_tool() {
   download
   mkdir -p "$work/unpacked" "$bin"
   case "$url" in
-    *.zip) unzip -q "$archive" -d "$work/unpacked" ;;
+    # Only Windows gets a zip. Its Git shell has no unzip and a tar that cannot
+    # read one; the tar of Windows itself can. The relative path spares the
+    # translation between the two kinds of paths.
+    *.zip) (cd "$work/unpacked" && "${SYSTEMROOT:-C:\\Windows}/System32/tar.exe" -xf ../archive) ;;
     *.xz) tar -xJf "$archive" -C "$work/unpacked" ;;
     *) tar -xzf "$archive" -C "$work/unpacked" ;;
   esac
