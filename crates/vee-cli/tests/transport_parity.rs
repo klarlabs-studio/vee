@@ -23,6 +23,12 @@ fn vee() -> Command {
         .env("HOME", home.path())
         // Port 9 (discard) has no Ollama, so detection reports it unavailable.
         .env("OLLAMA_HOST", "127.0.0.1:9");
+    // A coverage build writes its profile to this path, and to the current
+    // directory without it. That is the reviewed repository, whose snapshot
+    // would change.
+    if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
     command
 }
 
