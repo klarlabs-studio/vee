@@ -216,7 +216,11 @@ fn normalized(line: &str) -> String {
 /// The top-level declaration enclosing 1-based `line` of `text`: its name
 /// and its first and last line, the last being the line before the next
 /// declaration.
-fn enclosing_function(path: &str, text: &str, line: u32) -> Option<(String, usize, usize)> {
+pub(crate) fn enclosing_function(
+    path: &str,
+    text: &str,
+    line: u32,
+) -> Option<(String, usize, usize)> {
     let line = line as usize;
     let count = text.lines().count();
     let declarations = crate::impact::declaration_lines(path, text);

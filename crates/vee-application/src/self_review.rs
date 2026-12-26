@@ -358,6 +358,7 @@ mod tests {
             findings: vec![],
             approvals: vec![],
             self_review,
+            rounds: Vec::new(),
         }
     }
 

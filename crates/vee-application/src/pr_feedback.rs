@@ -639,6 +639,7 @@ mod tests {
                 findings: vec![],
                 approvals: vec![],
                 self_review: None,
+                rounds: Vec::new(),
             };
             Ok(vec![
                 thread("1", "find_000000000001", "style"),

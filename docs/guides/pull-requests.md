@@ -474,6 +474,27 @@ reviewer instructions or provider version makes the next review a full one,
 as does `--full`, `full-review: true` in the Action, or an `@vee review`
 comment.
 
+From the second reviewed push on, the summary says in one line what changed:
+"Since `1a2b3c4`: 2 new finding(s), 1 fixed, 1 not raised again, 3 still
+there." `--output json` has the same numbers as `since_last_review`
+([ADR 0082](../adr/0082-what-changed-between-two-reviews.md)).
+
+- *Fixed* means that a reviewer showed the fix and Vee found the line it
+  quoted. *Not raised again* means that the finding is gone and nothing proves
+  why. The next review may bring it back.
+- Vee recognizes a finding by its category, its file and the text of the line it
+  names. When one of these changes, for example because the line was edited, the
+  same finding counts as one new and one not raised again. The numbers tell you
+  where to look. They decide nothing: neither the gate nor an approval uses
+  them.
+- An incomplete review and a second review of the same commit have no such
+  line.
+
+Vee also keeps, in the hidden record of its summary comment, how many findings
+were new in each review, and the file, function and category of those of medium
+or lower severity. Anyone who can read the pull request can read this record, as
+they can read the findings in it. On a public pull request it is public.
+
 Every run says what it asked the model, in one line in the job log and at
 the top of the check's summary, counts first, for example
 `1 model run; 1 file reviewed now, 2 files carried over from review rev_… at 4c4bdd3`.

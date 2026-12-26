@@ -1096,6 +1096,27 @@ fn a_push_reviews_only_the_files_it_changed_and_keeps_earlier_findings() {
         summaries[0].clone()
     };
 
+    // What a run said about the review before it: in its JSON and, unless
+    // absent, as a line of the summary (ADR 0082).
+    let since = |output: &std::process::Output| {
+        let run: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let since = run["since_last_review"].clone();
+        let line = summary()
+            .lines()
+            .find(|line| line.starts_with("Since `"))
+            .map(str::to_owned);
+        assert_eq!(since.is_null(), line.is_none(), "{since} {line:?}");
+        line
+    };
+    let rounds = || {
+        vee_application::incremental::decode(&summary())
+            .unwrap()
+            .rounds
+            .iter()
+            .map(|round| (round.head_oid.clone(), round.new_findings))
+            .collect::<Vec<_>>()
+    };
+
     // 1. The first review sees both files and blocks on a.rs.
     let (output, sent) = run_ci(&first_head, &[]);
     assert_eq!(
@@ -1106,6 +1127,8 @@ fn a_push_reviews_only_the_files_it_changed_and_keeps_earlier_findings() {
     );
     assert_eq!(sent, ["src/a.rs", "src/b.rs"].map(String::from).into());
     assert!(summary().contains("**blocked**"));
+    assert_eq!(since(&output), None, "nothing came before");
+    assert_eq!(rounds(), [(first_head.clone(), 1)]);
     // A full review: every file reviewed now, and its runs counted.
     let (scope, line) = scope_of(&output);
     assert_eq!(scope["reviewed_files"], 2, "{scope}");
@@ -1130,6 +1153,8 @@ fn a_push_reviews_only_the_files_it_changed_and_keeps_earlier_findings() {
     );
     assert!(sent.is_empty(), "{sent:?}");
     assert!(summary().contains("**blocked**"));
+    assert_eq!(since(&output), None, "the same head");
+    assert_eq!(rounds(), [(first_head.clone(), 1)]);
     // Fully carried: the log and the check say plainly that the model was
     // not asked (#144).
     let (scope, line) = scope_of(&output);
@@ -1154,6 +1179,17 @@ fn a_push_reviews_only_the_files_it_changed_and_keeps_earlier_findings() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(sent, ["src/b.rs"].map(String::from).into());
+    assert_eq!(
+        since(&output),
+        Some(format!(
+            "Since `{}`: 0 new finding(s), 0 fixed, 0 not raised again, 1 still there.",
+            &first_head[..7]
+        ))
+    );
+    assert_eq!(
+        rounds(),
+        [(first_head.clone(), 1), (second_head.clone(), 0)]
+    );
     // Partly carried: one file reviewed now, one carried over.
     let (scope, line) = scope_of(&output);
     assert_eq!(scope["reviewed_files"], 1, "{scope}");
@@ -1181,6 +1217,15 @@ fn a_push_reviews_only_the_files_it_changed_and_keeps_earlier_findings() {
     );
     assert_eq!(sent, ["src/a.rs"].map(String::from).into());
     assert!(summary().contains("**passed**"));
+    // Gone, and nobody showed the fix: it is not called fixed.
+    assert_eq!(
+        since(&output),
+        Some(format!(
+            "Since `{}`: 0 new finding(s), 0 fixed, 1 not raised again, 0 still there.",
+            &second_head[..7]
+        ))
+    );
+    assert_eq!(rounds().len(), 3);
 
     // 3b. A rerun once it passed still passes, asking nobody.
     let (output, sent) = run_ci(&third_head, &[]);
