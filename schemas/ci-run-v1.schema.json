@@ -61,6 +61,19 @@
         "reused_files": { "type": "integer", "minimum": 0 }
       }
     },
+    "since_last_review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from_head", "new", "fixed", "not_raised_again", "still_there"],
+      "description": "How this review's findings differ from those of the last review on the pull request (ADR 0082). For information only: a finding whose category, file or quoted line changed counts as one new and one not raised again. Absent for the first review, a second review of the same head and an incomplete review.",
+      "properties": {
+        "from_head": { "type": "string", "pattern": "^[0-9a-fA-F]{7,}$", "description": "The head the last review covered." },
+        "new": { "type": "integer", "minimum": 0, "description": "Findings the last review did not have." },
+        "fixed": { "type": "integer", "minimum": 0, "description": "Findings a reviewer showed fixed with a changed line Vee found itself (ADR 0079)." },
+        "not_raised_again": { "type": "integer", "minimum": 0, "description": "Findings that are gone without such a proof." },
+        "still_there": { "type": "integer", "minimum": 0, "description": "Findings both reviews have." }
+      }
+    },
     "approval_review_id": {
       "type": "string",
       "description": "The approving review Vee gave on this head, with `--approve`, when the change is eligible."

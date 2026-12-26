@@ -79,6 +79,7 @@ fn record(findings: Vec<Finding>) -> ReviewRecord {
         findings,
         approvals: Vec::new(),
         self_review: None,
+        rounds: Vec::new(),
     }
 }
 

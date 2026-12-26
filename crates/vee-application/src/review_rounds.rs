@@ -1,0 +1,235 @@
+//! What changed between two reviews of a pull request, and which functions
+//! got new findings in each (ADR 0082). Shown and counted only: nothing here
+//! reaches the gate, an approval or a thread.
+
+use crate::held_back::SourceHistory;
+use crate::incremental::{CarriedFix, ReviewRecord};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use vee_core::{Finding, Severity};
+
+/// Rounds one record keeps; the oldest go first.
+const MAX_ROUNDS: usize = 50;
+/// Places one round keeps.
+const MAX_PLACES: usize = 50;
+/// Characters kept of a path, a function name or a category.
+const MAX_TEXT_CHARS: usize = 200;
+
+/// The findings of a review compared with those of the review before it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SinceLastReview {
+    /// The head the earlier review covered.
+    pub from_head: String,
+    /// Findings the earlier review did not have.
+    pub new: usize,
+    /// Findings shown fixed by a changed line Vee found itself (ADR 0079).
+    pub fixed: usize,
+    /// Findings that are gone without such a proof.
+    pub not_raised_again: usize,
+    /// Findings both reviews have.
+    pub still_there: usize,
+}
+
+/// One reviewed head of the pull request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewRound {
+    pub head_oid: String,
+    /// All findings that were new in this review.
+    pub new_findings: usize,
+    /// Where the new findings of medium or lower severity are. Neither their
+    /// text nor their source is kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<FindingPlace>,
+}
+
+/// The file, function and category of a finding, neutralized: the names come
+/// from the pull request and the category from a model.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct FindingPlace {
+    pub path: String,
+    pub function: String,
+    pub category: String,
+}
+
+/// Where a finding is shown. One without a line stands alone.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum ShownAt<'a> {
+    Line(&'a str, u32),
+    Alone(&'a str),
+}
+
+impl<'a> ShownAt<'a> {
+    fn of(finding: &'a Finding) -> Self {
+        match (finding.path.as_deref(), finding.line) {
+            (Some(path), Some(line)) => Self::Line(path, line),
+            _ => Self::Alone(&finding.fingerprint),
+        }
+    }
+}
+
+/// A finding's own fingerprint and those of the findings merged into it.
+fn fingerprints(finding: &Finding) -> impl Iterator<Item = &str> {
+    std::iter::once(finding.fingerprint.as_str())
+        .chain(finding.restated_fingerprints.iter().map(String::as_str))
+}
+
+fn known_to<'a>(findings: impl IntoIterator<Item = &'a Finding>) -> BTreeSet<&'a str> {
+    findings.into_iter().flat_map(fingerprints).collect()
+}
+
+/// The findings of `current` that the `earlier` review did not have.
+fn new_findings<'a>(current: &'a [Finding], earlier: Option<&ReviewRecord>) -> Vec<&'a Finding> {
+    let known = earlier.map_or_else(BTreeSet::new, |record| known_to(&record.findings));
+    current
+        .iter()
+        .filter(|finding| !fingerprints(finding).any(|one| known.contains(one)))
+        .collect()
+}
+
+/// How `review` at `head_oid` differs from the `earlier` one. `None` without
+/// an earlier review of another head, and for an incomplete review: what a
+/// reviewer that failed did not mention says nothing.
+pub(crate) fn since_last_review(
+    review: &crate::ReviewResult,
+    earlier: Option<&ReviewRecord>,
+    head_oid: &str,
+) -> Option<SinceLastReview> {
+    let record = earlier.filter(|record| record.head_oid != head_oid)?;
+    if !review.analysis_complete {
+        return None;
+    }
+    compare(
+        &review.findings,
+        review.policy_findings.as_deref().unwrap_or_default(),
+        &review.carried_fixes,
+        record,
+    )
+}
+
+fn compare(
+    current: &[Finding],
+    each_reviewers: &[Finding],
+    fixes: &[CarriedFix],
+    record: &ReviewRecord,
+) -> Option<SinceLastReview> {
+    // The record's head is shown, and a comment can be edited.
+    let oid = &record.head_oid;
+    if oid.len() < 7 || !oid.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let new = new_findings(current, Some(record)).len();
+    let now = known_to(current.iter().chain(each_reviewers));
+    let fixed: BTreeSet<&str> = fixes.iter().map(|fix| fix.fingerprint.as_str()).collect();
+    // The record holds each reviewer's findings, and several at one line are
+    // shown as one. They count as one here too.
+    let mut places: BTreeMap<ShownAt, Vec<&Finding>> = BTreeMap::new();
+    for finding in &record.findings {
+        places
+            .entry(ShownAt::of(finding))
+            .or_default()
+            .push(finding);
+    }
+    let (mut proven, mut silent) = (0, 0);
+    for findings in places.values() {
+        let any = |set: &BTreeSet<&str>| {
+            findings
+                .iter()
+                .any(|finding| fingerprints(finding).any(|one| set.contains(one)))
+        };
+        if any(&now) {
+            continue;
+        }
+        if any(&fixed) {
+            proven += 1;
+        } else {
+            silent += 1;
+        }
+    }
+    Some(SinceLastReview {
+        from_head: record.head_oid.clone(),
+        new,
+        fixed: proven,
+        not_raised_again: silent,
+        still_there: current.len() - new,
+    })
+}
+
+/// The summary's line about it. It holds numbers and a commit, no text from
+/// the pull request.
+pub(crate) fn line(since: &SinceLastReview) -> String {
+    format!(
+        "Since `{}`: {} new finding(s), {} fixed, {} not raised again, {} still there.",
+        since.from_head.chars().take(7).collect::<String>(),
+        since.new,
+        since.fixed,
+        since.not_raised_again,
+        since.still_there
+    )
+}
+
+/// The earlier review's rounds with the one of `findings` at `head_oid`. A
+/// second review of the same head is no new round.
+pub(crate) fn with_this_round(
+    source: &dyn SourceHistory,
+    findings: &[Finding],
+    earlier: Option<&ReviewRecord>,
+    head_oid: &str,
+) -> Vec<ReviewRound> {
+    let mut rounds = earlier.map_or_else(Vec::new, |record| record.rounds.clone());
+    if earlier.is_some_and(|record| record.head_oid == head_oid) {
+        return rounds;
+    }
+    let new = new_findings(findings, earlier);
+    let mut files: BTreeMap<&str, Option<String>> = BTreeMap::new();
+    let mut places = BTreeSet::new();
+    for finding in &new {
+        if matches!(finding.severity, Severity::High | Severity::Critical) {
+            continue;
+        }
+        let (Some(path), Some(line)) = (finding.path.as_deref(), finding.line) else {
+            continue;
+        };
+        let text = files
+            .entry(path)
+            .or_insert_with(|| source.file_at(head_oid, path));
+        let function = text
+            .as_deref()
+            .and_then(|text| crate::held_back::enclosing_function(path, text, line));
+        if let Some((function, _, _)) = function {
+            places.insert(FindingPlace {
+                path: kept(path),
+                function: kept(&function),
+                category: kept(&finding.category),
+            });
+        }
+    }
+    rounds.push(ReviewRound {
+        head_oid: head_oid.to_owned(),
+        new_findings: new.len(),
+        places: places.into_iter().take(MAX_PLACES).collect(),
+    });
+    let excess = rounds.len().saturating_sub(MAX_ROUNDS);
+    rounds.drain(..excess);
+    rounds
+}
+
+/// `text` as a record keeps it: safe to post, on one line, and short. In this
+/// order, because neutralizing decodes character references, and a decoded one
+/// can be a line break.
+fn kept(text: &str) -> String {
+    crate::posted_text::neutralize(text)
+        .chars()
+        .map(|character| {
+            if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                character
+            }
+        })
+        .take(MAX_TEXT_CHARS)
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "tests/review_rounds.rs"]
+mod tests;

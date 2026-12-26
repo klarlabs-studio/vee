@@ -235,6 +235,7 @@ pub(crate) fn verify_shared(
             .map_err(|error| format!("the signed review's findings do not read: {error}"))?,
         approvals: Vec::new(),
         self_review: None,
+        rounds: Vec::new(),
     };
     Ok((signer, record))
 }

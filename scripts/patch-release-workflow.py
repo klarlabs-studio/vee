@@ -5,8 +5,9 @@ dist 0.34 renders a local post-announce job with the path "$/.github/..." and
 without the permissions the called workflow needs, commits the Homebrew
 formula to the shared tap as its own vendor's bot, and neither enables the
 hardened runtime nor notarizes macOS binaries. It also signs prereleases,
-which this project ships unsigned (ADR 0078). Run after `dist generate`;
-running it again changes nothing.
+which this project ships unsigned (ADR 0078). And it installs itself with a
+script piped from the network into a shell, unchecked and without a retry. Run
+after `dist generate`; running it again changes nothing.
 """
 from pathlib import Path
 import re
@@ -91,5 +92,22 @@ if "name: Load the signing certificate" not in text:
     text = text.replace(build, CERTIFICATE + build)
 if re.search(r"^      CODESIGN_", text, re.M):
     raise SystemExit("a CODESIGN_* variable is still set for the whole job")
+# Install the pinned dist by its checksum, on every runner.
+INSTALL = "        shell: bash\n        run: scripts/install-pinned-tool.sh cargo-dist\n"
+text = re.sub(
+    r"        # we specify bash to get pipefail;.*\n        # failing\. .*\n        shell: bash\n"
+    r"        run: \"curl [^\n]*cargo-dist-installer\.sh \| sh\"\n",
+    lambda _: INSTALL,
+    text,
+)
+text = text.replace("        run: ${{ matrix.install_dist.run }}\n", INSTALL)
+if text.count(INSTALL) != 2 or "cargo-dist-installer" in text:
+    raise SystemExit("could not replace both steps that install dist")
+# No runner uses a container, and they all have Rust.
+text = re.sub(
+    r"      - name: Install Rust non-interactively if not already installed\n(?:        .*\n)+", "", text
+)
+if "| sh" in text:
+    raise SystemExit("a script from the network is still piped into a shell")
 WORKFLOW.write_text(text)
 print(f"patched {WORKFLOW}")

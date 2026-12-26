@@ -10,6 +10,11 @@ change configuration and output contracts.
 
 - A file that only loses lines no longer looks unchanged to the reviewer. Every file in a request says what the change does to it (added, changed, only deletions, deleted, renamed, only another mode, not changed) and which lines it removes. Such a file led to a wrong blocking finding about a test the same change had removed. (#212)
 - A finding that rests on code outside its own line cites it, and Vee looks the line up. When none of the lines it cites is in that version of the file and was shown to the reviewer, the finding stays visible but does not block. The summary, the gate's reasons and the JSON (`held_by_citations`) count and name every such finding ([ADR 0081](docs/adr/0081-a-finding-must-rest-on-code-that-is-there.md)). (#212)
+- The GitHub Action downloads Vee's installer before it runs it, tries up to five times, and says so when the download fails.
+
+### Additions
+
+- A later review of a pull request says what changed since the last one: how many findings are new, fixed, not raised again and still there. "Fixed" needs a proof Vee checked; a finding that is only gone is "not raised again". The numbers are for reading and change neither the gate nor an approval. `vee ci run --output json` has them as `since_last_review`. Vee's record on the pull request also counts the new findings of each review (ADR 0082). (#169)
 
 ### Documentation
 

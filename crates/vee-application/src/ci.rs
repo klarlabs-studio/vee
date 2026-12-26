@@ -426,6 +426,9 @@ pub struct CiRun {
     /// The signed local review whose findings this run reused (ADR 0043).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reused_review: Option<crate::shared_review::ReusedReview>,
+    /// How this review's findings differ from the last review's (ADR 0082).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since_last_review: Option<crate::review_rounds::SinceLastReview>,
 }
 
 /// Review the pull request CI runs for and publish the result to it.
@@ -897,6 +900,17 @@ pub(crate) fn publish(
         earlier_record.as_ref(),
         &pull_request.head_oid,
     );
+    let since_last_review = crate::review_rounds::since_last_review(
+        &review,
+        earlier_record.as_ref(),
+        &pull_request.head_oid,
+    );
+    let rounds = crate::review_rounds::with_this_round(
+        &crate::held_back::GitHistory { root },
+        &review.findings,
+        earlier_record.as_ref(),
+        &pull_request.head_oid,
+    );
     // With the base branch's `hosting.min_thread_confidence`, a less
     // confident medium or lower finding opens no thread either (#169).
     let thread_confidence =
@@ -1065,6 +1079,8 @@ pub(crate) fn publish(
                 }),
                 stated_limits: crate::held_back::stated_limits_section(&stated_limits),
                 in_base: crate::held_back::in_base_section(&in_base),
+                since_last_review: since_last_review.as_ref().map(crate::review_rounds::line),
+                rounds,
             },
         ) {
             // The next review is then a full one.
@@ -1111,6 +1127,7 @@ pub(crate) fn publish(
         labels,
         approval_review_id,
         reused_review: reused,
+        since_last_review,
     })
 }
 
@@ -1535,6 +1552,10 @@ struct SummaryUpdate<'a> {
     stated_limits: Option<String>,
     /// The findings the base branch has too, collapsed (#169).
     in_base: Option<String>,
+    /// What changed since the last review, in one line (ADR 0082).
+    since_last_review: Option<String>,
+    /// This pull request's reviews so far, for the record (ADR 0082).
+    rounds: Vec<crate::review_rounds::ReviewRound>,
 }
 
 fn publish_summary(
@@ -1554,6 +1575,8 @@ fn publish_summary(
         below_confidence,
         stated_limits,
         in_base,
+        since_last_review,
+        rounds,
     } = update;
     let self_review_section = self_review.as_ref().map(|(author, confirmed)| {
         crate::self_review::section(
@@ -1578,6 +1601,7 @@ fn publish_summary(
             .unwrap_or_else(|| review.findings.clone()),
         approvals,
         self_review: self_review.and_then(|(_, confirmed)| confirmed),
+        rounds,
     };
     let approval = record
         .approvals
@@ -1597,6 +1621,7 @@ fn publish_summary(
             below_confidence: below_confidence.as_deref(),
             stated_limits: stated_limits.as_deref(),
             in_base: in_base.as_deref(),
+            since_last_review: since_last_review.as_deref(),
         },
     );
     let walkthrough = walkthrough.and_then(|inputs| {
@@ -1626,6 +1651,7 @@ fn publish_summary(
                 below_confidence: below_confidence.as_deref(),
                 stated_limits: stated_limits.as_deref(),
                 in_base: in_base.as_deref(),
+                since_last_review: since_last_review.as_deref(),
             },
         ),
         None => without,
@@ -1655,6 +1681,8 @@ pub(crate) struct SummarySections<'a> {
     stated_limits: Option<&'a str>,
     /// The findings the base branch has too (#169).
     in_base: Option<&'a str>,
+    /// What changed since the last review, in one line (ADR 0082).
+    pub(crate) since_last_review: Option<&'a str>,
 }
 
 pub(crate) fn summary_text(
@@ -1672,6 +1700,7 @@ pub(crate) fn summary_text(
         below_confidence,
         stated_limits,
         in_base,
+        since_last_review,
     } = sections;
     let short = |oid: &str| oid.chars().take(7).collect::<String>();
     let verdict = match gate {
@@ -1690,6 +1719,10 @@ pub(crate) fn summary_text(
     if let Some(held) = crate::cited_lines::held_section(&review.held_by_citations) {
         text.push_str("\n\n");
         text.push_str(&held);
+    }
+    if let Some(line) = since_last_review {
+        text.push_str("\n\n");
+        text.push_str(line);
     }
     if let Some(carried) = &review.carried {
         let changed = review.change_set.files.len();

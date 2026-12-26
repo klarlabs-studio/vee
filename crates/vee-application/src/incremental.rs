@@ -285,6 +285,11 @@ pub struct ReviewRecord {
     /// (ADR 0059).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_review: Option<SelfReview>,
+    /// The reviews of this pull request so far, oldest first, this one
+    /// included: how many findings were new, and where (ADR 0082). Empty in
+    /// a record of a Vee that did not count them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rounds: Vec<crate::review_rounds::ReviewRound>,
 }
 
 /// The pull request's author confirmed, by ticking the box in Vee's
@@ -482,11 +487,18 @@ pub(crate) fn carry(
 
 /// The record as a hidden marker, or `None` when it is too large for a comment.
 ///
-/// When the hunks make it too large, they are left out: the next review then
+/// When it is, the oldest rounds go first, as they are only counted. When the
+/// hunks still make it too large, they are left out: the next review then
 /// carries whole files only.
 pub fn encode(record: &ReviewRecord) -> Option<String> {
     encode_exactly(record).or_else(|| {
         let mut smaller = record.clone();
+        while !smaller.rounds.is_empty() {
+            smaller.rounds.remove(0);
+            if let Some(encoded) = encode_exactly(&smaller) {
+                return Some(encoded);
+            }
+        }
         for file in smaller.files.values_mut() {
             file.hunks.clear();
         }
@@ -577,6 +589,7 @@ mod tests {
                 findings,
                 approvals: vec![],
                 self_review: None,
+                rounds: Vec::new(),
             },
         }
     }

@@ -55,6 +55,7 @@ pub mod repository_map;
 mod review;
 pub mod review_measure;
 pub mod review_progress;
+pub mod review_rounds;
 pub mod review_scope;
 mod review_standards;
 mod risk;
