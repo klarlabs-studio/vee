@@ -399,6 +399,8 @@ fn a_focused_request_names_the_changed_files_it_does_not_show() {
         text: "fn a() {}\n".into(),
         changed_line_ranges: vec![(1, 1)],
         diff_only,
+        change: "changed".into(),
+        removed_line_ranges: Vec::new(),
     };
     let targets = vec![
         target("src/lib.rs", false),
@@ -441,4 +443,30 @@ fn a_focused_request_names_the_changed_files_it_does_not_show() {
         not_shown_section(&serde_json::json!({}), &alone[0], &alone),
         ""
     );
+}
+
+/// The numbered source marks added lines only, so a file that only loses
+/// lines carried no mark at all and read as unchanged (#212).
+#[test]
+fn a_focused_request_says_which_lines_the_change_removes() {
+    let input = serde_json::json!({"context_files": [
+        {"path":"core/panic_test.go","content":"package core\n","changed_line_ranges":[],"change":"only_deletions","removed_line_ranges":[[5,10],[14,14]]},
+        {"path":"core/run.sh","content":"echo run\n","changed_line_ranges":[],"change":"content_unchanged"},
+        {"path":"core/new.go","content":"package core\n","changed_line_ranges":[[1,1]],"change":"added"},
+    ]});
+    let targets = focused_targets(&input).unwrap();
+    let prompt = |path: &str| {
+        analysis_prompt(
+            targets.iter().find(|target| target.path == path).unwrap(),
+            "",
+        )
+    };
+    let trimmed = prompt("core/panic_test.go");
+    assert!(
+        trimmed
+            .contains("only removes lines from this file: lines 5-10, 14 of the version before it"),
+        "{trimmed}"
+    );
+    assert!(prompt("core/run.sh").contains("leaves this file's content as it was"));
+    assert!(!prompt("core/new.go").contains("version before it"));
 }

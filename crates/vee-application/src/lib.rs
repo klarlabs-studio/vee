@@ -16,6 +16,7 @@ pub mod end_to_end_tests;
 pub mod evidence_bundle;
 pub mod exploration;
 pub mod failure;
+mod file_change;
 pub mod finding_history;
 pub mod finding_task;
 mod focused_review;

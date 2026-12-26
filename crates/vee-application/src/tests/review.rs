@@ -700,7 +700,7 @@ fn captured_provider_request_under(root: &Path, yaml: &str) -> (ProviderRequest,
     let captured = Arc::new(Mutex::new(None));
     std::fs::create_dir_all(root.join(".vee")).unwrap();
     let mut store = ReviewStore::open(&root.join(".vee/vee.sqlite")).unwrap();
-    run_review_with_provider(
+    let review = run_review_with_provider(
         root,
         snapshot.clone(),
         &config,
@@ -709,7 +709,10 @@ fn captured_provider_request_under(root: &Path, yaml: &str) -> (ProviderRequest,
         None,
     )
     .unwrap();
-    let request = captured.lock().unwrap().clone().unwrap();
+    let request =
+        captured.lock().unwrap().clone().unwrap_or_else(|| {
+            panic!("the provider was not asked: {:?}", review.reviewer_outcomes)
+        });
     (request, snapshot)
 }
 
@@ -929,6 +932,152 @@ fn context_file<'a>(request: &'a serde_json::Value, path: &str) -> Option<&'a se
         .unwrap()
         .iter()
         .find(|file| file["path"] == path)
+}
+
+/// The request one reviewer gets for a change that does something else to each
+/// file, with `context` as the `review:` body.
+fn request_for_every_kind_of_change(context: &str) -> serde_json::Value {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "vee@example.invalid"]);
+    git(&["config", "user.name", "Vee test"]);
+    git(&["config", "core.fileMode", "true"]);
+    std::fs::create_dir_all(root.join("core/report")).unwrap();
+    let write = |path: &str, text: &str| std::fs::write(root.join(path), text).unwrap();
+    // As in Nox-HQ/nox#1481: `visible` and its test move to another package,
+    // so the old test file only loses lines.
+    write(
+        "core/panic.go",
+        "package core\n\nfunc record(p string) string { return visible(p) }\n\nfunc visible(p string) string { return p }\n",
+    );
+    write(
+        "core/panic_test.go",
+        "package core\n\nfunc TestRecord(t *testing.T) { record(\"a\") }\n\nfunc TestVisible(t *testing.T) {\n\tif visible(path) != want {\n\t\tt.Error(path)\n\t}\n}\n\nfunc TestLast(t *testing.T) {}\n",
+    );
+    write("core/gone.go", "package core\n\nvar gone = 1\n");
+    write(
+        "core/old_name.go",
+        "package core\n\nvar moved = \"the same\"\n",
+    );
+    write("core/run.sh", "echo run\n");
+    write("reviewer.md", "Review changed behavior.\n");
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+
+    write(
+        "core/panic.go",
+        "package core\n\nfunc record(p string) string { return report.Visible(p) }\n",
+    );
+    write(
+        "core/panic_test.go",
+        "package core\n\nfunc TestRecord(t *testing.T) { record(\"a\") }\n\nfunc TestLast(t *testing.T) {}\n",
+    );
+    write(
+        "core/report/visible.go",
+        "package report\n\nfunc Visible(p string) string { return p }\n",
+    );
+    std::fs::remove_file(root.join("core/gone.go")).unwrap();
+    std::fs::rename(root.join("core/old_name.go"), root.join("core/new_name.go")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            root.join("core/run.sh"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+    }
+    let yaml = format!("version: 1\nreview:\n{context}providers:\n  p: {{ kind: cli, executable: unused }}\nreviewers:\n  correctness:\n    provider: p\n    instructions_file: reviewer.md\n    include: ['core/**']\npolicy:\n  on_incomplete: block\n");
+    let (request, _) = captured_provider_request_under(root, &yaml);
+    serde_json::from_slice(&request.stdin).unwrap()
+}
+
+/// Every changed file says what the change does to it (#212). A file that only
+/// loses lines has no changed line in its new version, so its empty
+/// `changed_line_ranges` looked like those of an unchanged file, and a reviewer
+/// that also got the old version blocked a change over a test it had removed.
+#[test]
+fn a_changed_file_says_what_the_change_does_to_it() {
+    for context in [
+        "",
+        "  context: { changed_files: whole }\n",
+        "  context: { changed_files: head_and_diff }\n",
+    ] {
+        let request = request_for_every_kind_of_change(context);
+        for (path, change) in [
+            ("core/panic.go", "changed"),
+            ("core/panic_test.go", "only_deletions"),
+            ("core/report/visible.go", "added"),
+            ("core/gone.go", "deleted"),
+            ("core/old_name.go", "deleted"),
+            ("core/new_name.go", "renamed"),
+        ] {
+            let file = context_file(&request, path)
+                .unwrap_or_else(|| panic!("{path} is not in the request under {context:?}"));
+            assert_eq!(file["change"], change, "{path} under {context:?}: {file}");
+        }
+        let trimmed = context_file(&request, "core/panic_test.go").unwrap();
+        assert_eq!(trimmed["changed_line_ranges"], serde_json::json!([]));
+        assert_eq!(
+            trimmed["removed_line_ranges"],
+            serde_json::json!([[5, 10]]),
+            "{trimmed}"
+        );
+        let renamed = context_file(&request, "core/new_name.go").unwrap();
+        assert_eq!(renamed["renamed_from"], "core/old_name.go");
+        let edited = context_file(&request, "core/panic.go").unwrap();
+        assert!(
+            !edited["removed_line_ranges"].as_array().unwrap().is_empty(),
+            "{edited}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_with_only_another_mode_says_that_its_content_is_the_same() {
+    let request = request_for_every_kind_of_change("");
+    let script = context_file(&request, "core/run.sh").expect("the mode change is in the request");
+    assert_eq!(script["change"], "content_unchanged", "{script}");
+}
+
+#[test]
+fn a_file_that_is_only_context_says_that_it_is_not_changed() {
+    let request = request_under_review_settings("");
+    let reference = context_file(&request, "src/caller.rs").unwrap();
+    assert_eq!(reference["change"], "not_changed", "{reference}");
+    assert_eq!(
+        context_file(&request, "src/lib.rs").unwrap()["change"],
+        "changed"
+    );
+}
+
+#[test]
+fn the_prompt_says_how_to_read_what_the_change_does_to_a_file() {
+    let prompt = provider_request_prompt(
+        &serde_json::json!({"context_files": []}),
+        "Review the supplied change context.",
+        "task request",
+    )
+    .unwrap();
+    for word in [
+        "only_deletions",
+        "removed_line_ranges",
+        "content_unchanged",
+        "not_changed",
+    ] {
+        assert!(prompt.contains(word), "{word} is not explained: {prompt}");
+    }
 }
 
 /// A text file replaced by binary content is settled before the context

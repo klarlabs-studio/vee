@@ -890,6 +890,7 @@ pub fn run_review_with_provider_and_selection_context(
     // call log per reviewer, removed when the review ends.
     let exploration =
         crate::exploration::ReviewExploration::prepare(root, &change_set, &config.review)?;
+    let deleted_files = crate::file_change::deleted_files(root, &change_set)?;
     for (index, (reviewer_id, reviewer)) in enabled_reviewers.iter().enumerate() {
         let provider = config.providers.get(&reviewer.provider).ok_or_else(|| {
             format!(
@@ -1010,6 +1011,7 @@ pub fn run_review_with_provider_and_selection_context(
             },
         }
         let mut changed = Vec::new();
+        let mut file_changes = std::collections::BTreeMap::new();
         for file in &change_set.files {
             if !review_path_is_included(&file.path, &config.review)
                 || !reviewer_path_is_included(&file.path, reviewer)
@@ -1024,6 +1026,15 @@ pub fn run_review_with_provider_and_selection_context(
             let relative = Path::new(&file.path);
             let base_bytes = vee_git::read_snapshot_base_file(root, &change_set, relative)?;
             let source_bytes = vee_git::read_snapshot_file(root, &change_set, relative)?;
+            file_changes.insert(
+                file.path.clone(),
+                crate::file_change::FileChange::of(
+                    base_bytes.as_deref(),
+                    source_bytes.as_deref(),
+                    &deleted_files,
+                    config.review.max_context_file_bytes,
+                )?,
+            );
             let mut changed_line_ranges = changed_line_ranges(
                 base_bytes.as_deref(),
                 source_bytes.as_deref(),
@@ -1493,6 +1504,7 @@ pub fn run_review_with_provider_and_selection_context(
                 "classification": "untrusted_external_requirements_context",
             })
         });
+        crate::file_change::describe(&mut context_files, &file_changes, &change_set);
         // Changed files of this change that this reviewer does not get, and
         // why, so it never takes the part it sees for the whole (#179).
         let shown_changed_paths = context_files
