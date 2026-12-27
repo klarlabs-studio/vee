@@ -1064,7 +1064,7 @@ mod tests {
         std::fs::write(root.join("reviewer.md"), "Review correctness.").unwrap();
         std::fs::write(
             root.join(".vee.yaml"),
-            "version: 1\noffline: true\nproviders:\n  hosted:\n    kind: cli\n    executable: /vee-test-provider-must-not-run\n    egress: network\nreviewers:\n  correctness:\n    provider: hosted\n    instructions_file: reviewer.md\npolicy:\n  required_reviewers: [correctness]\n  on_incomplete: block\n",
+            "version: 1\noffline: true\nproviders:\n  hosted:\n    kind: cli\n    executable: vee-test-provider-must-not-run\n    egress: network\nreviewers:\n  correctness:\n    provider: hosted\n    instructions_file: reviewer.md\npolicy:\n  required_reviewers: [correctness]\n  on_incomplete: block\n",
         )
         .unwrap();
         git(&["add", "src.rs", "reviewer.md", ".vee.yaml"]);
