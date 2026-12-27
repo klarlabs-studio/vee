@@ -2525,8 +2525,8 @@ pub fn doctor(workspace: &Workspace) -> Result<crate::setup::DoctorReport> {
 /// review, never the repository's changes.
 const LIVE_CHECK_SAMPLE: &str = "pub fn add(a: i32, b: i32) -> i32 {\n    a - b\n}\n";
 
-/// [`doctor`], then one small real review request to each provider an
-/// enabled reviewer uses, so that "ready" means a review can run (#149).
+/// [`doctor`], then a small real review of a sample by each provider an
+/// enabled, usable reviewer uses, so that "ready" means a review can run (#149).
 /// It costs usage and sends the reviewer's instructions and a one-line
 /// sample to the provider, so it runs only when asked for.
 pub fn doctor_live(workspace: &Workspace) -> Result<crate::setup::DoctorReport> {
