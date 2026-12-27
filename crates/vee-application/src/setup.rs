@@ -2599,6 +2599,102 @@ mod tests {
         );
     }
 
+    /// What the action downloads, given its inputs and the `Cargo.toml` of the
+    /// commit it is pinned to: the address, or why it stopped. `curl` and the
+    /// installer are stand-ins.
+    #[cfg(unix)]
+    fn action_installs(version_input: &str, cargo_toml: Option<&str>) -> Result<String, String> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let action = concat!(env!("CARGO_MANIFEST_DIR"), "/../../action.yml");
+        let action: serde_yaml::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(action).unwrap()).unwrap();
+        let install = action["runs"]["steps"][0]["run"].as_str().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = |name: &str| directory.path().join(name);
+        for folder in ["bin", "action", "home"] {
+            std::fs::create_dir(path(folder)).unwrap();
+        }
+        if let Some(content) = cargo_toml {
+            std::fs::write(path("action/Cargo.toml"), content).unwrap();
+        }
+        let curl = "#!/bin/sh\nfor last; do :; done\necho \"$last\" > \"$HOME/url\"\n";
+        std::fs::write(path("bin/curl"), curl).unwrap();
+        std::fs::set_permissions(path("bin/curl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output = std::process::Command::new("bash")
+            .args(["-c", install])
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", path("bin").display()))
+            .env("HOME", path("home"))
+            .env("TMPDIR", path("home"))
+            .env("RUNNER_OS", "Linux")
+            .env("GITHUB_PATH", path("github-path"))
+            .env("GITHUB_ACTION_PATH", path("action"))
+            .env("VEE_ACTION_REF", "4f1293f0c2a5d1e6b7a8c9d0e1f2a3b4c5d6e7f8")
+            .env("VEE_REQUESTED_VERSION", version_input)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        match std::fs::read_to_string(path("home/url")) {
+            Ok(url) if output.status.success() => Ok(url.trim().to_owned()),
+            _ => Err(said),
+        }
+    }
+
+    /// `latest` follows stable releases only, so it can be far behind the
+    /// commit the action is pinned to, and hold a known security problem.
+    #[cfg(unix)]
+    #[test]
+    fn the_action_installs_the_version_its_commit_carries_and_never_latest() {
+        let of = |version: &str| {
+            Ok(format!(
+                "https://github.com/klarlabs-studio/vee/releases/download/v{version}/vee-installer.sh"
+            ))
+        };
+        let carried = "[workspace.package]\nversion = \"0.2.0-alpha.8\"\n\n[workspace.dependencies]\nx = { version = \"9.9.9\" }\n";
+        assert_eq!(action_installs("", Some(carried)), of("0.2.0-alpha.8"));
+        assert_eq!(action_installs("v0.3.1", Some(carried)), of("0.3.1"));
+        let own = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml"));
+        assert_eq!(
+            action_installs("", Some(&own.unwrap())),
+            of(env!("CARGO_PKG_VERSION"))
+        );
+        // Unknown: stop with the reason, install nothing.
+        for (input, carried) in [
+            ("latest", Some(carried)),
+            ("", None),
+            ("", Some("[workspace]\n")),
+        ] {
+            let error = action_installs(input, carried).unwrap_err();
+            assert!(error.contains("::error::"), "{input} {carried:?}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_gitlab_template_defaults_to_its_own_version_and_refuses_latest() {
+        let path = "/../../integrations/gitlab/vee.gitlab-ci.yml";
+        let raw = std::fs::read_to_string(format!("{}{path}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let template: serde_yaml::Value = serde_yaml::from_str(&raw).unwrap();
+        let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+        assert_eq!(template["variables"]["VEE_VERSION"], version.as_str());
+        // The example in its header names the same version, twice.
+        assert_eq!(raw.matches(version.as_str()).count(), 3);
+        #[cfg(unix)]
+        for job in ["vee-review", "vee-command"] {
+            let setup = template[job]["script"][0][0].as_str().unwrap();
+            let output = std::process::Command::new("sh")
+                .args(["-c", setup])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("VEE_VERSION", "latest")
+                .env("VEE_MODEL", "m")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(2), "{job}: {said}");
+            assert!(said.contains("VEE_VERSION"), "{job}: {said}");
+        }
+    }
+
     #[test]
     fn ci_workflows_pin_this_version_and_use_an_api_key() {
         let github = ci_workflow(
