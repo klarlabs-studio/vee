@@ -612,13 +612,13 @@ pub(crate) fn review(
         })
     };
     let carried = match &signed {
-        Some((_, record)) => Some(crate::incremental::CarriedReview {
-            record: record.clone(),
-        }),
+        Some((_, record)) => Some(crate::incremental::CarriedReview::Record(Box::new(
+            record.clone(),
+        ))),
         None => earlier
             .clone()
             .filter(|_| !options.full)
-            .map(|record| crate::incremental::CarriedReview { record }),
+            .map(|record| crate::incremental::CarriedReview::Record(Box::new(record))),
     };
     let pull_request_history = match &conversation {
         Some((host, _)) if options.history_pull_requests > 0 => crate::pr_feedback::collect(
@@ -1602,6 +1602,9 @@ fn publish_summary(
         approvals,
         self_review: self_review.and_then(|(_, confirmed)| confirmed),
         rounds,
+        vee_version: review.vee_version.clone(),
+        base_oid: review.change_set.base_oid.clone(),
+        reviewed_at: None,
     };
     let approval = record
         .approvals

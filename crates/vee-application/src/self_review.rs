@@ -347,6 +347,9 @@ mod tests {
 
     fn record(self_review: Option<SelfReview>) -> ReviewRecord {
         ReviewRecord {
+            vee_version: Some(env!("CARGO_PKG_VERSION").into()),
+            base_oid: None,
+            reviewed_at: None,
             schema_version: 1,
             repository: "team/repo".into(),
             number: 9,

@@ -211,6 +211,10 @@ mod tests {
 
     fn carried(paths: &[&str], partial: &[&str]) -> crate::incremental::CarriedSummary {
         crate::incremental::CarriedSummary {
+            vee_version: None,
+            reviewed_at: None,
+            earlier_base: None,
+            base_files_changed: None,
             from_head: HEAD.into(),
             from_review: "rev_1".into(),
             paths: paths.iter().map(|path| (*path).into()).collect(),

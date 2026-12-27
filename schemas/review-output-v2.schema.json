@@ -523,7 +523,7 @@
     },
     "carried": {
       "type": "object",
-      "description": "What this review took from an earlier review of the same pull request (ADR 0022): changed files whose base and head content were the same as then were not sent to reviewers again, and the earlier findings on them are carried over.",
+      "description": "What this review took from an earlier review of the same change, on the pull request (ADR 0022) or saved locally (ADR 0083): changed files whose base and head content were the same as then were not sent to reviewers again, and the earlier findings on them are carried over.",
       "required": ["from_head", "from_review", "paths", "findings"],
       "properties": {
         "from_head": { "type": "string", "minLength": 1 },
@@ -534,9 +534,18 @@
           "description": "Changed files sent to reviewers again whose base was the same and some of whose hunks were unchanged: the earlier findings inside those hunks are carried over, moved with the hunk (ADR 0036).",
           "items": { "type": "string", "minLength": 1 }
         },
-        "findings": { "type": "integer", "minimum": 0 }
+        "findings": { "type": "integer", "minimum": 0 },
+        "vee_version": { "type": "string", "minLength": 1, "description": "The version of the Vee that made the earlier review." },
+        "reviewed_at": { "type": "string", "minLength": 1, "description": "When the earlier review was made, in UTC; present for a review saved locally." },
+        "earlier_base": { "type": "string", "minLength": 1, "description": "The commit the earlier review compared the change with, when it is not this review's base." },
+        "base_files_changed": { "type": "integer", "minimum": 0, "description": "Files outside this change that differ between the two bases. No reviewer saw this change together with them." }
       },
       "additionalProperties": false
+    },
+    "vee_version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The version of the Vee that made the review; absent from reviews saved before it was recorded."
     },
     "unreviewed_paths": {
       "type": "array",

@@ -297,6 +297,10 @@ enum Command {
         /// Evaluate the deterministic gate after the review and exit 1 on block, 2 on incomplete.
         #[arg(long)]
         gate: bool,
+        /// Review the whole change. Otherwise files a saved review covered with the same content,
+        /// before and after the change, are not sent again, and their findings are kept.
+        #[arg(long)]
+        full: bool,
         /// Named policy profile from .vee.yaml to apply.
         #[arg(long, value_name = "NAME")]
         policy_profile: Option<String>,
@@ -3057,6 +3061,7 @@ fn run() -> Result<u8> {
             staged,
             working_tree,
             gate,
+            full,
             policy_profile,
             reviewer_ids,
             effort,
@@ -3094,7 +3099,7 @@ fn run() -> Result<u8> {
                     progress: terminal_progress
                         .as_ref()
                         .map(|sink| sink as &dyn vee_application::ReviewProgressSink),
-                    carried: None,
+                    carried: (!full).then_some(vee_application::incremental::CarriedReview::Saved),
                     pull_request_history: None,
                     judged_earlier: Vec::new(),
                     pull_request_text: None,

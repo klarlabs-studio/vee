@@ -1425,6 +1425,21 @@ fn add_paths(paths: &mut Vec<PathBuf>, bytes: Vec<u8>) -> Result<(), String> {
     Ok(())
 }
 
+/// The paths that differ between two commits.
+pub fn paths_between(root: &Path, from: &str, to: &str) -> Result<Vec<String>, String> {
+    validate_revision(from)?;
+    validate_revision(to)?;
+    let output = git(
+        root,
+        &["diff", "--name-only", "--no-renames", "-z", from, to, "--"],
+    )?;
+    Ok(output
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect())
+}
+
 fn git_spawn_error(error: std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::NotFound {
         "git is not installed or not on PATH".into()

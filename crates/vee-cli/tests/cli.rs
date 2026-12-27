@@ -11951,7 +11951,8 @@ fn automatic_effort_is_chosen_from_the_change_risk_and_replayed_by_the_gate() {
         fs::create_dir(&calls).unwrap();
         let output = vee()
             .env("VEE_CONFIG", &user)
-            .args(["review", "--working-tree", "--output", "json"])
+            // Every review here counts its runs, so none may reuse another.
+            .args(["review", "--working-tree", "--full", "--output", "json"])
             .args(args)
             .current_dir(root)
             .output()

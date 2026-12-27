@@ -87,6 +87,10 @@ pub struct ReviewResult {
     /// absent when they received none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standards_digest: Option<String>,
+    /// The Vee that made the review; absent from reviews saved before it was
+    /// recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vee_version: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -810,15 +814,35 @@ pub fn run_review_with_provider_and_selection_context(
     // Files whose change an earlier review of this pull request covered
     // under the same configuration and standards are not sent again (ADR 0022).
     let carried = match carried {
-        Some(carried) => crate::incremental::carry(
-            &carried,
+        Some(crate::incremental::CarriedReview::Record(record)) => crate::incremental::carry(
+            &record,
             &crate::incremental::reviewed_files(root, &change_set)?,
             &config_digest,
             standards_digest.as_deref(),
             &selected_reviewers,
         ),
-        None => None,
-    };
+        // Pages, issues, tools and the web can say something else today, and
+        // no file of the change would show it.
+        Some(crate::incremental::CarriedReview::Saved)
+            if documentation_pages.is_empty()
+                && linked_items.is_empty()
+                && !asks_outside_sources(config, &selected_reviewers) =>
+        {
+            crate::incremental::carry_saved(
+                &*store,
+                root,
+                &crate::incremental::reviewed_files(root, &change_set)?,
+                &config_digest,
+                standards_digest.as_deref(),
+                &selected_reviewers,
+            )?
+        }
+        _ => None,
+    }
+    .map(|mut carry| {
+        crate::incremental::compare_bases(root, &change_set, &mut carry.summary);
+        carry
+    });
     let (carried_paths, carried_lines, carried_findings, carried_summary) = match carried {
         Some(carry) => (
             carry.paths,
@@ -1816,10 +1840,30 @@ pub fn run_review_with_provider_and_selection_context(
             });
         }
         let request = serde_json::to_vec(&request_payload).map_err(|error| error.to_string())?;
-        let mut environment =
-            vee_core::resolve_environment_allowlist(&provider.env_allowlist, |name| {
-                crate::vertex_token::operator_env(name)
-            })?;
+        let mut environment = match crate::providers::provider_environment(provider) {
+            Ok(environment) => environment,
+            Err(error) => {
+                eprintln!(
+                    "vee: reviewer {reviewer_id} provider {} failed: {error}",
+                    reviewer.provider
+                );
+                complete = false;
+                reviewer_outcomes[index] = Some(ReviewerOutcome {
+                    detail: Some(outcome_detail(&error)),
+                    samples: Vec::new(),
+                    input_parts: None,
+                    reviewer_id: reviewer_id.to_string(),
+                    provider_id: reviewer.provider.clone(),
+                    provider_kind: provider.kind,
+                    model: provider.model.clone(),
+                    provider_version: None,
+                    status: "failed".into(),
+                    duration_ms: None,
+                    usage: None,
+                });
+                continue;
+            }
+        };
         // The servers' variables reach them through the provider's
         // environment, never its command line.
         for server in &mcp_servers {
@@ -2570,6 +2614,7 @@ pub fn run_review_with_provider_and_selection_context(
         model_runs: Some(u32::try_from(model_runs).unwrap_or(u32::MAX)),
         stage_timings: Some(clock.finish()),
         standards_digest,
+        vee_version: Some(crate::incremental::VEE_VERSION.into()),
     };
     let payload = serde_json::to_string(&result).map_err(|error| error.to_string())?;
     let snapshot_manifest = snapshot_manifest_json(&result.change_set)?;
@@ -2585,6 +2630,17 @@ pub fn run_review_with_provider_and_selection_context(
         decision: &decision,
     })?;
     Ok(result)
+}
+
+/// Whether a selected reviewer may look something up outside the repository.
+pub(crate) fn asks_outside_sources(
+    config: &vee_core::RepositoryConfig,
+    selected: &[String],
+) -> bool {
+    selected
+        .iter()
+        .filter_map(|id| config.reviewers.get(id))
+        .any(|reviewer| reviewer.web_search || !reviewer.mcp_servers.is_empty())
 }
 
 pub(crate) fn review_path_is_included(path: &str, config: &vee_core::ReviewConfig) -> bool {
