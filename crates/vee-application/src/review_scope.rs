@@ -125,17 +125,7 @@ impl NotReviewed {
 
     /// One plain line for a terminal, a log or an agent.
     pub fn line(&self) -> String {
-        self.text(|path| {
-            path.chars()
-                .map(|character| {
-                    if breaks_the_line(character) {
-                        ' '
-                    } else {
-                        character
-                    }
-                })
-                .collect()
-        })
+        self.text(one_line)
     }
 
     /// The same line for a comment or a check on a pull request.
@@ -312,6 +302,19 @@ impl ReviewScope {
     }
 }
 
+/// A path as plain text that stays on its line.
+pub(crate) fn one_line(path: &str) -> String {
+    path.chars()
+        .map(|character| {
+            if breaks_the_line(character) {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
 /// Characters of a path that could start a new line where the text is shown,
 /// or change the order in which it is read.
 fn breaks_the_line(character: char) -> bool {
@@ -417,6 +420,7 @@ mod tests {
             paths: paths.iter().map(|path| (*path).into()).collect(),
             partial_paths: partial.iter().map(|path| (*path).into()).collect(),
             findings: 0,
+            finding_ids: Vec::new(),
         }
     }
 

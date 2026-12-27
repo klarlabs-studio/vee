@@ -569,6 +569,7 @@
           "items": { "type": "string", "minLength": 1 }
         },
         "findings": { "type": "integer", "minimum": 0 },
+        "finding_ids": { "type": "array", "description": "Which of this review's findings were taken over from the earlier one.", "items": { "type": "string", "minLength": 1 } },
         "vee_version": { "type": "string", "minLength": 1, "description": "The version of the Vee that made the earlier review." },
         "reviewed_at": { "type": "string", "minLength": 1, "description": "When the earlier review was made, in UTC; present for a review saved locally." },
         "earlier_base": { "type": "string", "minLength": 1, "description": "The commit the earlier review compared the change with, when it is not this review's base." },

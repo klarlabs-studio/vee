@@ -859,7 +859,7 @@ pub fn run_review_with_provider_and_selection_context(
         crate::incremental::compare_bases(root, &change_set, &mut carry.summary);
         carry
     });
-    let (carried_paths, carried_lines, carried_findings, carried_summary) = match carried {
+    let (carried_paths, carried_lines, carried_findings, mut carried_summary) = match carried {
         Some(carry) => (
             carry.paths,
             carry.lines,
@@ -2275,6 +2275,10 @@ pub fn run_review_with_provider_and_selection_context(
             reviewer.sample_grouping.unwrap_or_default(),
         ));
     }
+    let carried_ids: std::collections::BTreeSet<String> = carried_findings
+        .iter()
+        .map(|finding| finding.id.clone())
+        .collect();
     let mut policy_findings = findings_by_reviewer
         .into_iter()
         .flatten()
@@ -2319,6 +2323,14 @@ pub fn run_review_with_provider_and_selection_context(
     let mut findings = deduplicate_findings(policy_findings.clone());
     findings =
         vee_core::group_findings(findings, config.review.finding_grouping.unwrap_or_default());
+    if let Some(summary) = &mut carried_summary {
+        summary.finding_ids = findings
+            .iter()
+            .filter(|finding| carried_ids.contains(&finding.id))
+            .map(|finding| finding.id.clone())
+            .collect();
+        summary.findings = summary.finding_ids.len();
+    }
     let mut reviewer_outcomes = reviewer_outcomes.into_iter().flatten().collect::<Vec<_>>();
     let mut invalid_source_locations = Vec::new();
     for outcome in &mut reviewer_outcomes {

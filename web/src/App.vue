@@ -1005,6 +1005,7 @@ onMounted(async () => {
         <button ref="drawerCloseButton" class="text-button" aria-label="Close finding details" @click="closeFinding">✕</button>
       </div>
       <p v-if="String(drawerRecord.finding.rationale || '').trim() !== findingTitle(drawerRecord.finding)" class="drawer-rationale">{{ drawerRecord.finding.rationale }}</p>
+      <p v-if="selected?.review.carried?.finding_ids?.includes(drawerRecord.finding.id)" class="hint">Taken over from an earlier review, because the code at this place did not change. A full review settles this.</p>
       <p v-if="drawerError" class="alert">{{ drawerError }}</p>
       <p v-else-if="!drawerView" class="hint">Loading snapshot context…</p>
       <template v-else>

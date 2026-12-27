@@ -421,3 +421,38 @@ fn an_api_provider_sends_nothing_without_its_key_and_nothing_twice() {
     assert_eq!(output.status.code(), Some(0), "{}", text(&output));
     assert_eq!(requests(), 2, "{}", text(&output));
 }
+
+/// #230: a finding of a file that did not change is taken over without anybody
+/// looking at it again, so every output says so.
+#[test]
+fn a_finding_that_was_taken_over_says_so() {
+    let fixture = Fixture::new();
+    let (first, _) = fixture.review(&[]);
+    assert!(!first.contains("taken over"), "{first}");
+    // Only the other file changes; the finding is in `a.rs`.
+    let other = format!("fn one() {{ 3 }}\n{REST}");
+    fs::write(fixture.root().join("b.rs"), other).unwrap();
+    fixture.commit("change b.rs");
+    let output = fixture.vee(
+        &fixture.root(),
+        &["review", "--base", "main", "--output", "json"],
+    );
+    let second: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", text(&output)));
+    let taken_over = &second["findings"][0];
+    assert_eq!(taken_over["path"], "a.rs");
+    assert_eq!(
+        second["carried"]["finding_ids"],
+        serde_json::json!([taken_over["id"]])
+    );
+    let (shown, calls) = fixture.review(&[]);
+    assert_eq!(calls, 0);
+    assert!(
+        shown.contains("1 finding was taken over from the earlier review")
+            && shown.contains("a.rs:1. A full review settles this."),
+        "{shown}"
+    );
+    // A full review looks again.
+    let (full, _) = fixture.review(&["--full"]);
+    assert!(!full.contains("taken over"), "{full}");
+}
