@@ -23,7 +23,6 @@ pub fn execute_verification_capture(
     profile: &VerificationProfile,
 ) -> Result<VerificationExecution, String> {
     use std::{
-        io::Read,
         process::{Command, Stdio},
         thread,
         time::{Duration, Instant},
@@ -62,16 +61,8 @@ pub fn execute_verification_capture(
     let limit = profile.output_limit_bytes;
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
-    let stdout_thread = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stdout.take((limit + 1) as u64).read_to_end(&mut bytes);
-        bytes
-    });
-    let stderr_thread = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stderr.take((limit + 1) as u64).read_to_end(&mut bytes);
-        bytes
-    });
+    let stdout = Capture::start(stdout, limit);
+    let stderr = Capture::start(stderr, limit);
     let started = Instant::now();
     let mut status = loop {
         if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
@@ -82,7 +73,7 @@ pub fn execute_verification_capture(
             };
         }
         if started.elapsed() >= Duration::from_secs(profile.timeout_seconds) {
-            terminate_process_tree(&mut child);
+            terminate_process_tree(&mut child, &[&stdout.pipe, &stderr.pipe]);
             break VerificationStatus::TimedOut;
         }
         thread::sleep(Duration::from_millis(10));
@@ -92,12 +83,9 @@ pub fn execute_verification_capture(
         .ok()
         .flatten()
         .and_then(|status| status.code());
-    let mut stdout = stdout_thread
-        .join()
-        .map_err(|_| "verification stdout reader failed")?;
-    let mut stderr = stderr_thread
-        .join()
-        .map_err(|_| "verification stderr reader failed")?;
+    wait_for_pipes(&[&stdout.pipe, &stderr.pipe]);
+    let mut stdout = stdout.bytes();
+    let mut stderr = stderr.bytes();
     if status == VerificationStatus::Failed
         && is_known_incomplete_verification_output(&stdout, &stderr)
     {
@@ -512,40 +500,31 @@ pub fn execute_provider_reporting_exit(
     cancellation: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<ProviderResult, String> {
     use std::{
-        io::{Read, Write},
+        io::Write,
         thread,
         time::{Duration, Instant},
     };
     let (mut child, _isolated_directory) = start_provider(request)?;
     let mut input = child.stdin.take().expect("piped stdin");
     let request_input = request.stdin.clone();
-    let input_thread = thread::spawn(move || input.write_all(&request_input));
+    let input = Pipe::start(move || {
+        let _ = input.write_all(&request_input);
+    });
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let limit = request.output_limit_bytes;
-    let stdout_thread = thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = stdout.take((limit + 1) as u64).read_to_end(&mut b);
-        b
-    });
-    let stderr_thread = thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = stderr.take((limit + 1) as u64).read_to_end(&mut b);
-        b
-    });
+    let stdout = Capture::start(stdout, limit);
+    let stderr = Capture::start(stderr, limit);
+    let pipes = [&input, &stdout.pipe, &stderr.pipe];
     let started = Instant::now();
     loop {
         if let Some(status) = child
             .try_wait()
             .map_err(|e| format!("waiting for provider: {e}"))?
         {
-            let _ = input_thread.join();
-            let stdout = stdout_thread
-                .join()
-                .map_err(|_| "provider stdout reader failed")?;
-            let stderr = stderr_thread
-                .join()
-                .map_err(|_| "provider stderr reader failed")?;
+            wait_for_pipes(&pipes);
+            let stdout = stdout.bytes();
+            let stderr = stderr.bytes();
             if stdout.len() + stderr.len() > request.output_limit_bytes {
                 return Err(format!(
                     "provider output exceeded configured limit (stdout {} bytes, stderr {} bytes, limit {} bytes)",
@@ -563,17 +542,11 @@ pub fn execute_provider_reporting_exit(
             });
         }
         if cancellation.is_some_and(|token| token.is_cancelled()) {
-            terminate_process_tree(&mut child);
-            let _ = input_thread.join();
-            let _ = stdout_thread.join();
-            let _ = stderr_thread.join();
+            terminate_process_tree(&mut child, &pipes);
             return Err("provider execution cancelled".into());
         }
         if started.elapsed() >= Duration::from_secs(request.timeout_seconds) {
-            terminate_process_tree(&mut child);
-            let _ = input_thread.join();
-            let _ = stdout_thread.join();
-            let _ = stderr_thread.join();
+            terminate_process_tree(&mut child, &pipes);
             return Err("provider timed out".into());
         }
         thread::sleep(Duration::from_millis(20));
@@ -609,7 +582,7 @@ pub fn execute_provider_in_turns(
     let mut input = child.stdin.take().expect("piped stdin");
     let (to_input, writes) = mpsc::channel::<Vec<u8>>();
     // Dropping the sender ends the thread, and with it the input.
-    let input_thread = thread::spawn(move || {
+    let input = Pipe::start(move || {
         for bytes in writes {
             if input
                 .write_all(&bytes)
@@ -628,7 +601,7 @@ pub fn execute_provider_in_turns(
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
     let (to_lines, lines) = mpsc::channel::<Vec<u8>>();
-    let stdout_thread = thread::spawn(move || {
+    let stdout = Pipe::start(move || {
         let mut reader = BufReader::new(stdout.take((limit + 1) as u64));
         loop {
             let mut line = Vec::new();
@@ -638,14 +611,12 @@ pub fn execute_provider_in_turns(
             }
         }
     });
-    let stderr_thread = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stderr.take((limit + 1) as u64).read_to_end(&mut bytes);
-        bytes
-    });
+    let stderr = Capture::start(stderr, limit);
     let started = Instant::now();
     let mut output = Vec::new();
     let mut failure = None;
+    let mut status = None;
+    let mut ended: Option<Instant> = None;
     loop {
         match lines.recv_timeout(Duration::from_millis(20)) {
             Ok(line) => {
@@ -676,17 +647,26 @@ pub fn execute_provider_in_turns(
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
+        // It ended, and a child of its own may still hold the output open.
+        if status.is_none() {
+            status = child
+                .try_wait()
+                .map_err(|error| format!("waiting for provider: {error}"))?;
+            ended = status.map(|_| Instant::now());
+        }
+        if ended.is_some_and(|ended| ended.elapsed() >= PIPE_GRACE) {
+            break;
+        }
         if cancellation.is_some_and(|token| token.is_cancelled()) {
             failure = Some("provider execution cancelled".into());
             break;
         }
-        if started.elapsed() >= Duration::from_secs(request.timeout_seconds) {
+        if ended.is_none() && started.elapsed() >= Duration::from_secs(request.timeout_seconds) {
             failure = Some("provider timed out".into());
             break;
         }
     }
     drop(to_input);
-    let mut status = None;
     while failure.is_none() && status.is_none() {
         status = child
             .try_wait()
@@ -701,18 +681,16 @@ pub fn execute_provider_in_turns(
             }
         }
     }
-    if failure.is_some() {
-        terminate_process_tree(&mut child);
-    }
     drop(lines);
-    let _ = input_thread.join();
-    let _ = stdout_thread.join();
-    let stderr = stderr_thread
-        .join()
-        .map_err(|_| "provider stderr reader failed")?;
     if let Some(error) = failure {
+        // After its end the number of its process group may be someone else's.
+        if status.is_none() {
+            terminate_process_tree(&mut child, &[&input, &stdout, &stderr.pipe]);
+        }
         return Err(error);
     }
+    wait_for_pipes(&[&input, &stdout, &stderr.pipe]);
+    let stderr = stderr.bytes();
     if output.len() + stderr.len() > limit {
         return Err(format!(
             "provider output exceeded configured limit (stdout {} bytes, stderr {} bytes, limit {limit} bytes)",
@@ -804,20 +782,111 @@ fn configure_process_group(command: &mut std::process::Command) {
 #[cfg(not(unix))]
 fn configure_process_group(_command: &mut std::process::Command) {}
 
+/// How long Vee waits for the pipes of a program that was stopped or has
+/// ended. A child that got away may hold them open for as long as it lives.
+const PIPE_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A thread at one of a child's pipes. It is never joined: a pipe that stays
+/// open would hold Vee.
+struct Pipe {
+    /// Closed when the thread ends.
+    running: std::sync::mpsc::Receiver<()>,
+}
+
+impl Pipe {
+    fn start(work: impl FnOnce() + Send + 'static) -> Self {
+        let (guard, running) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _guard = guard;
+            work();
+        });
+        Self { running }
+    }
+
+    /// Whether the thread ended by `deadline`.
+    fn ends_by(&self, deadline: std::time::Instant) -> bool {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        self.running.recv_timeout(left) == Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
+    }
+}
+
+/// What a child printed so far, up to one byte more than the limit.
+struct Capture {
+    bytes: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    pipe: Pipe,
+}
+
+impl Capture {
+    fn start(source: impl std::io::Read + Send + 'static, limit: usize) -> Self {
+        let bytes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let shared = bytes.clone();
+        let pipe = Pipe::start(move || {
+            let mut source = std::io::Read::take(source, (limit + 1) as u64);
+            let mut chunk = [0; 8192];
+            loop {
+                match std::io::Read::read(&mut source, &mut chunk) {
+                    Ok(0) => break,
+                    Ok(read) => shared
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .extend_from_slice(&chunk[..read]),
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+        });
+        Self { bytes, pipe }
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        std::mem::take(&mut *self.bytes.lock().unwrap_or_else(|error| error.into_inner()))
+    }
+}
+
+/// Wait until the pipes are closed, at most `PIPE_GRACE` for all of them.
+fn wait_for_pipes(pipes: &[&Pipe]) {
+    let deadline = std::time::Instant::now() + PIPE_GRACE;
+    for pipe in pipes {
+        pipe.ends_by(deadline);
+    }
+}
+
+/// Stop the child and everything in its process group, and wait for its pipes,
+/// at most `PIPE_GRACE`.
+///
+/// One signal is not enough: on macOS a child that is being forked at that
+/// moment does not get it. So the signal is repeated until the pipes are
+/// closed. The child itself is waited for last, because its process group's
+/// number is not given to anyone else before that.
 #[cfg(unix)]
-fn terminate_process_tree(child: &mut std::process::Child) {
+fn terminate_process_tree(child: &mut std::process::Child, pipes: &[&Pipe]) {
     let process_group = child.id() as i32;
-    unsafe {
-        libc::kill(-process_group, libc::SIGKILL);
+    let started = std::time::Instant::now();
+    let step = std::time::Duration::from_millis(10);
+    loop {
+        // SAFETY: kill has no preconditions; the group is the child's own.
+        unsafe {
+            libc::kill(-process_group, libc::SIGKILL);
+        }
+        std::thread::sleep(step);
+        let now = std::time::Instant::now();
+        let closed = pipes.iter().all(|pipe| pipe.ends_by(now));
+        // A forked child may hold no pipe, so the signal is sent a few times
+        // in any case.
+        if (closed && started.elapsed() >= 5 * step) || started.elapsed() >= PIPE_GRACE {
+            break;
+        }
     }
     let _ = child.kill();
     let _ = child.wait();
 }
 
+/// Windows has no process groups: only the child itself is stopped.
 #[cfg(not(unix))]
-fn terminate_process_tree(child: &mut std::process::Child) {
+fn terminate_process_tree(child: &mut std::process::Child, pipes: &[&Pipe]) {
     let _ = child.kill();
     let _ = child.wait();
+    wait_for_pipes(pipes);
 }
 
 #[cfg(test)]
@@ -1659,7 +1728,7 @@ mod tests {
             ("one go, stopped", in_one_go, &hangs, "timed out"),
             ("one go, ended", in_one_go, &ends, "started"),
             ("in turns, stopped", turns, &hangs, "timed out"),
-            ("in turns, ended", turns, &ends, "timed out"),
+            ("in turns, ended", turns, &ends, "started"),
             (
                 "verification, stopped",
                 verification,
