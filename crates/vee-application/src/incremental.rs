@@ -238,6 +238,48 @@ pub(crate) fn fixed_at(
     })
 }
 
+/// Names the findings taken over from the earlier review, so that nobody
+/// takes them for new ones (#230). One plain line.
+pub fn taken_over(review: &crate::ReviewResult) -> Option<String> {
+    taken_over_text(review, crate::review_scope::one_line)
+}
+
+/// The same line for a comment on a pull request.
+pub(crate) fn taken_over_markdown(review: &crate::ReviewResult) -> Option<String> {
+    taken_over_text(review, crate::posted_text::code_span)
+}
+
+fn taken_over_text(review: &crate::ReviewResult, show: impl Fn(&str) -> String) -> Option<String> {
+    let ids = &review.carried.as_ref()?.finding_ids;
+    let places: Vec<String> = review
+        .findings
+        .iter()
+        .filter(|finding| ids.contains(&finding.id))
+        .map(|finding| {
+            show(&format!(
+                "{}:{}",
+                finding.path.as_deref().unwrap_or(""),
+                finding.line.unwrap_or(0)
+            ))
+        })
+        .collect();
+    let count = match places.len() {
+        0 => return None,
+        1 => "1 finding was".to_owned(),
+        count => format!("{count} findings were"),
+    };
+    let more = match places.len().saturating_sub(MAX_TAKEN_OVER_NAMED) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    Some(format!(
+        "{count} taken over from the earlier review, because the code at that place did not change: {}{more}. A full review settles this",
+        places[..places.len().min(MAX_TAKEN_OVER_NAMED)].join(", ")
+    ))
+}
+
+const MAX_TAKEN_OVER_NAMED: usize = 10;
+
 /// Whether a reviewer showed a carried `finding` fixed; see [`fixed_at`].
 #[cfg(test)]
 pub(crate) fn shown_fixed(
@@ -379,6 +421,9 @@ pub struct CarriedSummary {
     pub partial_paths: Vec<String>,
     /// Findings carried on those files.
     pub findings: usize,
+    /// Which of the review's findings those are (#230).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub finding_ids: Vec<String>,
     /// The version of the Vee that made the earlier review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vee_version: Option<String>,
@@ -523,6 +568,7 @@ pub(crate) fn carry(
         paths: paths.iter().cloned().collect(),
         partial_paths: partial.keys().cloned().collect(),
         findings: findings.len(),
+        finding_ids: Vec::new(),
         vee_version: record.vee_version.clone(),
         reviewed_at: record.reviewed_at.clone(),
         earlier_base: record.base_oid.clone(),

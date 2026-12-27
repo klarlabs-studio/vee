@@ -170,6 +170,9 @@ fn reuse_lines(review: &ReviewResult) -> Vec<String> {
             short(base)
         ));
     }
+    if let Some(line) = vee_application::incremental::taken_over(review) {
+        lines.push(format!("{line}."));
+    }
     lines
 }
 

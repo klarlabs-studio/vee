@@ -517,7 +517,9 @@ pub fn pre_push(workspace: &Workspace, remote: &str, updates: &[PushUpdate]) -> 
         match review {
             Ok(mut review) => {
                 let files = crate::review_scope::NotReviewed::of(&review);
+                let taken_over = crate::incremental::taken_over(&review);
                 review.gate.reasons.extend(files.map(|files| files.line()));
+                review.gate.reasons.extend(taken_over);
                 outcome.reviews.push(PushReview {
                     remote_ref: update.remote_ref.clone(),
                     range,
@@ -536,18 +538,22 @@ pub fn pre_push(workspace: &Workspace, remote: &str, updates: &[PushUpdate]) -> 
 }
 
 /// The agent and the person learn which files the verdict says nothing about
-/// (#228).
+/// (#228), and which findings are from an earlier review (#230).
 pub(crate) fn with_unreviewed_files(
     mut response: AgentHookResponse,
     review: &crate::ReviewResult,
 ) -> AgentHookResponse {
-    if let Some(files) = crate::review_scope::NotReviewed::of(review) {
+    let lines = [
+        crate::review_scope::NotReviewed::of(review).map(|files| files.line()),
+        crate::incremental::taken_over(review),
+    ];
+    for line in lines.into_iter().flatten() {
         let text = response
             .reason
             .as_mut()
             .or(response.system_message.as_mut());
         if let Some(text) = text {
-            text.push_str(&format!(" {}.", files.line()));
+            text.push_str(&format!(" {line}."));
         }
     }
     response

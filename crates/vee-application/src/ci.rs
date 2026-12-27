@@ -1762,6 +1762,9 @@ pub(crate) fn summary_text(
             carried.paths.len(),
             carried.findings
         ));
+        if let Some(line) = crate::incremental::taken_over_markdown(review) {
+            text.push_str(&format!(" {line}."));
+        }
     }
     if let Some(verdict) = approval {
         text.push_str(&match (verdict.eligible, verdict.approved) {

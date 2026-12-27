@@ -1031,6 +1031,18 @@ test('a passed review names the changed files outside its scope', async ({ page 
   await expect(note.getByText('src/lib.rs')).toHaveCount(0)
 })
 
+test('a finding taken over from an earlier review says so', async ({ page }) => {
+  await page.route('**/api/reviews/rev_latest', async route => {
+    const body = detail(latest)
+    body.review.carried = { from_head: 'abc1234', from_review: 'rev_earlier', paths: ['src/lib.rs'], findings: 1, finding_ids: ['FIND-001'] }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: /Findings/ }).click()
+  await page.getByRole('button', { name: 'Open details for FIND-001' }).click()
+  await expect(page.getByRole('dialog', { name: 'Finding details' })).toContainText('Taken over from an earlier review')
+})
+
 test('the finding drawer follows disposition saves and closes when another review opens', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: /Findings/ }).click()

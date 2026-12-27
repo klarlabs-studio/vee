@@ -496,6 +496,10 @@ pub fn review_log(review: &crate::ReviewResult) -> serde_json::Value {
                 "toolExecutionNotifications": crate::review_scope::NotReviewed::of(review)
                     .map(|files| serde_json::json!({"level": "warning", "message": {"text": files.line()}}))
                     .into_iter()
+                    .chain(
+                        crate::incremental::taken_over(review)
+                            .map(|line| serde_json::json!({"level": "note", "message": {"text": line}})),
+                    )
                     .collect::<Vec<_>>(),
                 "properties": {
                     "veeReviewId": review.review_id,

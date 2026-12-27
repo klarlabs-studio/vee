@@ -17,6 +17,7 @@ change configuration and output contracts.
 
 - A result says which changed files nobody looked at ([#228](https://github.com/klarlabs-studio/vee/issues/228)). A file outside `review.include` was missing from the terminal output, the pull request comment, the hooks and the gate, so a pass could stand for a file, or a whole change, that no reviewer had seen. Now each of them counts and names such files; files that `review.exclude` names are only counted. The gate itself judges as before.
 - A file nobody looked at no longer counts as covered by an earlier review ([#228](https://github.com/klarlabs-studio/vee/issues/228)). A second run said "Reused: this change was reviewed", and the record on the pull request listed the file as reviewed.
+- A review says which findings it took over from an earlier one ([#230](https://github.com/klarlabs-studio/vee/issues/230)). The code at their place did not change, but their cause may be fixed in another file, and nobody looked at them again. Terminal, pull request comment, hooks, SARIF, JSON (`carried.finding_ids`) and the web page name them and say that a full review settles them.
 
 ## 0.2.0-alpha.9 — 2026-12-27
 
