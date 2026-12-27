@@ -2633,7 +2633,7 @@ mod tests {
             .env("VEE_REQUESTED_VERSION", version_input)
             .output()
             .unwrap();
-        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
         match std::fs::read_to_string(path("home/url")) {
             Ok(url) if output.status.success() => Ok(url.trim().to_owned()),
             _ => Err(said),
