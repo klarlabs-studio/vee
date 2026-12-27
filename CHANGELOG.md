@@ -6,6 +6,18 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Moving to this version
+
+- `vee gate approval` has a new stage, `coverage`. With `approval.mode:
+  enforce`, Vee no longer approves a change without a person when no reviewer
+  got one of its files, also when `review.include` or `review.exclude` leaves
+  that file out.
+
+### Fixes
+
+- A result says which changed files nobody looked at ([#228](https://github.com/klarlabs-studio/vee/issues/228)). A file outside `review.include` was missing from the terminal output, the pull request comment, the hooks and the gate, so a pass could stand for a file, or a whole change, that no reviewer had seen. Now each of them counts and names such files; files that `review.exclude` names are only counted. The gate itself judges as before.
+- A file nobody looked at no longer counts as covered by an earlier review ([#228](https://github.com/klarlabs-studio/vee/issues/228)). A second run said "Reused: this change was reviewed", and the record on the pull request listed the file as reviewed.
+
 ## 0.2.0-alpha.9 — 2026-12-27
 
 **Do you review with Claude Code (`claude_cli`)?** Update: with 0.2.0-alpha.8,

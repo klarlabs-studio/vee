@@ -246,8 +246,8 @@ fn try_agent_stop(
     };
     write_session(&path, &session)?;
     Ok(AgentHookResponse {
-        review_id: Some(review.review_id),
-        ..response
+        review_id: Some(review.review_id.clone()),
+        ..with_unreviewed_files(response, &review)
     })
 }
 
@@ -515,20 +515,42 @@ pub fn pre_push(workspace: &Workspace, remote: &str, updates: &[PushUpdate]) -> 
             None,
         );
         match review {
-            Ok(review) => outcome.reviews.push(PushReview {
-                remote_ref: update.remote_ref.clone(),
-                range,
-                review_id: review.review_id,
-                gate: review.gate.status,
-                blocking_findings: review.gate.blocking_findings,
-                reasons: review.gate.reasons,
-            }),
+            Ok(mut review) => {
+                let files = crate::review_scope::NotReviewed::of(&review);
+                review.gate.reasons.extend(files.map(|files| files.line()));
+                outcome.reviews.push(PushReview {
+                    remote_ref: update.remote_ref.clone(),
+                    range,
+                    review_id: review.review_id,
+                    gate: review.gate.status,
+                    blocking_findings: review.gate.blocking_findings,
+                    reasons: review.gate.reasons,
+                });
+            }
             Err(error) => outcome
                 .skipped
                 .push(format!("{}: review failed: {error:#}", update.remote_ref)),
         }
     }
     Ok(outcome)
+}
+
+/// The agent and the person learn which files the verdict says nothing about
+/// (#228).
+pub(crate) fn with_unreviewed_files(
+    mut response: AgentHookResponse,
+    review: &crate::ReviewResult,
+) -> AgentHookResponse {
+    if let Some(files) = crate::review_scope::NotReviewed::of(review) {
+        let text = response
+            .reason
+            .as_mut()
+            .or(response.system_message.as_mut());
+        if let Some(text) = text {
+            text.push_str(&format!(" {}.", files.line()));
+        }
+    }
+    response
 }
 
 fn is_no_commit(oid: &str) -> bool {

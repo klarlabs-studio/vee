@@ -88,7 +88,7 @@ pub fn share(
             "the review covers uncommitted changes; commit them, review again with --base, and share that review",
         ));
     }
-    let files = crate::incremental::reviewed_files(root, change_set).map_err(anyhow::Error::msg)?;
+    let files = crate::incremental::files_for_record(root, &review).map_err(anyhow::Error::msg)?;
     let findings = review
         .policy_findings
         .clone()

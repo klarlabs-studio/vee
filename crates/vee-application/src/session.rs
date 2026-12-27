@@ -159,6 +159,7 @@ pub fn session_review(
     if review.gate.status != vee_core::GateStatus::Pass {
         reasons.extend(review.gate.reasons.iter().cloned());
     }
+    reasons.extend(crate::review_scope::NotReviewed::of(review).map(|files| files.line()));
     SessionReview {
         repository: None,
         review_id: review.review_id.clone(),

@@ -52,6 +52,11 @@ impl ToView for ReviewResult {
         for line in reuse_lines(self) {
             view = view.note(Tone::Info, line);
         }
+        // Next to the verdict: a pass says nothing about these files (#228).
+        let not_reviewed = vee_application::review_scope::NotReviewed::of(self);
+        if let Some(not_reviewed) = &not_reviewed {
+            view = view.note(Tone::Warning, not_reviewed.line());
+        }
         view = view.extend(reasons_view(&self.gate.reasons));
         if !self.unreviewed_paths.is_empty() {
             view = view
@@ -64,11 +69,14 @@ impl ToView for ReviewResult {
         view = view.extend(outcomes_view(&self.reviewer_outcomes));
         view = view.section(format!("Findings ({})", self.findings.len()));
         if self.findings.is_empty() {
-            view = view.paragraph(if self.analysis_complete {
-                Cell::muted("No findings were reported.")
-            } else {
-                Cell::muted("No findings; analysis did not complete.")
-            });
+            view = view.paragraph(Cell::muted(match &not_reviewed {
+                _ if !self.analysis_complete => "No findings; analysis did not complete.",
+                None => "No findings were reported.",
+                Some(files) if files.is_everything() => {
+                    "No findings, because nothing was reviewed."
+                }
+                Some(_) => "No findings in the files that were reviewed.",
+            }));
         } else {
             view = view.extend(findings_table(&self.findings, &self.gate.blocking_findings));
         }
@@ -135,14 +143,22 @@ fn reuse_lines(review: &ReviewResult) -> Vec<String> {
     }
     source.push_str(&format!(" (review {})", carried.from_review));
     let changed = review.change_set.files.len();
+    let unseen =
+        vee_application::review_scope::NotReviewed::of(review).map_or(0, |files| files.count());
+    let nothing_new = carried.paths.len() + unseen == changed;
     let mut lines = vec![
-        if review.model_runs == Some(0) && carried.paths.len() == changed {
+        if unseen == 0 && nothing_new && review.model_runs == Some(0) {
             format!("Reused: this change was reviewed{source}. No model was called, so there is no new cost.")
         } else {
             format!(
-            "Reused in part: {} of {changed} changed files were reviewed{source}; the rest was reviewed now.",
-            carried.paths.len()
-        )
+                "Reused in part: {} of {changed} changed files were reviewed{source}; {}.",
+                carried.paths.len(),
+                match (unseen, nothing_new) {
+                    (0, _) => "the rest was reviewed now",
+                    (_, true) => "no reviewer got the rest",
+                    (_, false) => "of the rest, some were reviewed now and some not at all",
+                }
+            )
         },
     ];
     if let Some(base) = &carried.earlier_base {

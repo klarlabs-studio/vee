@@ -1,7 +1,8 @@
 version: 1
 review:
-  include: ["crates/**/*.rs", "docs/**/*.md", "schemas/**/*.json", ".github/workflows/*.yml", ".vee.yaml", "Cargo.toml", "Cargo.lock", "README.md", "web/src/**/*.vue", "web/src/**/*.js", "web/src/**/*.css", "web/index.html", "web/package.json", "web/package-lock.json", "web/e2e/**/*.js", "web/playwright.config.js", "web/vite.config.js"]
-  exclude: ["**/generated/**", "**/node_modules/**", "vendor/**", "web/dist/**", "target/**"]
+  # No include: a list of what to review goes stale unnoticed (#228). These
+  # hold generated or recorded data, not something to review.
+  exclude: ["**/generated/**", "**/node_modules/**", "vendor/**", "web/dist/**", "target/**", ".nox/baseline.json", "benchmarks/**/*.json", "docs/performance-baseline-*.json", "docs/research/**/*.json", "docs/research/**/*.txt"]
   max_context_file_bytes: 1048576
   max_context_bytes: 600000
 providers:

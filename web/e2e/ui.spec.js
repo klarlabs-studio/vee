@@ -1013,6 +1013,24 @@ test('a review lists changed files no reviewer received', async ({ page }) => {
   await expect(note.getByText('schemas/new.json')).toBeVisible()
 })
 
+test('a passed review names the changed files outside its scope', async ({ page }) => {
+  await page.route('**/api/reviews/rev_latest', async route => {
+    const body = detail(latest)
+    body.review.change_set = { ...body.review.change_set, files: [{ path: 'src/lib.rs' }, { path: 'scripts/deploy.sh' }, { path: 'src/same.rs' }] }
+    body.review.carried = { paths: ['src/same.rs'] }
+    body.review.reviewer_context = [{ reviewer_id: 'correctness', files: [
+      { path: 'src/lib.rs', role: 'changed_file', status: 'bounded_diff' },
+      { path: 'scripts/deploy.sh', role: 'changed_file', status: 'excluded_by_review_filter' }
+    ] }]
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+  })
+  await page.goto('/')
+  const note = page.getByRole('note', { name: 'Not reviewed' })
+  await expect(note).toContainText('No reviewer received 1 changed file.')
+  await expect(note.getByText('scripts/deploy.sh')).toBeVisible()
+  await expect(note.getByText('src/lib.rs')).toHaveCount(0)
+})
+
 test('the finding drawer follows disposition saves and closes when another review opens', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: /Findings/ }).click()

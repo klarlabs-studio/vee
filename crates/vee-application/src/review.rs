@@ -824,10 +824,15 @@ pub fn run_review_with_provider_and_selection_context(
         };
     // Files whose change an earlier review of this pull request covered
     // under the same configuration and standards are not sent again (ADR 0022).
+    let in_scope =
+        |mut files: std::collections::BTreeMap<String, crate::incremental::ReviewedFile>| {
+            files.retain(|path, _| review_path_is_included(path, &config.review));
+            files
+        };
     let carried = match carried {
         Some(crate::incremental::CarriedReview::Record(record)) => crate::incremental::carry(
             &record,
-            &crate::incremental::reviewed_files(root, &change_set)?,
+            &in_scope(crate::incremental::reviewed_files(root, &change_set)?),
             &config_digest,
             standards_digest.as_deref(),
             &selected_reviewers,
@@ -842,7 +847,7 @@ pub fn run_review_with_provider_and_selection_context(
             crate::incremental::carry_saved(
                 &*store,
                 root,
-                &crate::incremental::reviewed_files(root, &change_set)?,
+                &in_scope(crate::incremental::reviewed_files(root, &change_set)?),
                 &config_digest,
                 standards_digest.as_deref(),
                 &selected_reviewers,
@@ -2972,10 +2977,19 @@ pub(crate) fn reviewer_context_manifest(
         if files.contains_key(&key) {
             continue;
         }
-        let (status, reason) = if !review_path_is_included(&file.path, review) {
+        let (status, reason) = if review
+            .exclude
+            .iter()
+            .any(|pattern| glob_matches(pattern, &file.path))
+        {
             (
                 "excluded_by_review_filter",
-                "Repository review include/exclude rules filtered this changed path.",
+                crate::review_scope::EXCLUDED_ON_PURPOSE,
+            )
+        } else if !review_path_is_included(&file.path, review) {
+            (
+                "excluded_by_review_filter",
+                "review.include does not name this changed path.",
             )
         } else if !reviewer_path_is_included(&file.path, reviewer) {
             (

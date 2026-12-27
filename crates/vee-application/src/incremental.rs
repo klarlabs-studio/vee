@@ -431,6 +431,19 @@ pub fn reviewed_files(
         .collect()
 }
 
+/// The files a record of `review` may call reviewed: not those that no
+/// reviewer saw. A later review would otherwise carry them as covered, and a
+/// file nobody ever read would count as reviewed twice (#228).
+pub(crate) fn files_for_record(
+    root: &Path,
+    review: &crate::ReviewResult,
+) -> Result<BTreeMap<String, ReviewedFile>, String> {
+    let not_reviewed = crate::review_scope::not_reviewed_paths(review);
+    let mut files = reviewed_files(root, &review.change_set)?;
+    files.retain(|path, _| !not_reviewed.contains(path.as_str()));
+    Ok(files)
+}
+
 /// What a new review takes from an earlier one:
 ///
 /// - the changed files whose change is the same, and the earlier findings on
@@ -581,10 +594,11 @@ fn saved_record(
     current: &BTreeMap<String, ReviewedFile>,
 ) -> ReviewRecord {
     let change_set = &review.change_set;
+    let not_reviewed = crate::review_scope::not_reviewed_paths(review);
     let files = change_set
         .files
         .iter()
-        .filter(|file| !review.unreviewed_paths.contains(&file.path))
+        .filter(|file| !not_reviewed.contains(file.path.as_str()))
         .filter_map(|file| {
             let now = current.get(&file.path)?;
             let path = Path::new(&file.path);
