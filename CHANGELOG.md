@@ -8,6 +8,7 @@ change configuration and output contracts.
 
 ### Fixes
 
+- Stopping a program also stops a child that it was starting at that moment. On macOS such a child could get away, and Vee then waited until it ended by itself: in 39 of 1,200 runs measured, for up to 6 s ([#220](https://github.com/klarlabs-studio/vee/issues/220)). Vee now waits at most 2 s for output that is still open and reports it as an error, so cut output is never taken for a complete answer or a passed check.
 - The GitHub Action and the GitLab template install the version they belong to, never `latest`. An action pinned to a commit, and a GitLab pipeline without `VEE_VERSION`, got 0.1.0, which is affected by [GHSA-3qh6-hm5w-65g9](https://github.com/klarlabs-studio/vee/security/advisories/GHSA-3qh6-hm5w-65g9). When the version cannot be told, they stop and say so.
 
 ## 0.2.0-alpha.8 — 2026-12-27
