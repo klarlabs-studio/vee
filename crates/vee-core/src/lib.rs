@@ -11,7 +11,7 @@ pub use lifecycle::{ActorName, FindingStatusChange, Reason, RuleApprovalStatus};
 pub use packs::{PackReference, PolicyPack};
 pub use sampling::{
     group_findings, group_restatements, merge_sampled_findings, merge_sampled_findings_by,
-    FindingGrouping, SampleAgreement, SampleGrouping,
+    separate_problems, FindingGrouping, SampleAgreement, SampleGrouping,
 };
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -1093,6 +1093,11 @@ pub fn is_sha256_digest(value: &str) -> bool {
         .is_some_and(|hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
+/// The ID a finding is shown with, from its fingerprint.
+pub(crate) fn finding_id(fingerprint: &str) -> String {
+    format!("find_{}", &fingerprint[7..19])
+}
+
 pub fn fingerprint(category: &str, path: Option<&str>, anchor: &str) -> String {
     let key = format!(
         "{}\0{}\0{}",
@@ -1201,7 +1206,7 @@ where
         let anchor = resolve_anchor(&finding)?.unwrap_or_else(|| finding.rationale.clone());
         let stable_fingerprint = fingerprint(&finding.category, finding.path.as_deref(), &anchor);
         finding.fingerprint = stable_fingerprint.clone();
-        finding.id = format!("find_{}", &stable_fingerprint[7..19]);
+        finding.id = finding_id(&stable_fingerprint);
         finding.provenance = "model_inference".into();
         normalized.push(finding);
     }

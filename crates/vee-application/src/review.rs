@@ -2341,9 +2341,9 @@ pub fn run_review_with_provider_and_selection_context(
             reviewer.sample_grouping.unwrap_or_default(),
         ));
     }
-    let carried_ids: std::collections::BTreeSet<String> = carried_findings
+    let carried_texts: std::collections::BTreeMap<String, String> = carried_findings
         .iter()
-        .map(|finding| finding.id.clone())
+        .map(|finding| (finding.id.clone(), finding.rationale.clone()))
         .collect();
     let mut policy_findings = findings_by_reviewer
         .into_iter()
@@ -2380,13 +2380,17 @@ pub fn run_review_with_provider_and_selection_context(
             }
         }))
         .collect::<Vec<_>>();
+    // A new finding at the place of a carried one has its ID, not its text.
+    policy_findings = vee_core::separate_problems(policy_findings, |finding| {
+        carried_texts.get(&finding.id) == Some(&finding.rationale)
+    });
     let mut findings = deduplicate_findings(policy_findings.clone());
     findings =
         vee_core::group_findings(findings, config.review.finding_grouping.unwrap_or_default());
     if let Some(summary) = &mut carried_summary {
         summary.finding_ids = findings
             .iter()
-            .filter(|finding| carried_ids.contains(&finding.id))
+            .filter(|finding| carried_texts.contains_key(&finding.id))
             .map(|finding| finding.id.clone())
             .collect();
         summary.findings = summary.finding_ids.len();
@@ -3623,6 +3627,30 @@ mod finding_deduplication_tests {
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].severity, vee_core::Severity::High);
         assert_eq!(findings[0].confidence, Some(40));
+    }
+
+    /// #225: the second problem at one place was only an additional rationale.
+    #[test]
+    fn a_second_problem_at_one_place_is_a_finding_of_its_own() {
+        let said = |rationale: &str| {
+            let mut finding = finding(vee_core::Severity::High, Some(90));
+            finding.fingerprint = "5".repeat(64);
+            finding.rationale = rationale.into();
+            finding
+        };
+        let findings = vee_core::separate_problems(
+            vec![
+                said("The log writer blocks forever when the destination is a named pipe without a reader, because the open has no cancellation"),
+                said("An existing symbolic link at that path lets an untrusted step overwrite another file with command output and change its permissions"),
+            ],
+            |_| false,
+        );
+        let findings = deduplicate_findings(findings);
+        assert_eq!(findings.len(), 2);
+        assert_ne!(findings[0].id, findings[1].id);
+        assert!(findings
+            .iter()
+            .all(|finding| !finding.rationale.contains("Additional")));
     }
 
     #[test]

@@ -29,9 +29,16 @@ In the same data, nearness did not separate restatements from distinct defects: 
 - **Merging is transitive.** The representative and the merged fields follow ADR 0064 unchanged: the most severe report, every reviewer, and `restated_fingerprints`.
 - **The other values stay.** `fingerprint` merges identical findings only. `meaning` stays opt-in.
 
+**Refined on 2026-12-27: one place can have two problems ([#225](https://github.com/klarlabs-studio/vee/issues/225)).** Findings with the same category, file and line became one, whatever they said; the second was shown only as "additional rationale". Of 12 such cases in our recorded reviews, 11 were two different problems and one was the same.
+
+- Two findings at one place are joined only when they share at least 40% of their wording, the limit this ADR already has. In the 12 cases, different problems shared 8 to 30%, the same problem 45%. Short texts are joined only when their words are the same.
+- Otherwise each is a finding of its own. The most severe one keeps the identity of the place; every other gets one made from the place and its own wording.
+- **Price:** when a reviewer words such a second finding differently next time, it appears as new. Counting them instead ("the second at this place") could swap two findings, and accepting one would hide the other.
+
 ## Consequences
 
 - The default review shows fewer restatements: 10 of the 38 judged duplicates on the measured data.
 - The threshold was chosen on the same data it was measured on, and its margin is thin: at 35% shared wording, one pair of distinct real findings would already merge. New judged reviews should be measured again before the threshold moves.
 - The measurement is `crates/vee-core/tests/measure_grouping.rs`, an ignored test that reads saved, judged reviews from `VEE_JUDGED_REVIEWS` and prints counts only.
+- Clarification of 2026-12-27: a finding taken over from an earlier review keeps its identity, also when a new one at the same place is more severe.
 - A repository that wants the former behavior sets `review.finding_grouping: fingerprint`.

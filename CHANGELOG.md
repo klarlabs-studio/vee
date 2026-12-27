@@ -19,6 +19,7 @@ change configuration and output contracts.
 - A file nobody looked at no longer counts as covered by an earlier review ([#228](https://github.com/klarlabs-studio/vee/issues/228)). A second run said "Reused: this change was reviewed", and the record on the pull request listed the file as reviewed.
 - A finding is no longer just repeated when its cause was fixed in another file ([#230](https://github.com/klarlabs-studio/vee/issues/230)). Vee takes over the findings on files that did not change. Now it asks the reviewer that reads the other changes whether they fix such a finding, in the same request, and drops it when the reviewer quotes a changed line that Vee finds. Terminal, pull request comment, hooks, SARIF, JSON (`carried.finding_ids`) and the web page name the findings taken over and say that a full review settles them.
 - `vee doctor` says what `vee doctor --live` really costs ([#229](https://github.com/klarlabs-studio/vee/issues/229)): two small paid requests to each Claude Code provider that a usable reviewer names, and one to every other provider. The hint and the notes of 0.2.0-alpha.9 said one.
+- Two different problems at one place are two findings ([#225](https://github.com/klarlabs-studio/vee/issues/225)). Findings with the same category, file and line became one, whatever they said, and the second was shown only as an additional rationale, without an ID. Now they are joined only when they share at least 40% of their wording.
 
 ## 0.2.0-alpha.9 — 2026-12-27
 
