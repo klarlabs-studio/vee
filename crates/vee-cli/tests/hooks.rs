@@ -2,6 +2,8 @@
 //! with a fake reviewer that blocks any change containing `BUG` (ADR 0021).
 #![cfg(unix)]
 
+mod support;
+
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -9,6 +11,7 @@ fn vee() -> std::process::Command {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_vee"));
     command
         .env("NO_COLOR", "1")
+        .env("VEE_CONFIG", support::private_user_config())
         .env_remove("VEE_HOSTING_HOSTS")
         .env_remove("VEE_AGENT_REVIEW");
     command

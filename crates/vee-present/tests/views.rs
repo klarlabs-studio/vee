@@ -75,6 +75,7 @@ fn review(findings: Vec<Finding>, blocking: Vec<String>, complete: bool) -> Revi
             detail: None,
             samples: Vec::new(),
             input_parts: None,
+            session_tools: None,
             reviewer_id: "correctness".into(),
             provider_id: "local".into(),
             provider_kind: vee_core::ProviderKind::OllamaNative,

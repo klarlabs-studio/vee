@@ -40,6 +40,156 @@ fn validate_snapshot_manifest(snapshot_id: &str, manifest_json: &str) -> Result<
 
 const STORAGE_SCHEMA_VERSION: u32 = 16;
 
+/// The store holds the text of reviews, so only its owner may read it: a new
+/// one is created that way, and one from before is changed, with SQLite's
+/// files beside it. Only files of the current user, and never through a link.
+/// SQLite gives the files it creates later the store's own rights.
+#[cfg(unix)]
+fn keep_private(store: &Path) {
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+    if store == Path::new(":memory:") {
+        return;
+    }
+    let _ = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(store);
+    // SAFETY: geteuid has no arguments, no preconditions and cannot fail.
+    let user = unsafe { libc::geteuid() };
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut path = store.as_os_str().to_owned();
+        path.push(suffix);
+        let path = PathBuf::from(path);
+        let open_to_others = std::fs::symlink_metadata(&path).is_ok_and(|file| {
+            file.file_type().is_file() && file.uid() == user && file.mode() & 0o077 != 0
+        });
+        // By path, not through an open file: closing one would drop the
+        // locks other connections of this process hold on the store.
+        if open_to_others {
+            if let Err(error) =
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            {
+                eprintln!("warning: other users can read {}: {error}", path.display());
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn keep_private(_store: &Path) {}
+
+/// Keeps a copy of a store from before its upgrade: an older Vee refuses the
+/// upgraded one. Without the copy there is no upgrade.
+fn copy_before_upgrade(connection: &rusqlite::Connection, version: u32) -> Result<(), String> {
+    let Some(path) = connection.path().filter(|path| !path.is_empty()) else {
+        return Ok(()); // in memory: nothing an older Vee could open
+    };
+    let copy = PathBuf::from(format!("{path}.v{version}.bak"));
+    // Its own name for each process: two may start the upgrade together.
+    let partial = PathBuf::from(format!("{path}.v{version}.{}.partial", std::process::id()));
+    let written = write_copy(connection, version, &partial, &copy);
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+        // SQLite leaves its journal behind when the disk is full.
+        let _ = std::fs::remove_file(format!("{}-journal", partial.display()));
+    }
+    let kept = written.map_err(|error| {
+        format!(
+            "the review database was not upgraded: keeping a copy at {} failed: {error}",
+            copy.display()
+        )
+    })?;
+    if kept {
+        remove_older_copies(Path::new(path), &copy);
+        eprintln!(
+            "vee: the review database moves from version {version} to {STORAGE_SCHEMA_VERSION}, which an older Vee cannot read. A copy from before is at {}; to go back, put it in place of {path}.",
+            copy.display()
+        );
+    }
+    Ok(())
+}
+
+/// Only the newest copy stays: each holds the reviews' text. Unfinished ones
+/// of a process that was ended go as well, after an hour, when no start can
+/// still be writing them.
+fn remove_older_copies(store: &Path, newest: &Path) {
+    let (Some(directory), Some(name)) = (store.parent(), store.file_name()) else {
+        return;
+    };
+    let prefix = format!("{}.v", name.to_string_lossy());
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    for entry in std::fs::read_dir(directory).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let file = entry.file_name().to_string_lossy().into_owned();
+        let Some(rest) = file.strip_prefix(&prefix) else {
+            continue;
+        };
+        let older = rest.strip_suffix(".bak").is_some_and(digits) && path != newest;
+        let unfinished = rest
+            .trim_end_matches("-journal")
+            .strip_suffix(".partial")
+            .and_then(|rest| rest.split_once('.'))
+            .is_some_and(|(version, process)| digits(version) && digits(process))
+            && entry
+                .metadata()
+                .and_then(|data| data.modified())
+                .is_ok_and(|at| at.elapsed().is_ok_and(|age| age.as_secs() > 3600));
+        if older || unfinished {
+            if let Err(error) = std::fs::remove_file(&path) {
+                eprintln!(
+                    "vee: could not remove the older copy {}: {error}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
+/// What to do about a copy that could not be written.
+fn copy_error(error: &rusqlite::Error, store: &Path) -> String {
+    if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+        let size = std::fs::metadata(store).map_or(0, |data| data.len());
+        return format!(
+            "there is not enough free disk space; it needs up to {} MB. Free some and run Vee again",
+            size / 1024 / 1024 + 1
+        );
+    }
+    error.to_string()
+}
+
+/// `false` when another process has upgraded the store in the meantime; its
+/// copy is the one from before.
+fn write_copy(
+    connection: &rusqlite::Connection,
+    version: u32,
+    partial: &Path,
+    copy: &Path,
+) -> Result<bool, String> {
+    let name = partial.to_str().ok_or("its path is not UTF-8")?;
+    let store = connection.path().unwrap_or_default();
+    let _ = std::fs::remove_file(partial);
+    // Readable by its owner only, from the first byte on: it holds the text
+    // of reviews. SQLite fills an empty file that is already there.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(partial).map_err(|error| error.to_string())?;
+    connection
+        .execute("VACUUM INTO ?1", [name])
+        .map_err(|error| copy_error(&error, Path::new(store)))?;
+    let copied: u32 = rusqlite::Connection::open(partial)
+        .and_then(|copy| copy.pragma_query_value(None, "user_version", |row| row.get(0)))
+        .map_err(|error| error.to_string())?;
+    if copied != version {
+        std::fs::remove_file(partial).map_err(|error| error.to_string())?;
+        return Ok(false);
+    }
+    std::fs::rename(partial, copy).map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
 fn migrate_storage(connection: &mut rusqlite::Connection) -> Result<(), String> {
     use rusqlite::TransactionBehavior;
 
@@ -53,6 +203,9 @@ fn migrate_storage(connection: &mut rusqlite::Connection) -> Result<(), String> 
         return Err(format!(
             "database schema version {version} is newer than supported version {STORAGE_SCHEMA_VERSION}"
         ));
+    }
+    if (1..STORAGE_SCHEMA_VERSION).contains(&version) {
+        copy_before_upgrade(connection, version)?;
     }
 
     if version < 1 {
@@ -644,6 +797,7 @@ fn consolidated_findings(findings: &[Finding]) -> Vec<Finding> {
 
 impl ReviewStore {
     pub fn open(path: &Path) -> Result<Self, String> {
+        keep_private(path);
         let mut connection = rusqlite::Connection::open(path).map_err(|e| e.to_string())?;
         migrate_storage(&mut connection)?;
         Ok(Self { connection })
@@ -2182,7 +2336,7 @@ fn is_git_directory(path: &Path) -> bool {
 
 /// The store in `metadata_dir`, creating it on first use.
 fn open_at(metadata_dir: &Path) -> Result<Box<dyn Repositories>, String> {
-    if let Err(error) = std::fs::create_dir(metadata_dir) {
+    if let Err(error) = create_private_directory(metadata_dir) {
         if error.kind() != std::io::ErrorKind::AlreadyExists {
             return Err(format!("creating {}: {error}", metadata_dir.display()));
         }
@@ -2193,6 +2347,18 @@ fn open_at(metadata_dir: &Path) -> Result<Box<dyn Repositories>, String> {
             &metadata_dir.join("vee.sqlite"),
         )?)),
     }
+}
+
+#[cfg(unix)]
+fn create_private_directory(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+/// On Windows the rights come from the folder it lies in.
+#[cfg(not(unix))]
+fn create_private_directory(path: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(path)
 }
 
 /// The store in `metadata_dir`, or `None` when there is none yet.
@@ -3032,6 +3198,104 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(version, STORAGE_SCHEMA_VERSION);
+    }
+
+    /// Reviews quote source code, so other users of the machine cannot read
+    /// them.
+    #[cfg(unix)]
+    #[test]
+    fn only_its_owner_can_read_the_store() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let open_up = |path: &Path| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let folder = directory.path().join(".vee");
+        drop(open_at(&folder).unwrap());
+        let store = folder.join("vee.sqlite");
+        assert_eq!((mode(&folder), mode(&store)), (0o700, 0o600));
+
+        // One from before, with SQLite's files beside it.
+        let beside = folder.join("vee.sqlite-shm");
+        std::fs::write(&beside, "").unwrap();
+        open_up(&store);
+        open_up(&beside);
+        keep_private(&store);
+        assert_eq!((mode(&store), mode(&beside)), (0o600, 0o600));
+
+        // A folder that was there stays as it is, and so does a link's target.
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let target = directory.path().join("target");
+        std::fs::write(&target, "").unwrap();
+        open_up(&target);
+        let link = directory.path().join("link.sqlite");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        keep_private(&link);
+        drop(open_at(&folder).unwrap());
+        assert_eq!((mode(&target), mode(&folder)), (0o644, 0o755));
+    }
+
+    /// An older Vee refuses an upgraded store, so the upgrade leaves a copy
+    /// from before it.
+    #[test]
+    fn an_upgrade_keeps_a_copy_the_older_version_can_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("vee.sqlite");
+        let copy = directory.path().join("vee.sqlite.v15.bak");
+        let version = |path: &Path| -> u32 {
+            rusqlite::Connection::open(path)
+                .unwrap()
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap()
+        };
+        drop(ReviewStore::open(&path).unwrap());
+        assert_eq!(directory.path().read_dir().unwrap().count(), 1);
+
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch(
+            "ALTER TABLE finding_feedback DROP COLUMN duplicate_of;
+             ALTER TABLE finding_feedback DROP COLUMN source;
+             CREATE TABLE marker(text TEXT); INSERT INTO marker VALUES('before');
+             PRAGMA user_version=15;",
+        )
+        .unwrap();
+        drop(old);
+
+        // Of an older upgrade; a file of the user's stays.
+        std::fs::write(directory.path().join("vee.sqlite.v14.bak"), "older").unwrap();
+        std::fs::write(directory.path().join("vee.sqlite.vmine.bak"), "mine").unwrap();
+
+        // Without a copy there is no upgrade, and an older one stays.
+        std::fs::create_dir(&copy).unwrap();
+        let error = ReviewStore::open(&path).err().unwrap();
+        assert!(error.contains("not upgraded"), "{error}");
+        assert_eq!(version(&path), 15);
+        assert!(directory.path().join("vee.sqlite.v14.bak").exists());
+        std::fs::remove_dir(&copy).unwrap();
+
+        drop(ReviewStore::open(&path).unwrap());
+        assert_eq!(version(&path), STORAGE_SCHEMA_VERSION);
+        assert_eq!(version(&copy), 15);
+        assert!(!directory.path().join("vee.sqlite.v14.bak").exists());
+        assert!(directory.path().join("vee.sqlite.vmine.bak").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&copy).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let text: String = rusqlite::Connection::open(&copy)
+            .unwrap()
+            .query_row("SELECT text FROM marker", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(text, "before");
+
+        // Later starts leave it alone, and nothing else is left behind.
+        let taken = std::fs::metadata(&copy).unwrap().modified().unwrap();
+        drop(ReviewStore::open(&path).unwrap());
+        assert_eq!(std::fs::metadata(&copy).unwrap().modified().unwrap(), taken);
+        assert_eq!(directory.path().read_dir().unwrap().count(), 3);
     }
 
     #[test]

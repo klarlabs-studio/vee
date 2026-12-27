@@ -2,6 +2,8 @@
 //! findings is listed without a recommendation, and the JSON matches its schema.
 #![cfg(unix)]
 
+mod support;
+
 #[test]
 fn analytics_quorum_lists_sampled_reviewers_and_matches_its_schema() {
     let directory = tempfile::tempdir().unwrap();
@@ -19,6 +21,7 @@ fn analytics_quorum_lists_sampled_reviewers_and_matches_its_schema() {
     )
     .unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_vee"))
+        .env("VEE_CONFIG", support::private_user_config())
         .args(["analytics", "quorum", "--output", "json"])
         .env("NO_COLOR", "1")
         .current_dir(root)
@@ -47,6 +50,7 @@ fn analytics_quorum_lists_sampled_reviewers_and_matches_its_schema() {
     assert!(reviewers[0]["recommended_quorum"].is_null());
 
     let text = std::process::Command::new(env!("CARGO_BIN_EXE_vee"))
+        .env("VEE_CONFIG", support::private_user_config())
         .args(["analytics", "quorum"])
         .env("NO_COLOR", "1")
         .current_dir(root)

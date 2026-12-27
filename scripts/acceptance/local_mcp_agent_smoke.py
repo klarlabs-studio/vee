@@ -145,6 +145,7 @@ def ollama_json(base_url: str, path: str, payload: dict[str, Any] | None = None)
 
 def make_fixture(root: Path, provider_path: Path) -> None:
     run("git", "init", "-q", cwd=root)
+    run("git", "symbolic-ref", "HEAD", "refs/heads/main", cwd=root)
     run("git", "config", "user.name", "Vee Local Acceptance", cwd=root)
     run("git", "config", "user.email", "vee@example.invalid", cwd=root)
     (root / ".gitignore").write_text("/.vee/\n/provider\n/reviewer.md\n")
@@ -187,6 +188,9 @@ def make_fixture(root: Path, provider_path: Path) -> None:
         "  minimum_confidence: 80\n"
         "  on_incomplete: block\n"
     )
+    # The provider counts once it is committed on the trusted branch.
+    run("git", "add", ".vee.yaml", cwd=root)
+    run("git", "commit", "-qm", "set up Vee", cwd=root)
 
 
 def normalize_patch(patch: str) -> str:
@@ -226,8 +230,17 @@ def main() -> None:
     if args.model not in available:
         raise SystemExit(f"Ollama model {args.model!r} is not installed locally")
 
-    with tempfile.TemporaryDirectory(prefix="vee-local-mcp-agent-") as temp:
+    with (
+        tempfile.TemporaryDirectory(prefix="vee-local-mcp-agent-") as temp,
+        tempfile.TemporaryDirectory(prefix="vee-local-mcp-user-") as outside,
+    ):
         root = Path(temp)
+        # Only what is committed on main is trusted, not the developer's own
+        # configuration.
+        user_config = Path(outside) / "user-config.yaml"
+        user_config.write_text("version: 1\ntrusted_base: { ref: main }\n")
+        os.environ["VEE_CONFIG"] = str(user_config)
+        os.environ.pop("VEE_TRUSTED_BASE", None)
         provider_path = root / "provider"
         make_fixture(root, provider_path)
         patch_path = root.parent / (root.name + ".patch")

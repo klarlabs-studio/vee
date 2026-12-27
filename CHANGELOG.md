@@ -4,35 +4,60 @@ All notable changes to Vee are recorded here. Vee follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change configuration and output contracts.
 
-## Unreleased
+## 0.2.0-alpha.8 — 2026-12-27
+
+**Copy `.vee/vee.sqlite` before you update** (with `VEE_STORE=main`: the one in
+the main repository). An older Vee cannot read the review database after the
+first start of this version.
+
+**Do several accounts of one machine share a review database?** On macOS and
+Linux only its owner can read it from this version on, and the others lose
+access. Give each account its own.
+
+### Moving to this version
+
+- The review store moves to schema version 16 on first use, and an older Vee
+  refuses it ("newer than supported"). Vee keeps a copy from before the
+  upgrade next to it, `.vee/vee.sqlite.v15.bak`, and says so. To go back, put
+  the copy in place of `.vee/vee.sqlite`; what was stored since is not in it.
+  On macOS and Linux only its owner can read the copy, and only the newest
+  is kept. It needs as
+  much free space as the store; without the copy Vee does not upgrade.
+- In a clone of a hosted repository, nothing to do: `origin/HEAD` names the
+  default branch. If `git symbolic-ref refs/remotes/origin/HEAD` fails, run
+  `git remote set-head origin --auto`, or set
+  `trusted_base: { ref: origin/main }` in your user configuration.
+- In a repository without a remote, run `vee init`: it trusts what is
+  committed on the repository's default branch, for that repository only
+  (`repositories.<path>.trusted_base: { ref: main }` in your user
+  configuration), and says so. With no commit yet, or no clear default
+  branch, it writes nothing and prints the line to add.
+- `trusted_base` can be set for every repository, or per repository under
+  `repositories`. `trusted_base: working-tree` trusts the checkout itself;
+  Vee never writes it, `vee ci`, `vee hosting webhook-serve` and
+  `vee mcp serve` refuse it, and it lets the change under review decide
+  what Vee starts.
+- If a repository uses a relative provider path, change it to an absolute
+  path or move the provider into your user configuration.
+- If `XDG_CONFIG_HOME` is empty or a relative path, Vee now ignores it and
+  reads `~/.config/vee/config.yaml`, as the XDG standard says. The same goes
+  for a relative `HOME` or `APPDATA`. `VEE_CONFIG` is unchanged.
+- An `antigravity_cli` reviewer no longer runs until your user
+  configuration lists its provider, for example
+  `unchecked_session_tools: [agy]`. Its sessions get the account's own MCP
+  servers and plugins, and Vee cannot see them; consider a provider that
+  calls an API instead.
 
 ### Fixes
 
 - A file that only loses lines no longer looks unchanged to the reviewer. Every file in a request says what the change does to it (added, changed, only deletions, deleted, renamed, only another mode, not changed) and which lines it removes. Such a file led to a wrong blocking finding about a test the same change had removed. (#212)
 - A finding that rests on code outside its own line cites it, and Vee looks the line up. When none of the lines it cites is in that version of the file and was shown to the reviewer, the finding stays visible but does not block. The summary, the gate's reasons and the JSON (`held_by_citations`) count and name every such finding ([ADR 0081](docs/adr/0081-a-finding-must-rest-on-code-that-is-there.md)). (#212)
 - The GitHub Action downloads Vee's installer before it runs it, tries up to five times, and says so when the download fails.
-
 - A provider that Vee calls directly over an API (`openai_compatible`) gets no request while the API key it names is not set. Vee used to send the change first and then report the provider's refusal. The reviewer now fails with the variable's name, and no source leaves the machine. A local program such as `claude` or `codex` still runs without the key, on its own login.
-
-### Additions
-
-- `vee review` and Vee's hooks do not send a changed file again when a saved review covered the same content, before and after the change. A new commit message, a rebase or a new worktree (with `VEE_STORE=main`) no longer costs a new review, also with an API provider. The output says when and by which Vee the change was reviewed, and whether the base has moved since. Another configuration, model or version of Vee is always a new review, and so are `--full` and reviewers that use documentation pages, MCP servers or web search ([ADR 0083](docs/adr/0083-reuse-a-local-review-of-the-same-content.md)).
-- A later review of a pull request says what changed since the last one: how many findings are new, fixed, not raised again and still there. "Fixed" needs a proof Vee checked; a finding that is only gone is "not raised again". The numbers are for reading and change neither the gate nor an approval. `vee ci run --output json` has them as `since_last_review`. Vee's record on the pull request also counts the new findings of each review (ADR 0082). (#169)
-
-### Changes to reviews on pull requests
-
-- A record of another version of Vee carries nothing, so the first review of an open pull request after an update of Vee covers the whole change.
-
-### Documentation
-
-- The README says how to keep a script or test away from the real user configuration: `VEE_CONFIG`, because `XDG_CONFIG_HOME` goes before `HOME` where it is set. (#204)
 
 ### Changes
 
 - Findings of one review that name the same cause now merge by default (`review.finding_grouping: subject`): same file, same category and at least 40% shared wording between rationales of at least 8 meaningful words, wherever they sit in the file. Two different defects on one line stay apart. On saved reviews with judged findings, this merged 10 of 38 duplicates and no distinct real finding; `meaning` merged 7 and joined 15 distinct real findings, so it stays opt-in. `review.finding_grouping: fingerprint` keeps the former behavior ([ADR 0080](docs/adr/0080-findings-that-name-the-same-cause-merge.md)).
-
-### Changes
-
 - A finding label says who gave it: a person (`--reviewer`) or an agent
   (`--agent`), declared, never both. MCP's `record_finding_feedback` takes
   `source: agent`. Quorum calibration, rule mining, rule suspension and the
@@ -44,12 +69,82 @@ change configuration and output contracts.
 - `vee findings feedback batch --input <file|->` stores several labels of
   one review together, up to 500, or none; an invalid entry is named by
   its position and finding. (#165)
+- The settings in `.vee.yaml` that start a program, name a host that gets
+  a token, pass environment variables, or give a review session tools are
+  read from the committed `.vee.yaml` at the tip of a trusted ref, not from
+  the checkout being reviewed: providers, verification profiles, MCP
+  servers, `work_items`, `documentation`, the hosts and token variables of
+  `hosting`, `review.exploration`, and each reviewer's `web_search` and
+  `mcp_servers`. The trusted ref is, in order: in `vee ci`, the base of the
+  CI event; `VEE_TRUSTED_BASE`; `trusted_base` in your user configuration,
+  for this repository or for all (a ref, optionally `{ ref, remote_url }`,
+  or `working-tree`); else
+  `origin/HEAD`. Without any of them, only your user configuration sets
+  these. Everything else in `.vee.yaml` (reviewers, instructions, policy,
+  limits) still comes from the checkout. Vee says which settings it did not
+  take, and from where it took them; `vee doctor` probes only the trusted
+  programs. A short ref name means a branch, never a tag of the same name:
+  `main` is `refs/heads/main`, and `origin/main`, for an existing remote
+  `origin`, is `refs/remotes/origin/main`, even when a local branch has that
+  name; a full `refs/...` name or a full commit ID is taken as given. A ref
+  that does not exist under that full name trusts nothing.
+- The trusted ref decides which programs start and with which arguments,
+  not the files they read: an absolute program from the trusted ref whose
+  arguments name files in the checkout (`node tools/x.js`) runs the
+  checkout's copy of those files, which is the branch's. Verification
+  profiles run the branch's code by design.
+- A review session has only the tools Vee's configuration names, and Vee
+  checks that from what the session reports. `claude_cli` reviews read the
+  CLI's event stream (`--output-format stream-json`): a tool or MCP server
+  outside the set at the session's start, or a call to one, fails the
+  reviewer and nothing from the session is used. Nothing of the account gets
+  into the session: no plugins, skills, commands, agents, hooks, settings,
+  `CLAUDE.md`, memory or output style, and no transcript is kept. Vee checks
+  that before it sends the change: each `claude_cli` review starts with a
+  short message that holds nothing of the repository, and the change goes to
+  the same session only when its report is clean. That is one extra short
+  call. For `codex_cli` and `gemini_cli`, which do not report what a
+  session starts with, every call is checked. Each reviewer outcome records
+  `session_tools` (allowed, enforced by, checked, observed, calls), and
+  `vee doctor` says per reviewer what is allowed and how far it is checked.
+  A start report without its lists of tools and MCP servers, or an event
+  that starts like JSON but does not parse, means the session cannot be
+  checked, and nothing from it is used. Claude's server and MCP tool blocks
+  count as calls; Codex calls count from the moment they start, and an item
+  type Vee does not know is recorded as not checked rather than failing.
+  Generic `cli` providers run as before, recorded as `not_checked`.
+  `antigravity_cli` reviewers, whose sessions cannot be checked, run only
+  when your user configuration lists the provider under
+  `unchecked_session_tools` (never read from a repository); a provider that
+  calls an API needs no such step.
+- A provider in your user configuration now wins over a repository
+  provider of the same ID (before, the repository's won).
+- A relative `executable` or MCP `command` in the repository's
+  configuration is not used; name an absolute path or put the provider in
+  your user configuration.
+- Vee's own git calls run without the checkout's fsmonitor and hooks, with
+  the clean, smudge and process filters that the repository's own
+  configuration defines turned off, and without textconv in patches.
+  Filters from your global configuration, such as Git LFS installed with
+  `git lfs install`, still apply.
+- A record of another version of Vee carries nothing, so the first review of an open pull request after an update of Vee covers the whole change.
 
-### Moving to this version
+### Additions
 
-- The review store moves to schema version 16 on first use. An older Vee
-  then refuses it ("newer than supported"); to go back, keep a copy of
-  `.vee/vee.sqlite` from before the update.
+- `vee review` and Vee's hooks do not send a changed file again when a saved review covered the same content, before and after the change. A new commit message, a rebase or a new worktree (with `VEE_STORE=main`) no longer costs a new review, also with an API provider. The output says when and by which Vee the change was reviewed, and whether the base has moved since. Another configuration, model or version of Vee is always a new review, and so are `--full` and reviewers that use documentation pages, MCP servers or web search ([ADR 0083](docs/adr/0083-reuse-a-local-review-of-the-same-content.md)).
+- A later review of a pull request says what changed since the last one: how many findings are new, fixed, not raised again and still there. "Fixed" needs a proof Vee checked; a finding that is only gone is "not raised again". The numbers are for reading and change neither the gate nor an approval. `vee ci run --output json` has them as `since_last_review`. Vee's record on the pull request also counts the new findings of each review (ADR 0082). (#169)
+
+### Privacy
+
+- On macOS and Linux, only its owner can read the review database now: a new one, and an existing one at the next start. Vee also creates `.vee/` for its owner only. When several accounts of one machine used the same database, the others lose access; give each its own.
+
+### License
+
+- Vee is now licensed under the Apache License 2.0. Releases up to 0.2.0-alpha.7 stay under the MIT License.
+
+### Documentation
+
+- The README says how to keep a script or test away from the real user configuration: `VEE_CONFIG`, because `XDG_CONFIG_HOME` goes before `HOME` where it is set. (#204)
 
 ## 0.2.0-alpha.7 — 2026-12-24
 

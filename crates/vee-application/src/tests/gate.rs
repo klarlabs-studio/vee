@@ -308,6 +308,7 @@ policy: { required_reviewers: [correctness] }
             status: status.into(),
             duration_ms: None,
             usage: None,
+            session_tools: None,
         }];
         let evaluate = |analysis_complete| {
             evaluate_gate(

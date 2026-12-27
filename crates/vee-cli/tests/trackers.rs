@@ -2,6 +2,8 @@
 //! tracker, and the gate notices when the issue changes (ADR 0033).
 #![cfg(unix)]
 
+mod support;
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
@@ -12,7 +14,7 @@ fn vee(root: &Path, args: &[&str]) -> std::process::Command {
     command
         .current_dir(root)
         .env("NO_COLOR", "1")
-        .env("VEE_CONFIG", root.join("no-user-config.yaml"))
+        .env("VEE_CONFIG", support::private_user_config())
         .env("JIRA_API_TOKEN", "fixture-token")
         .env("JIRA_EMAIL", "dev@example.invalid")
         .args(args);

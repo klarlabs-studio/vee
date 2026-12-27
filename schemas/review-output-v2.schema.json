@@ -286,6 +286,40 @@
               }
             }
           },
+          "session_tools": {
+            "type": "object",
+            "description": "The tools the reviewer's session had: those Vee's configuration allows (besides its own answer channel), the arguments that enforce them, how far Vee could check, what the session reported at its start, and the tools it called. Absent where the adapter cannot tell.",
+            "required": ["allowed", "enforced_by", "checked", "calls"],
+            "additionalProperties": false,
+            "properties": {
+              "allowed": { "type": "array", "items": { "type": "string" } },
+              "enforced_by": { "type": "array", "items": { "type": "string" } },
+              "checked": {
+                "type": "string",
+                "enum": ["start_and_calls", "calls_only", "not_checked"],
+                "description": "start_and_calls: the session's start report and every call were compared with the allowed set; calls_only: the starting set is not reported, every call was compared; not_checked: Vee cannot see what the session offers or calls (a generic cli provider, or an Antigravity provider the user's configuration allows by name)."
+              },
+              "observed": {
+                "type": "object",
+                "description": "The session's own start report. Plugins, skills and agents come from the account the CLI is signed in to; they are reported, not refused.",
+                "required": ["tools", "mcp_servers", "plugins", "skills", "agents"],
+                "additionalProperties": false,
+                "properties": {
+                  "tools": { "type": "array", "items": { "type": "string" } },
+                  "mcp_servers": { "type": "array", "items": { "type": "string" } },
+                  "plugins": { "type": "array", "items": { "type": "string" } },
+                  "skills": { "type": "array", "items": { "type": "string" } },
+                  "agents": { "type": "array", "items": { "type": "string" } }
+                }
+              },
+              "calls": { "type": "array", "items": { "type": "string" } },
+              "notes": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "What Vee saw but could not check, such as an event type it does not know."
+              }
+            }
+          },
           "input_parts": {
             "type": "object",
             "description": "The parts of the reviewer's request payload, in bytes of its JSON, as sent to every run. The adapter's fixed prompt and an agent CLI's own instructions are not counted.",

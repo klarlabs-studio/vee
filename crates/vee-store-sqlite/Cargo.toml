@@ -13,6 +13,9 @@ sha2.workspace = true
 rusqlite.workspace = true
 vee-core = { path = "../vee-core" }
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 vee-process = { path = "../vee-process" }
 tempfile.workspace = true

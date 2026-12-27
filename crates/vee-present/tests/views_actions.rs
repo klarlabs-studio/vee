@@ -45,6 +45,7 @@ fn init(repository_written: bool, provider_status: &str) -> InitReport {
         effort: Some(vee_core::EffortSetting::Medium),
         security_scanners: vec![],
         security_config: None,
+        trusted_base: None,
         detection: DetectionReport {
             schema_version: 1,
             candidates: vec![],
@@ -97,6 +98,7 @@ fn reviewer_check(reviewer_id: &str, enabled: bool, required: bool, usable: bool
         detail: (!enabled).then(|| "reviewer is disabled".into()),
         problem: None,
         live: None,
+        session_tools: None,
     }
 }
 
@@ -280,6 +282,7 @@ fn passing_review() -> ReviewResult {
             status: "completed".into(),
             duration_ms: Some(1_000),
             usage: None,
+            session_tools: None,
         }],
         reviewer_arbitration: vec![],
         analysis_complete: true,

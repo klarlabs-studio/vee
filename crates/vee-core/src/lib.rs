@@ -1738,6 +1738,39 @@ fn hex(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
 
+    /// A relative program in the trusted configuration would still be the
+    /// checkout's file. An MCP server started that way is not used, and no
+    /// reviewer is given it.
+    #[test]
+    fn an_mcp_server_with_a_relative_command_is_not_used() {
+        let yaml = "version: 1\nproviders:\n  p: { kind: claude_cli, executable: claude }\nmcp_servers:\n  docs: { command: docs-server, tools: [search] }\n  local: { command: ./tools/server, tools: [read] }\nreviewers:\n  r: { provider: p, instructions_file: r.md, mcp_servers: [docs, local] }\n";
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(".vee.yaml");
+        std::fs::write(&path, yaml).unwrap();
+        std::fs::write(directory.path().join("r.md"), "Review.\n").unwrap();
+        let load = |trusted_yaml: &str| {
+            RepositoryConfig::load_with_trust(
+                &path,
+                directory.path(),
+                None,
+                false,
+                Some(TrustedSource {
+                    source: "refs/heads/main at 1234567",
+                    yaml: Some(trusted_yaml),
+                    missing: None,
+                }),
+            )
+        };
+        let config = load(yaml).unwrap();
+        assert_eq!(config.mcp_servers.keys().collect::<Vec<_>>(), ["docs"]);
+        assert_eq!(config.reviewers["r"].mcp_servers, ["docs"]);
+        assert_eq!(config.trust.untrusted, ["mcp_servers.local.command"]);
+
+        // A trusted configuration that does not parse trusts nothing.
+        let error = load("version: [").unwrap_err();
+        assert!(error.contains("refs/heads/main at 1234567"), "{error}");
+    }
+
     #[test]
     fn environment_allowlist_resolves_only_named_host_values() {
         let values = |name: &str| match name {
@@ -3377,7 +3410,7 @@ mod tests {
     }
 
     #[test]
-    fn user_provider_defaults_are_merged_before_validation_and_repo_wins() {
+    fn user_provider_defaults_are_merged_before_validation_and_the_users_provider_wins() {
         let dir = tempfile::tempdir().unwrap();
         let repository = dir.path().join(".vee.yaml");
         let user = dir.path().join("user.yaml");
@@ -3404,7 +3437,8 @@ mod tests {
         .unwrap();
         let config =
             RepositoryConfig::load_with_provider_defaults(&repository, Some(&user)).unwrap();
-        assert_eq!(config.providers["codex"].executable, "codex-repo");
+        // The operator's own provider wins over the repository's (alpha.8).
+        assert_eq!(config.providers["codex"].executable, "codex-user");
         assert_eq!(config.providers["extra"].executable, "extra-user");
 
         std::fs::write(&user, "version: 2\nproviders: {}\n").unwrap();
@@ -4773,6 +4807,11 @@ pub struct RepositoryConfig {
     /// Approved rules contributed by packs; their pins are covered by `packs`.
     #[serde(skip)]
     pub pack_rules: Vec<RuleApproval>,
+    /// Where the settings that start programs, name hosts, pass variables
+    /// or give a session tools came from, and which the reviewed tree set
+    /// differently (alpha.8). Never read from or written to YAML.
+    #[serde(skip)]
+    pub trust: ConfigTrust,
 }
 
 /// A key that may sign local reviews for CI to reuse (ADR 0043).
@@ -5799,6 +5838,21 @@ pub struct UserProviderConfig {
     /// `.vee.yaml` has no `pins`.
     #[serde(default, skip_serializing_if = "OperatorPinSettings::is_empty")]
     pub pins: OperatorPinSettings,
+    /// Which ref's committed `.vee.yaml` may set what Vee starts, where it
+    /// sends tokens, which variables it passes and which tools a session
+    /// has; `working-tree` vouches for this checkout. Only the operator's
+    /// own configuration sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_base: Option<TrustedBaseSetting>,
+    /// Per repository, by its root's canonical path: settings for that
+    /// repository only, such as a `trusted_base` `vee init` wrote for it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub repositories: std::collections::BTreeMap<String, RepositoryUserSettings>,
+    /// Providers whose review sessions Vee cannot check (Antigravity) that
+    /// may run anyway, by provider ID. Read only from this file, never from
+    /// a repository's `.vee.yaml`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchecked_session_tools: Vec<String>,
 }
 
 /// The operator's pins for credential-bound provider targets (ADR 0074),
@@ -6325,6 +6379,84 @@ fn is_default_unreviewed(value: &String) -> bool {
     *value == default_unreviewed()
 }
 
+/// `trusted_base` in the operator's configuration (alpha.8).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum TrustedBaseSetting {
+    /// `working-tree`: the operator vouches for this checkout.
+    Keyword(String),
+    /// A ref, optionally pinned to its remote's URL.
+    Ref {
+        #[serde(rename = "ref")]
+        reference: String,
+        #[serde(default)]
+        remote_url: Option<String>,
+    },
+}
+
+/// The user configuration's settings for one repository.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryUserSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_base: Option<TrustedBaseSetting>,
+}
+
+/// Where the guarded settings came from, and what the reviewed tree set
+/// differently.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConfigTrust {
+    /// The trusted source, e.g. `origin/main at 1a2b3c4`; empty when
+    /// nothing was guarded.
+    pub source: String,
+    /// Why no trusted ref was found, if none was.
+    pub missing: Option<String>,
+    /// Guarded settings the reviewed tree set differently, as paths.
+    pub untrusted: Vec<String>,
+}
+
+/// The committed `.vee.yaml` of the trusted source, for
+/// [`RepositoryConfig::load_with_trust`].
+pub struct TrustedSource<'a> {
+    pub source: &'a str,
+    /// The file's text; `None` when the source has none.
+    pub yaml: Option<&'a str>,
+    /// Set when no trusted ref was found: only the operator's own
+    /// configuration may then set the guarded settings.
+    pub missing: Option<&'a str>,
+}
+
+/// The leaf paths where `a` and `b` differ, under `prefix`.
+fn differing_paths(
+    prefix: &str,
+    a: &serde_json::Value,
+    b: &serde_json::Value,
+    out: &mut Vec<String>,
+) {
+    use serde_json::Value;
+    match (a, b) {
+        (Value::Object(left), Value::Object(right)) => {
+            let keys: std::collections::BTreeSet<&String> =
+                left.keys().chain(right.keys()).collect();
+            for key in keys {
+                let null = Value::Null;
+                differing_paths(
+                    &format!("{prefix}.{key}"),
+                    left.get(key).unwrap_or(&null),
+                    right.get(key).unwrap_or(&null),
+                    out,
+                );
+            }
+        }
+        _ if a != b => out.push(prefix.to_owned()),
+        _ => {}
+    }
+}
+
+fn json_of<T: Serialize>(value: &T) -> serde_json::Value {
+    serde_json::to_value(value).unwrap_or(serde_json::Value::Null)
+}
+
 impl RepositoryConfig {
     /// Apply one effort level to every reviewer for a single review, replacing
     /// configured `effort`, `samples` and `sample_quorum` (quorum returns to a majority).
@@ -6416,6 +6548,82 @@ impl RepositoryConfig {
         Self::load_for_repository(path, root, user_config_path, force_offline)
     }
 
+    /// Replace every guarded setting with `trusted`'s and return the paths
+    /// this configuration set differently: providers, verification
+    /// profiles, MCP servers, the hosts and token variables of hosting,
+    /// work items and documentation, snapshot exploration, and each
+    /// reviewer's web search and MCP servers.
+    fn take_guarded_from(&mut self, trusted: &Self) -> Vec<String> {
+        let mut untrusted = Vec::new();
+        let mut differ = |prefix: &str, ours: serde_json::Value, theirs: serde_json::Value| {
+            differing_paths(prefix, &ours, &theirs, &mut untrusted);
+        };
+        differ(
+            "providers",
+            json_of(&self.providers),
+            json_of(&trusted.providers),
+        );
+        self.providers = trusted.providers.clone();
+        differ(
+            "verification",
+            json_of(&self.verification),
+            json_of(&trusted.verification),
+        );
+        self.verification = trusted.verification.clone();
+        differ(
+            "mcp_servers",
+            json_of(&self.mcp_servers),
+            json_of(&trusted.mcp_servers),
+        );
+        self.mcp_servers = trusted.mcp_servers.clone();
+        differ(
+            "work_items",
+            json_of(&self.work_items),
+            json_of(&trusted.work_items),
+        );
+        self.work_items = trusted.work_items.clone();
+        differ(
+            "documentation",
+            json_of(&self.documentation),
+            json_of(&trusted.documentation),
+        );
+        self.documentation = trusted.documentation.clone();
+        differ(
+            "review.exploration",
+            json_of(&self.review.exploration),
+            json_of(&trusted.review.exploration),
+        );
+        self.review.exploration = trusted.review.exploration.clone();
+        let hosting = |config: &Self| {
+            serde_json::json!({
+                "host": config.hosting.host,
+                "api_base": config.hosting.api_base,
+                "token_env": config.hosting.token_env,
+                "webhook_secret_env": config.hosting.webhook_secret_env,
+            })
+        };
+        differ("hosting", hosting(self), hosting(trusted));
+        self.hosting.host = trusted.hosting.host.clone();
+        self.hosting.api_base = trusted.hosting.api_base.clone();
+        self.hosting.token_env = trusted.hosting.token_env.clone();
+        self.hosting.webhook_secret_env = trusted.hosting.webhook_secret_env.clone();
+        for (id, reviewer) in self.reviewers.iter_mut() {
+            let (web_search, mcp_servers) = trusted
+                .reviewers
+                .get(id)
+                .map(|trusted| (trusted.web_search, trusted.mcp_servers.clone()))
+                .unwrap_or_default();
+            differ(
+                &format!("reviewers.{id}"),
+                serde_json::json!({"web_search": reviewer.web_search, "mcp_servers": reviewer.mcp_servers}),
+                serde_json::json!({"web_search": web_search, "mcp_servers": mcp_servers}),
+            );
+            reviewer.web_search = web_search;
+            reviewer.mcp_servers = mcp_servers;
+        }
+        untrusted
+    }
+
     /// Load `path` as the configuration of the repository at `root`; pinned
     /// packs resolve against `root`, which matters when validating a candidate
     /// configuration written to a temporary file.
@@ -6425,10 +6633,35 @@ impl RepositoryConfig {
         user_config_path: Option<&Path>,
         force_offline: bool,
     ) -> Result<Self, String> {
+        Self::load_with_trust(path, root, user_config_path, force_offline, None)
+    }
+
+    /// As [`Self::load_for_repository`], with the settings that start
+    /// programs, name hosts, pass variables or give a session tools taken
+    /// from `trusted` instead of from `path` (alpha.8). `None` trusts `path`.
+    pub fn load_with_trust(
+        path: &Path,
+        root: &Path,
+        user_config_path: Option<&Path>,
+        force_offline: bool,
+        trusted: Option<TrustedSource<'_>>,
+    ) -> Result<Self, String> {
         let raw = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut config: Self =
             serde_yaml::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
+        let guarded = trusted.is_some();
+        if let Some(trusted) = trusted {
+            let trusted_config: Self = serde_yaml::from_str(trusted.yaml.unwrap_or("version: 1\n"))
+                .map_err(|error| format!("{} .vee.yaml: {error}", trusted.source))?;
+            let untrusted = config.take_guarded_from(&trusted_config);
+            config.trust = ConfigTrust {
+                source: trusted.source.to_owned(),
+                missing: trusted.missing.map(str::to_owned),
+                untrusted,
+            };
+        }
         let mut user_effort = None;
+        let mut user_provider_ids = std::collections::BTreeSet::new();
         if let Some(user_path) = user_config_path {
             let user_raw = std::fs::read_to_string(user_path)
                 .map_err(|error| format!("{}: {error}", user_path.display()))?;
@@ -6441,10 +6674,71 @@ impl RepositoryConfig {
                     user.version
                 ));
             }
+            // The operator's own provider wins over a repository provider of
+            // the same ID (alpha.8).
             for (id, provider) in user.providers {
-                config.providers.entry(id).or_insert(provider);
+                user_provider_ids.insert(id.clone());
+                config.providers.insert(id, provider);
             }
             user_effort = user.review.effort;
+        }
+        if guarded {
+            // A relative path in the repository's configuration names a file
+            // in the reviewed checkout, which the branch may have changed: a
+            // provider or MCP server started that way is not used. The
+            // operator's own configuration may still use one.
+            let relative = |program: &str| {
+                let path = Path::new(program);
+                path.components().count() > 1 && !path.is_absolute()
+            };
+            for (id, provider) in config.providers.clone() {
+                if !user_provider_ids.contains(&id) && relative(&provider.executable) {
+                    config.providers.remove(&id);
+                    config
+                        .trust
+                        .untrusted
+                        .push(format!("providers.{id}.executable"));
+                }
+            }
+            for (name, server) in config.mcp_servers.clone() {
+                if relative(&server.command) {
+                    config.mcp_servers.remove(&name);
+                    config
+                        .trust
+                        .untrusted
+                        .push(format!("mcp_servers.{name}.command"));
+                    for reviewer in config.reviewers.values_mut() {
+                        reviewer.mcp_servers.retain(|listed| listed != &name);
+                    }
+                }
+            }
+            // A reviewer whose provider neither the trusted source nor the
+            // operator defines cannot run: say which settings were not
+            // trusted, rather than only "unknown provider".
+            config.trust.untrusted.sort();
+            config.trust.untrusted.dedup();
+            let unknown: Vec<String> = config
+                .reviewers
+                .iter()
+                .filter(|(_, reviewer)| !config.providers.contains_key(&reviewer.provider))
+                .map(|(id, reviewer)| format!("reviewers.{id}.provider ({})", reviewer.provider))
+                .collect();
+            if !unknown.is_empty() {
+                let source = if config.trust.source.is_empty() {
+                    "the trusted source".to_owned()
+                } else {
+                    config.trust.source.clone()
+                };
+                let mut reasons = config.trust.untrusted.clone();
+                if let Some(missing) = &config.trust.missing {
+                    reasons.insert(0, missing.clone());
+                }
+                return Err(format!(
+                    "{} names a provider that neither {source} nor your own configuration defines; not trusted here: {}",
+                    unknown.join(", "),
+                    if reasons.is_empty() { "-".to_owned() } else { reasons.join("; ") }
+                ));
+            }
         }
         if config.version != 1 {
             return Err(format!("unsupported config version {}", config.version));
@@ -7194,6 +7488,53 @@ pub struct ProviderResult {
     pub stderr: Vec<u8>,
     pub exit_code: Option<i32>,
     pub usage: Option<ProviderUsage>,
+    /// The tools the review session had, as the adapter could tell.
+    pub session_tools: Option<SessionTools>,
+}
+
+/// How far Vee could check a review session's tools.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionCheck {
+    /// The session reported the tools it started with, and every call was
+    /// compared with the allowed set.
+    StartAndCalls,
+    /// The starting set is not reported; every call was compared.
+    CallsOnly,
+    /// Vee cannot see what the session offers or calls: a generic `cli`
+    /// provider, or an Antigravity provider the user's configuration
+    /// allows by name.
+    NotChecked,
+}
+
+/// What a review session's own report said it started with.
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ObservedSession {
+    pub tools: Vec<String>,
+    pub mcp_servers: Vec<String>,
+    /// Loaded from the account the CLI is signed in to: reported, not
+    /// refused (no per-session switch keeps them out yet).
+    pub plugins: Vec<String>,
+    pub skills: Vec<String>,
+    pub agents: Vec<String>,
+}
+
+/// The tools of one review session: the set Vee's configuration allows,
+/// the arguments that enforce it, and what was seen.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct SessionTools {
+    /// Tools the configuration allows, besides Vee's own answer channel.
+    pub allowed: Vec<String>,
+    pub enforced_by: Vec<String>,
+    pub checked: SessionCheck,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed: Option<ObservedSession>,
+    /// The tools the session called, in order, each once.
+    pub calls: Vec<String>,
+    /// What Vee saw but could not check, such as an event type it does not
+    /// know.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct ProviderUsage {
@@ -7234,6 +7575,10 @@ pub struct ProviderRequest {
     pub web_search: bool,
     /// MCP servers the reviewer may call (ADR 0061); Claude Code only.
     pub mcp_servers: Vec<McpLaunch>,
+    /// A session Vee cannot check (Antigravity) may run: set only by a
+    /// caller that checked the user's configuration. The adapter refuses
+    /// such a session without it.
+    pub unchecked_session_allowed: bool,
 }
 
 /// How a reviewer CLI starts a team's MCP server (ADR 0061). Variable

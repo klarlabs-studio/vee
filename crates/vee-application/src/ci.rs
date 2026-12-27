@@ -438,7 +438,18 @@ pub fn run(
     options: CiRunOptions,
 ) -> Result<CiRun> {
     resolve_base(workspace.root(), &mut pull_request)?;
+    // The settings that start programs, name hosts or pass variables come
+    // from the base the CI event names, never from the checkout (alpha.8).
+    crate::trusted_config::refuse_working_tree();
+    crate::trusted_config::trust_ci_base(
+        &pull_request.base_oid,
+        &format!(
+            "the pull request's base {}",
+            &pull_request.base_oid[..pull_request.base_oid.len().min(7)]
+        ),
+    );
     if pull_request.fork_safe {
+        ensure_checkout_is_base(workspace.root(), &pull_request)?;
         let (workspace, options) = fork_safe_limits(workspace, options)?;
         let reviewed = review(&workspace, &pull_request, &options)?;
         return publish(&workspace, pull_request, &options, reviewed);
@@ -727,6 +738,22 @@ pub(crate) fn review(
     })
 }
 
+/// Under `pull_request_target` the checkout must be exactly the base:
+/// a merge commit or any other ref the pull request reaches would bring the
+/// pull request's own `.vee.yaml`. Checked before any configuration is read.
+fn ensure_checkout_is_base(root: &Path, pull_request: &CiPullRequest) -> Result<()> {
+    let checkout = crate::repository_map::repository_head_oid(root).map_err(|error| {
+        configuration_failure(format!("cannot read the checked-out commit: {error}"))
+    })?;
+    if checkout != pull_request.base_oid {
+        return Err(configuration_failure(format!(
+            "under `pull_request_target` the checkout must be exactly the pull request's base {}, not {checkout}; check out `ref: ${{{{ github.event.pull_request.base.sha }}}}`",
+            pull_request.base_oid
+        )));
+    }
+    Ok(())
+}
+
 /// Prepare a fork-safe review (ADR 0066) and return its scope: the commits
 /// from the merge base to the head, read from Git objects. The checkout
 /// must be the base, so the configuration is the base's; it may only use
@@ -738,17 +765,7 @@ fn fork_safe_scope(
     options: &CiRunOptions,
 ) -> Result<crate::operations::ScopeRequest> {
     let root = workspace.root();
-    let checkout = crate::repository_map::repository_head_oid(root).map_err(|error| {
-        configuration_failure(format!("cannot read the checked-out commit: {error}"))
-    })?;
-    // Exactly the base: a merge commit or any other ref the pull request
-    // reaches would bring the pull request's own `.vee.yaml`.
-    if checkout != pull_request.base_oid {
-        return Err(configuration_failure(format!(
-            "under `pull_request_target` the checkout must be exactly the pull request's base {}, not {checkout}; check out `ref: ${{{{ github.event.pull_request.base.sha }}}}`",
-            pull_request.base_oid
-        )));
-    }
+    ensure_checkout_is_base(root, pull_request)?;
     ensure_configuration_is_committed(root)?;
     let from = vee_git::merge_base_of(root, &pull_request.base_oid, &pull_request.head_oid)
         .ok_or_else(|| {

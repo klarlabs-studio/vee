@@ -972,11 +972,21 @@ pub fn serve_stdio() -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    /// Point the per-user configuration at an empty location, so a
-    /// developer's own providers cannot change what these tests see.
+    /// Point the per-user configuration at a private file, so a developer's
+    /// own providers cannot change what these tests see. The MCP server does
+    /// not accept `trusted_base: working-tree`, so it trusts what is
+    /// committed on `main`.
     fn isolate_user_config() {
         static DIRECTORY: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-        let directory = DIRECTORY.get_or_init(|| tempfile::tempdir().unwrap());
+        let directory = DIRECTORY.get_or_init(|| {
+            let directory = tempfile::tempdir().unwrap();
+            std::fs::write(
+                directory.path().join("config.yaml"),
+                "version: 1\ntrusted_base: { ref: main }\n",
+            )
+            .unwrap();
+            directory
+        });
         std::env::set_var("VEE_CONFIG", directory.path().join("config.yaml"));
     }
     use std::process::Command;
@@ -1047,9 +1057,17 @@ mod tests {
                 .unwrap()
                 .success());
         };
-        git(&["init", "-q"]);
+        git(&["init", "-q", "-b", "main"]);
         std::fs::write(root.join("src.rs"), "fn value() -> i32 { 1 }\n").unwrap();
-        git(&["add", "src.rs"]);
+        // The configuration is committed on main, the ref the MCP server
+        // trusts.
+        std::fs::write(root.join("reviewer.md"), "Review correctness.").unwrap();
+        std::fs::write(
+            root.join(".vee.yaml"),
+            "version: 1\noffline: true\nproviders:\n  hosted:\n    kind: cli\n    executable: /vee-test-provider-must-not-run\n    egress: network\nreviewers:\n  correctness:\n    provider: hosted\n    instructions_file: reviewer.md\npolicy:\n  required_reviewers: [correctness]\n  on_incomplete: block\n",
+        )
+        .unwrap();
+        git(&["add", "src.rs", "reviewer.md", ".vee.yaml"]);
         git(&[
             "-c",
             "user.name=Vee Test",
@@ -1060,12 +1078,6 @@ mod tests {
             "baseline",
         ]);
         std::fs::write(root.join("src.rs"), "fn value() -> i32 { 2 }\n").unwrap();
-        std::fs::write(root.join("reviewer.md"), "Review correctness.").unwrap();
-        std::fs::write(
-            root.join(".vee.yaml"),
-            "version: 1\noffline: true\nproviders:\n  hosted:\n    kind: cli\n    executable: /vee-test-provider-must-not-run\n    egress: network\nreviewers:\n  correctness:\n    provider: hosted\n    instructions_file: reviewer.md\npolicy:\n  required_reviewers: [correctness]\n  on_incomplete: block\n",
-        )
-        .unwrap();
 
         let error = run_review(
             &Workspace::new(root.to_path_buf(), crate::local_stores()),

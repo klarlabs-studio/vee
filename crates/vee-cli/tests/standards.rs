@@ -1,6 +1,8 @@
 //! Repository standards reach reviewers from the change's base (ADR 0028).
 #![cfg(unix)]
 
+mod support;
+
 use std::path::Path;
 
 fn git(root: &Path, args: &[&str]) -> String {
@@ -75,7 +77,7 @@ fn reviewers_receive_the_base_standards_and_the_report_lists_them() {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_vee"))
         .current_dir(root)
         .env("NO_COLOR", "1")
-        .env("VEE_CONFIG", outside.path().join("no-user-config.yaml"))
+        .env("VEE_CONFIG", support::private_user_config())
         .args(["review", "--base", &base, "--output", "json"])
         .output()
         .unwrap();
@@ -120,7 +122,7 @@ fn reviewers_receive_the_base_standards_and_the_report_lists_them() {
 
     let listing = std::process::Command::new(env!("CARGO_BIN_EXE_vee"))
         .current_dir(root)
-        .env("VEE_CONFIG", outside.path().join("no-user-config.yaml"))
+        .env("VEE_CONFIG", support::private_user_config())
         .args([
             "standards",
             "--path",

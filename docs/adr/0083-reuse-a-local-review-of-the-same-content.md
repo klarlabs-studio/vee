@@ -1,6 +1,6 @@
 # ADR 0083: Reuse a local review of the same content
 
-- Status: Proposed
+- Status: Accepted by the owner, 2026-12-27
 - Date: 2026-12-26
 - Builds on: [ADR 0022](0022-incremental-review-after-a-push.md), [ADR 0036](0036-carry-findings-on-unchanged-hunks.md), [ADR 0043](0043-review-once-reuse-in-ci.md)
 

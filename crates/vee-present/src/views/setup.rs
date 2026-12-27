@@ -123,11 +123,16 @@ impl ToView for DoctorReport {
                 self.reviewers
                     .iter()
                     .map(|check| {
+                        let session_tools = check
+                            .session_tools
+                            .as_ref()
+                            .map(|tools| format!("session tools: {tools}"));
                         let notes: Vec<&str> = check
                             .problem
                             .iter()
                             .chain(check.detail.iter())
                             .chain(check.live.iter())
+                            .chain(session_tools.iter())
                             .map(String::as_str)
                             .collect();
                         vec![
@@ -196,35 +201,39 @@ impl ToView for InitReport {
                 Cell::strong(&self.provider_id).then(Span::new("already configured", Style::Muted))
             }
         };
+        let mut fields = vec![
+            (
+                "Repository config".into(),
+                created(
+                    self.repository_config_status == "written",
+                    &self.repository_config,
+                ),
+            ),
+            (
+                "Reviewer guide".into(),
+                created(
+                    self.reviewer_instructions_created,
+                    &self.reviewer_instructions,
+                ),
+            ),
+            ("Provider".into(), provider),
+            ("Egress".into(), Cell::plain(&self.egress)),
+            (
+                "Review effort".into(),
+                match self.effort {
+                    Some(effort) => Cell::plain(effort_label(effort)),
+                    None => Cell::muted("set by each reviewer (one run unless configured)"),
+                },
+            ),
+            ("User config".into(), Cell::code(&self.user_config)),
+            ("Security scanners".into(), security_scanners_cell(self)),
+        ];
+        if let Some(trusted) = &self.trusted_base {
+            fields.push(("Programs and hosts from".into(), Cell::plain(trusted)));
+        }
         View::new()
             .title("Vee initialized", Some(Cell::badge(Tone::Success, "ready")))
-            .fields(vec![
-                (
-                    "Repository config".into(),
-                    created(
-                        self.repository_config_status == "written",
-                        &self.repository_config,
-                    ),
-                ),
-                (
-                    "Reviewer guide".into(),
-                    created(
-                        self.reviewer_instructions_created,
-                        &self.reviewer_instructions,
-                    ),
-                ),
-                ("Provider".into(), provider),
-                ("Egress".into(), Cell::plain(&self.egress)),
-                (
-                    "Review effort".into(),
-                    match self.effort {
-                        Some(effort) => Cell::plain(effort_label(effort)),
-                        None => Cell::muted("set by each reviewer (one run unless configured)"),
-                    },
-                ),
-                ("User config".into(), Cell::code(&self.user_config)),
-                ("Security scanners".into(), security_scanners_cell(self)),
-            ])
+            .fields(fields)
             .paragraph(Cell::muted(format!(
                 "How to get the best results: {BEST_RESULTS_GUIDE}"
             )))

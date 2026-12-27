@@ -464,19 +464,12 @@ pub fn redact_provider_output(output: &mut Vec<u8>, environment: &[(String, Stri
     redact_output_values(output, environment);
 }
 
-/// Run a provider and return its output whatever its exit status, so an adapter
-/// can read a failure reason the provider reports on stdout. `exit_code` is
-/// `None` when the provider was ended by a signal.
-pub fn execute_provider_reporting_exit(
+/// Starts a provider in its own process group and in an empty directory,
+/// which lasts as long as the returned guard.
+fn start_provider(
     request: &ProviderRequest,
-    cancellation: Option<&tokio_util::sync::CancellationToken>,
-) -> Result<ProviderResult, String> {
-    use std::{
-        io::{Read, Write},
-        process::{Command, Stdio},
-        thread,
-        time::{Duration, Instant},
-    };
+) -> Result<(std::process::Child, tempfile::TempDir), String> {
+    use std::process::{Command, Stdio};
     if request.executable.trim().is_empty() {
         return Err("provider executable is empty".into());
     }
@@ -495,7 +488,7 @@ pub fn execute_provider_reporting_exit(
     command.args(&request.args);
     command.current_dir(isolated_directory.path());
     configure_process_group(&mut command);
-    let child = command
+    let started = command
         .env_clear()
         .envs(platform_environment())
         .envs(request.environment.iter().cloned())
@@ -506,8 +499,24 @@ pub fn execute_provider_reporting_exit(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child =
-        spawn_retrying_busy_executable(child).map_err(|e| format!("starting provider: {e}"))?;
+    let child =
+        spawn_retrying_busy_executable(started).map_err(|e| format!("starting provider: {e}"))?;
+    Ok((child, isolated_directory))
+}
+
+/// Run a provider and return its output whatever its exit status, so an adapter
+/// can read a failure reason the provider reports on stdout. `exit_code` is
+/// `None` when the provider was ended by a signal.
+pub fn execute_provider_reporting_exit(
+    request: &ProviderRequest,
+    cancellation: Option<&tokio_util::sync::CancellationToken>,
+) -> Result<ProviderResult, String> {
+    use std::{
+        io::{Read, Write},
+        thread,
+        time::{Duration, Instant},
+    };
+    let (mut child, _isolated_directory) = start_provider(request)?;
     let mut input = child.stdin.take().expect("piped stdin");
     let request_input = request.stdin.clone();
     let input_thread = thread::spawn(move || input.write_all(&request_input));
@@ -550,6 +559,7 @@ pub fn execute_provider_reporting_exit(
                 stderr,
                 exit_code: status.code(),
                 usage: None,
+                session_tools: None,
             });
         }
         if cancellation.is_some_and(|token| token.is_cancelled()) {
@@ -568,6 +578,155 @@ pub fn execute_provider_reporting_exit(
         }
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// What a provider's input gets after a line of its output.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Turn {
+    /// Nothing yet.
+    Wait,
+    /// These bytes; more may follow.
+    Send(Vec<u8>),
+    /// These bytes, and then the end of the input.
+    SendLast(Vec<u8>),
+}
+
+/// Run a provider that is spoken to in turns: `request.stdin` first, then what
+/// `next` answers to each line the provider prints. An error of `next` ends
+/// the provider at once, so nothing more reaches it.
+pub fn execute_provider_in_turns(
+    request: &ProviderRequest,
+    cancellation: Option<&tokio_util::sync::CancellationToken>,
+    next: &mut dyn FnMut(&str) -> Result<Turn, String>,
+) -> Result<ProviderResult, String> {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+    let (mut child, _isolated_directory) = start_provider(request)?;
+    let mut input = child.stdin.take().expect("piped stdin");
+    let (to_input, writes) = mpsc::channel::<Vec<u8>>();
+    // Dropping the sender ends the thread, and with it the input.
+    let input_thread = thread::spawn(move || {
+        for bytes in writes {
+            if input
+                .write_all(&bytes)
+                .and_then(|()| input.flush())
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    let mut to_input = Some(to_input);
+    if let Some(sender) = &to_input {
+        let _ = sender.send(request.stdin.clone());
+    }
+    let limit = request.output_limit_bytes;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let (to_lines, lines) = mpsc::channel::<Vec<u8>>();
+    let stdout_thread = thread::spawn(move || {
+        let mut reader = BufReader::new(stdout.take((limit + 1) as u64));
+        loop {
+            let mut line = Vec::new();
+            match reader.read_until(b'\n', &mut line) {
+                Ok(read) if read > 0 && to_lines.send(line).is_ok() => {}
+                _ => break,
+            }
+        }
+    });
+    let stderr_thread = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.take((limit + 1) as u64).read_to_end(&mut bytes);
+        bytes
+    });
+    let started = Instant::now();
+    let mut output = Vec::new();
+    let mut failure = None;
+    loop {
+        match lines.recv_timeout(Duration::from_millis(20)) {
+            Ok(line) => {
+                output.extend_from_slice(&line);
+                if output.len() > limit {
+                    failure = Some(format!(
+                        "provider output exceeded configured limit ({limit} bytes)"
+                    ));
+                    break;
+                }
+                let (bytes, last) = match next(&String::from_utf8_lossy(&line)) {
+                    Ok(Turn::Wait) => continue,
+                    Ok(Turn::Send(bytes)) => (bytes, false),
+                    Ok(Turn::SendLast(bytes)) => (bytes, true),
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                };
+                if let Some(sender) = &to_input {
+                    let _ = sender.send(bytes);
+                }
+                if last {
+                    to_input = None;
+                }
+            }
+            // The provider closed its output: every line has been seen.
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+        if cancellation.is_some_and(|token| token.is_cancelled()) {
+            failure = Some("provider execution cancelled".into());
+            break;
+        }
+        if started.elapsed() >= Duration::from_secs(request.timeout_seconds) {
+            failure = Some("provider timed out".into());
+            break;
+        }
+    }
+    drop(to_input);
+    let mut status = None;
+    while failure.is_none() && status.is_none() {
+        status = child
+            .try_wait()
+            .map_err(|error| format!("waiting for provider: {error}"))?;
+        if status.is_none() {
+            if cancellation.is_some_and(|token| token.is_cancelled()) {
+                failure = Some("provider execution cancelled".into());
+            } else if started.elapsed() >= Duration::from_secs(request.timeout_seconds) {
+                failure = Some("provider timed out".into());
+            } else {
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+    if failure.is_some() {
+        terminate_process_tree(&mut child);
+    }
+    drop(lines);
+    let _ = input_thread.join();
+    let _ = stdout_thread.join();
+    let stderr = stderr_thread
+        .join()
+        .map_err(|_| "provider stderr reader failed")?;
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    if output.len() + stderr.len() > limit {
+        return Err(format!(
+            "provider output exceeded configured limit (stdout {} bytes, stderr {} bytes, limit {limit} bytes)",
+            output.len(),
+            stderr.len(),
+        ));
+    }
+    Ok(ProviderResult {
+        stdout: output,
+        stderr,
+        exit_code: status.and_then(|status| status.code()),
+        usage: None,
+        session_tools: None,
+    })
 }
 
 /// Variables that Windows programs need to start (`SYSTEMROOT`), find
@@ -771,6 +930,7 @@ mod tests {
             exploration: None,
             web_search: false,
             mcp_servers: Vec::new(),
+            unchecked_session_allowed: false,
         };
         let _result = execute_provider(&ok).unwrap();
         assert!(!working_dir.path().join("provider-relative-file").exists());
@@ -791,6 +951,7 @@ mod tests {
             exploration: None,
             web_search: false,
             mcp_servers: Vec::new(),
+            unchecked_session_allowed: false,
         };
         assert!(execute_provider(&too_small)
             .unwrap_err()
@@ -819,6 +980,7 @@ mod tests {
             exploration: None,
             web_search: false,
             mcp_servers: Vec::new(),
+            unchecked_session_allowed: false,
         };
         let result = execute_provider(&request).unwrap();
         let output = String::from_utf8(result.stdout).unwrap();
@@ -866,6 +1028,7 @@ mod tests {
             exploration: None,
             web_search: false,
             mcp_servers: Vec::new(),
+            unchecked_session_allowed: false,
         })
         .unwrap();
 
@@ -905,6 +1068,7 @@ mod tests {
             exploration: None,
             web_search: false,
             mcp_servers: Vec::new(),
+            unchecked_session_allowed: false,
         })
         .unwrap_err();
 
@@ -939,6 +1103,7 @@ mod tests {
             exploration: None,
             web_search: false,
             mcp_servers: Vec::new(),
+            unchecked_session_allowed: false,
         };
         let error = execute_provider_cancellable(&request, Some(&cancellation)).unwrap_err();
         cancel_thread.join().unwrap();
@@ -973,6 +1138,7 @@ mod tests {
             exploration: None,
             web_search: false,
             mcp_servers: Vec::new(),
+            unchecked_session_allowed: false,
         };
         assert!(execute_provider(&request)
             .unwrap_err()
@@ -1018,6 +1184,7 @@ mod tests {
             exploration: None,
             web_search: false,
             mcp_servers: Vec::new(),
+            unchecked_session_allowed: false,
         };
         assert!(execute_provider_cancellable(&request, Some(&cancellation))
             .unwrap_err()
@@ -1330,5 +1497,102 @@ mod tests {
             spawn_retrying_busy_executable(&mut std::process::Command::new(&script)).unwrap();
         assert!(child.wait().unwrap().success());
         release.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    fn in_turns(
+        script: &str,
+        cancellation: Option<&tokio_util::sync::CancellationToken>,
+        next: &mut dyn FnMut(&str) -> Result<Turn, String>,
+    ) -> Result<ProviderResult, String> {
+        let request = ProviderRequest {
+            kind: ProviderKind::Cli,
+            executable: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            model: None,
+            working_directory: ".".into(),
+            stdin: b"first\n".to_vec(),
+            timeout_seconds: 2,
+            output_limit_bytes: 64,
+            context_window_tokens: None,
+            max_output_tokens: None,
+            environment: vec![],
+            reasoning_effort: None,
+            sample: None,
+            exploration: None,
+            web_search: false,
+            mcp_servers: Vec::new(),
+            unchecked_session_allowed: false,
+        };
+        execute_provider_in_turns(&request, cancellation, next)
+    }
+
+    /// Each answer goes in only after the line it belongs to, and the last one
+    /// ends the input.
+    #[cfg(unix)]
+    #[test]
+    fn a_provider_in_turns_gets_each_answer_and_then_the_end_of_its_input() {
+        let script = "read a; echo \"got $a\"; read b; echo \"got $b\"; echo \"rest: $(cat)\"";
+        let mut seen = Vec::new();
+        let result = in_turns(script, None, &mut |line| {
+            seen.push(line.to_owned());
+            Ok(match line {
+                "got first\n" => Turn::Send(b"second\n".to_vec()),
+                "got second\n" => Turn::SendLast(b"third".to_vec()),
+                _ => Turn::Wait,
+            })
+        })
+        .unwrap();
+        assert_eq!(seen, ["got first\n", "got second\n", "rest: third\n"]);
+        assert_eq!(result.stdout, seen.concat().into_bytes());
+        assert_eq!(result.exit_code, Some(0));
+    }
+
+    /// The limits hold in every phase: while the provider prints, while it is
+    /// silent, and when it has closed its output and does not end.
+    #[cfg(unix)]
+    #[test]
+    fn a_provider_in_turns_is_stopped_at_every_limit() {
+        for (script, reason) in [
+            // One long line, and many short ones.
+            ("printf '%0200d\\n' 0; sleep 30", "output exceeded"),
+            ("while :; do echo more; done", "output exceeded"),
+            ("printf '%0200d' 0 >&2", "output exceeded"),
+            ("sleep 30", "timed out"),
+            ("exec >&- 2>&-; sleep 30", "timed out"),
+        ] {
+            let started = std::time::Instant::now();
+            let error = in_turns(script, None, &mut |_| Ok(Turn::Wait)).unwrap_err();
+            assert!(error.contains(reason), "{script}: {error}");
+            assert!(started.elapsed().as_secs() < 20, "{script} was not stopped");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_provider_in_turns_can_be_cancelled_before_and_after_it_closed_its_output() {
+        for script in ["sleep 30", "exec >&- 2>&-; sleep 30"] {
+            let token = tokio_util::sync::CancellationToken::new();
+            let later = token.clone();
+            let cancel = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                later.cancel();
+            });
+            let error = in_turns(script, Some(&token), &mut |_| Ok(Turn::Wait)).unwrap_err();
+            cancel.join().unwrap();
+            assert!(error.contains("cancelled"), "{script}: {error}");
+        }
+    }
+
+    /// What `next` refuses ends the provider: nothing more reaches it.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_turn_ends_the_provider() {
+        let directory = tempfile::tempdir().unwrap();
+        let marker = directory.path().join("got-more");
+        let script = format!("read a; echo hi; read b && touch '{}'", marker.display());
+        let error = in_turns(&script, None, &mut |_| Err("not this one".into())).unwrap_err();
+        assert_eq!(error, "not this one");
+        assert!(!marker.exists());
     }
 }

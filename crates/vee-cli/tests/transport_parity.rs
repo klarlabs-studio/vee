@@ -15,7 +15,19 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 /// differently between the two calls would make their documents differ.
 fn vee() -> Command {
     static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-    let home = HOME.get_or_init(|| tempfile::tempdir().unwrap());
+    let home = HOME.get_or_init(|| {
+        let home = tempfile::tempdir().unwrap();
+        // The MCP server trusts only a ref, never the checkout: both
+        // transports trust what is committed on main.
+        let config = home.path().join(".config/vee");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(
+            config.join("config.yaml"),
+            "version: 1\ntrusted_base: { ref: main }\n",
+        )
+        .unwrap();
+        home
+    });
     let mut command = Command::new(env!("CARGO_BIN_EXE_vee"));
     command
         .env_clear()
@@ -80,7 +92,7 @@ fn seeded_repository() -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    git(root, &["init", "-q"]);
+    git(root, &["init", "-q", "-b", "main"]);
     git(root, &["config", "user.email", "vee@example.invalid"]);
     git(root, &["config", "user.name", "Vee test"]);
     fs::write(root.join("tracked.rs"), "fn main() {}\n").unwrap();

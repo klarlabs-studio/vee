@@ -758,6 +758,7 @@ mod next_action_tests {
             status: status.into(),
             duration_ms: None,
             usage: None,
+            session_tools: None,
         }
     }
 

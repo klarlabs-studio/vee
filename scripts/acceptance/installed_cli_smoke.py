@@ -135,12 +135,22 @@ def main() -> int:
     args = parser.parse_args()
     executable = str(Path(args.vee).resolve()) if Path(args.vee).parent != Path(".") else args.vee
 
-    with tempfile.TemporaryDirectory(prefix="vee-installed-local-") as temporary:
+    with (
+        tempfile.TemporaryDirectory(prefix="vee-installed-local-") as temporary,
+        tempfile.TemporaryDirectory(prefix="vee-installed-user-") as outside,
+    ):
         root = Path(temporary)
         # The developer's own provider configuration must not change results:
-        # a network `default` provider there fails this offline workflow.
-        os.environ["VEE_CONFIG"] = str(root / "no-user-config.yaml")
+        # a network `default` provider there fails this offline workflow. This
+        # one trusts what is committed on main, as `vee init` sets it up.
+        user_config = Path(outside) / "user-config.yaml"
+        user_config.write_text(
+            "version: 1\ntrusted_base: { ref: main }\n", encoding="utf-8"
+        )
+        os.environ["VEE_CONFIG"] = str(user_config)
+        os.environ.pop("VEE_TRUSTED_BASE", None)
         run(["git", "init", "-q"], root)
+        run(["git", "symbolic-ref", "HEAD", "refs/heads/main"], root)
         run(["git", "config", "user.email", "vee@example.invalid"], root)
         run(["git", "config", "user.name", "Vee local acceptance"], root)
         source = root / "app.rs"
@@ -180,6 +190,10 @@ def main() -> int:
             "  on_incomplete: block\n",
             encoding="utf-8",
         )
+
+        # The provider counts once it is committed on the trusted branch.
+        run(["git", "add", ".vee.yaml", "reviewer.md", "local_reviewer.py"], root)
+        run(["git", "commit", "-qm", "set up Vee"], root)
 
         ready = json.loads(run([executable, "doctor", "--output", "json"], root).stdout)
         if not ready["ready"] or not ready["reviewers"][0]["usable"]:

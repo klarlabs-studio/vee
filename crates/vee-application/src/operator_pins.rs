@@ -46,6 +46,9 @@ pub struct OperatorPins {
     pub(crate) openai_endpoint: Option<Pin>,
     /// The user config the `pins:` came from, if any pin did.
     pub(crate) config_path: Option<PathBuf>,
+    /// Providers whose unchecked sessions the user's own configuration
+    /// allows (`unchecked_session_tools`).
+    pub(crate) unchecked_sessions: std::collections::BTreeSet<String>,
     /// The user config `$VEE_CONFIG` names but that does not exist. A
     /// request that depends on the pins is refused rather than sent without
     /// the pins that file was meant to hold.
@@ -140,15 +143,24 @@ impl OperatorPins {
                     .map_err(|error| format!("{}: {error}", path.display()))?;
                 let user: vee_core::UserProviderConfig = serde_yaml::from_str(&raw)
                     .map_err(|error| format!("{}: {error}", path.display()))?;
-                Some((user.pins, path.to_path_buf()))
+                Some((user.pins, user.unchecked_session_tools, path.to_path_buf()))
             }
             None => None,
         };
-        Ok(Self::resolve(
-            FLAGS.get().cloned().unwrap_or_default(),
-            env,
-            config,
-        ))
+        let (config, unchecked) = match config {
+            Some((pins, unchecked, path)) => (Some((pins, path.clone())), Some((unchecked, path))),
+            None => (None, None),
+        };
+        let mut pins = Self::resolve(FLAGS.get().cloned().unwrap_or_default(), env, config);
+        if let Some((unchecked, path)) = unchecked {
+            if !unchecked.is_empty() {
+                pins.unchecked_sessions = unchecked.into_iter().collect();
+                // Checked like the pins: a user config inside the reviewed
+                // repository is refused.
+                pins.config_path.get_or_insert(path);
+            }
+        }
+        Ok(pins)
     }
 
     /// The current pins, refused when they come from a user config inside
@@ -244,6 +256,7 @@ impl OperatorPins {
             bedrock_region: pick(&BEDROCK, flags.bedrock_region, file.bedrock_region),
             openai_endpoint: pick(&OPENAI, flags.openai_endpoint, file.openai_endpoint),
             config_path: None,
+            unchecked_sessions: Default::default(),
             missing_config: None,
         };
         if from_config {

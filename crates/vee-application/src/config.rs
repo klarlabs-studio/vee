@@ -9,12 +9,17 @@ pub fn load_repository_config(root: &Path) -> Result<RepositoryConfig, String> {
     let repository_config = root.join(".vee.yaml");
     let user_config = user_config_path();
     let force_offline = offline_override_enabled()?;
-    RepositoryConfig::load_for_repository(
+    let trusted = crate::trusted_config::resolve(root, user_config.as_deref());
+    let config = RepositoryConfig::load_with_trust(
         &repository_config,
         root,
         user_config.as_deref(),
         force_offline,
+        trusted.as_source(),
     )
+    .inspect_err(|_| crate::trusted_config::show_missing(&trusted))?;
+    crate::trusted_config::show_notice(&config.trust);
+    Ok(config)
 }
 
 /// Load repository configuration merged with an explicit user provider config
@@ -23,12 +28,18 @@ pub fn load_repository_config_with_user_config(
     root: &Path,
     user_config: Option<&Path>,
 ) -> Result<RepositoryConfig, String> {
-    RepositoryConfig::load_for_repository(
+    let user_config = user_config.filter(|path| path.exists());
+    let trusted = crate::trusted_config::resolve(root, user_config);
+    let config = RepositoryConfig::load_with_trust(
         &root.join(".vee.yaml"),
         root,
-        user_config.filter(|path| path.exists()),
+        user_config,
         offline_override_enabled()?,
+        trusted.as_source(),
     )
+    .inspect_err(|_| crate::trusted_config::show_missing(&trusted))?;
+    crate::trusted_config::show_notice(&config.trust);
+    Ok(config)
 }
 
 /// Where the per-user provider configuration lives, whether or not it exists yet:
@@ -47,12 +58,18 @@ fn default_user_config_location() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
+    // Any other value is ignored, as the XDG base directory specification
+    // says: it would name a folder inside the current directory.
+    let absolute = |name: &str| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
     #[cfg(windows)]
-    let base = std::env::var_os("APPDATA").map(PathBuf::from);
+    let base = absolute("APPDATA");
     #[cfg(not(windows))]
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
+    let base =
+        absolute("XDG_CONFIG_HOME").or_else(|| absolute("HOME").map(|home| home.join(".config")));
     base.map(|path| path.join("vee").join("config.yaml"))
 }
 

@@ -134,7 +134,7 @@ printf '{"version":"2.1.0","runs":[{"tool":{"driver":{"name":"nox"}},"results":[
     std::fs::write(
         &user_config,
         format!(
-            "version: 1\nproviders:\n  default: {{ kind: cli, executable: {} }}\n",
+            "version: 1\ntrusted_base: working-tree\nproviders:\n  default: {{ kind: cli, executable: {} }}\n",
             bin.join("reviewer").display()
         ),
     )
