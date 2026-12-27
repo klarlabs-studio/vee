@@ -12397,13 +12397,15 @@ fn a_result_names_every_changed_file_nobody_looked_at() {
     for file in files {
         fs::write(root.join(file), "two\n").unwrap();
     }
-    let run = |args: &[&str]| {
+    let run_with = |code: i32, args: &[&str]| {
         let output = vee().args(args).current_dir(root).output().unwrap();
+        assert_eq!(output.status.code(), Some(code), "{args:?}");
         (
             String::from_utf8_lossy(&output.stdout).into_owned(),
             String::from_utf8_lossy(&output.stderr).into_owned(),
         )
     };
+    let run = |args: &[&str]| run_with(0, args);
     let line =
         "2 of 3 changed files were not reviewed: scripts/deploy.sh; 1 excluded by review.exclude";
 
@@ -12433,7 +12435,7 @@ fn a_result_names_every_changed_file_nobody_looked_at() {
 
     let (gate, _) = run(&["gate", "check", "--review", id]);
     assert!(gate.contains(line), "{gate}");
-    let (approval, _) = run(&["gate", "approval", "--review", id, "--output", "json"]);
+    let (approval, _) = run_with(1, &["gate", "approval", "--review", id, "--output", "json"]);
     let approval: serde_json::Value = serde_json::from_str(&approval).unwrap();
     assert_eq!(approval["eligible"], false, "{approval:#}");
     let coverage = approval["stages"]

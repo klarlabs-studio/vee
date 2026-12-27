@@ -84,6 +84,29 @@ reviewers:
     exclude:
       - schemas/gate-decision-v1.schema.json
       - schemas/review-output-v2.schema.json
+  # Everything no reviewer above names, such as scripts, CI templates, plugins
+  # and the changelog. It lists only exceptions, so a new file has a reviewer.
+  everything-else:
+    provider: codex
+    instructions_file: .vee/reviewers/correctness.md
+    exclude:
+      - crates/**/*.rs
+      - crates/*/Cargo.toml
+      - crates/vee-http/**
+      - web/src/**
+      - web/e2e/**
+      - web/*.html
+      - web/*.js
+      - web/*.json
+      - docs/**/*.md
+      - schemas/**/*.json
+      - .github/workflows/*.yml
+      - .gitignore
+      - .vee.yaml
+      - Cargo.toml
+      - Cargo.lock
+      - README.md
+      - scripts/ui-smoke.py
 verification:
   # nox security scan (secrets, code, dependencies, IaC), offline. Error-level
   # results on changed lines block; pre-existing results never do. See ADR 0002.
@@ -99,7 +122,7 @@ verification:
     sarif:
       block_levels: [error]
 policy:
-  required_reviewers: [correctness, correctness-core, cli-contract, cli-surface, cli-acceptance, local-ui, correctness-crates, contracts]
+  required_reviewers: [correctness, correctness-core, cli-contract, cli-surface, cli-acceptance, local-ui, correctness-crates, contracts, everything-else]
   required_verifications: [security]
   block_severities: [critical, high]
   minimum_confidence: 80

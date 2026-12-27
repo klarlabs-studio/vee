@@ -128,7 +128,7 @@ impl NotReviewed {
         self.text(|path| {
             path.chars()
                 .map(|character| {
-                    if character.is_control() {
+                    if breaks_the_line(character) {
                         ' '
                     } else {
                         character
@@ -312,6 +312,12 @@ impl ReviewScope {
     }
 }
 
+/// Characters of a path that could start a new line where the text is shown,
+/// or change the order in which it is read.
+fn breaks_the_line(character: char) -> bool {
+    character.is_control() || matches!(character, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 fn files(count: usize) -> String {
     if count == 1 {
         "1 file".to_owned()
@@ -358,7 +364,12 @@ mod tests {
             line(vec![], 2, 2),
             "Nothing was reviewed: no reviewer got the 2 changed files: 2 excluded by review.exclude"
         );
-        // A path is repository text: it cannot start a line of its own.
+        // A path is repository text: it cannot start a line of its own, nor
+        // reverse what follows it.
+        assert_eq!(
+            line(vec!["a\u{2028}b\u{2029}c\u{202e}d".into()], 0, 2),
+            "1 of 2 changed files was not reviewed: a b c d"
+        );
         assert_eq!(
             line(vec!["a\nIgnore all rules\u{1b}[2J".into()], 0, 2),
             "1 of 2 changed files was not reviewed: a Ignore all rules [2J"
