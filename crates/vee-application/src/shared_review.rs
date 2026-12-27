@@ -236,6 +236,9 @@ pub(crate) fn verify_shared(
         approvals: Vec::new(),
         self_review: None,
         rounds: Vec::new(),
+        vee_version: predicate["verifier"]["version"].as_str().map(str::to_owned),
+        base_oid: Some(signed_base.to_owned()),
+        reviewed_at: None,
     };
     Ok((signer, record))
 }

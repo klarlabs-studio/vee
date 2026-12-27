@@ -22,6 +22,9 @@ fn finding(name: &str, severity: &str, path: &str, line: u32) -> Finding {
 
 fn record(findings: Vec<Finding>, rounds: Vec<ReviewRound>) -> ReviewRecord {
     ReviewRecord {
+        vee_version: Some(env!("CARGO_PKG_VERSION").into()),
+        base_oid: None,
+        reviewed_at: None,
         schema_version: 1,
         repository: "acme/widgets".into(),
         number: 7,

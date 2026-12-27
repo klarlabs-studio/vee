@@ -49,6 +49,9 @@ impl ToView for ReviewResult {
         for cause in vee_application::incomplete_causes(self) {
             view = view.note(Tone::Warning, format!("Incomplete: {cause}"));
         }
+        for line in reuse_lines(self) {
+            view = view.note(Tone::Info, line);
+        }
         view = view.extend(reasons_view(&self.gate.reasons));
         if !self.unreviewed_paths.is_empty() {
             view = view
@@ -110,6 +113,48 @@ impl ToView for ReviewResult {
         }
         view
     }
+}
+
+/// What a review took from an earlier one, so that nobody takes it for a new
+/// one (ADR 0083).
+fn reuse_lines(review: &ReviewResult) -> Vec<String> {
+    let Some(carried) = &review.carried else {
+        return Vec::new();
+    };
+    let files = |count: usize| match count {
+        1 => "1 other file".to_owned(),
+        count => format!("{count} other files"),
+    };
+    let short = |oid: &str| oid.chars().take(7).collect::<String>();
+    let mut source = String::new();
+    if let Some(at) = &carried.reviewed_at {
+        source.push_str(&format!(" on {at} UTC"));
+    }
+    if let Some(version) = &carried.vee_version {
+        source.push_str(&format!(" by vee {version}"));
+    }
+    source.push_str(&format!(" (review {})", carried.from_review));
+    let changed = review.change_set.files.len();
+    let mut lines = vec![
+        if review.model_runs == Some(0) && carried.paths.len() == changed {
+            format!("Reused: this change was reviewed{source}. No model was called, so there is no new cost.")
+        } else {
+            format!(
+            "Reused in part: {} of {changed} changed files were reviewed{source}; the rest was reviewed now.",
+            carried.paths.len()
+        )
+        },
+    ];
+    if let Some(base) = &carried.earlier_base {
+        let others = carried
+            .base_files_changed
+            .map_or_else(String::new, |count| format!("; {} changed", files(count)));
+        lines.push(format!(
+            "Reviewed against base {}; the base has moved since{others}. A problem that only those changes cause is not seen; --full reviews everything again.",
+            short(base)
+        ));
+    }
+    lines
 }
 
 pub(crate) fn reasons_view(reasons: &[String]) -> View {

@@ -12,6 +12,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use vee_core::{digest, ChangeSet, Finding};
 
+/// This Vee, as reviews and records name it.
+pub(crate) const VEE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Saved reviews looked at for one to build on, newest first.
+const MAX_SAVED_REVIEWS: usize = 50;
+
 /// Marks the record in Vee's summary comment.
 pub const RECORD_MARKER: &str = "<!-- vee:record:";
 /// GitHub refuses comments over 65,536 characters; a larger record is left
@@ -290,6 +296,17 @@ pub struct ReviewRecord {
     /// a record of a Vee that did not count them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rounds: Vec<crate::review_rounds::ReviewRound>,
+    /// The Vee that made the review. A new one may ask the model differently,
+    /// so a record of another version, or of a Vee that did not name its
+    /// own, carries nothing (ADR 0083).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vee_version: Option<String>,
+    /// The commit the change was compared with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_oid: Option<String>,
+    /// When the review was made, in UTC; known for a saved local review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_at: Option<String>,
 }
 
 /// The pull request's author confirmed, by ticking the box in Vee's
@@ -340,8 +357,11 @@ pub fn append_verdict(
 
 /// An earlier review a new review may build on.
 #[derive(Clone, Debug)]
-pub struct CarriedReview {
-    pub record: ReviewRecord,
+pub enum CarriedReview {
+    /// The record of one review.
+    Record(Box<ReviewRecord>),
+    /// The best of the latest reviews saved in the local store (ADR 0083).
+    Saved,
 }
 
 /// What a review carried from an earlier one.
@@ -359,6 +379,20 @@ pub struct CarriedSummary {
     pub partial_paths: Vec<String>,
     /// Findings carried on those files.
     pub findings: usize,
+    /// The version of the Vee that made the earlier review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vee_version: Option<String>,
+    /// When the earlier review was made, in UTC; known for a local one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_at: Option<String>,
+    /// The commit the earlier review compared the change with, when it is
+    /// not this review's base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier_base: Option<String>,
+    /// Files outside this change that differ between the two bases; absent
+    /// when the base is the same or Git could not compare them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_files_changed: Option<usize>,
 }
 
 /// What a new review takes from an earlier one.
@@ -409,14 +443,14 @@ pub fn reviewed_files(
 /// same, or an earlier finding without a location, which could concern any
 /// file.
 pub(crate) fn carry(
-    carried: &CarriedReview,
+    record: &ReviewRecord,
     current: &BTreeMap<String, ReviewedFile>,
     config_digest: &str,
     standards_digest: Option<&str>,
     selected_reviewers: &[String],
 ) -> Option<Carry> {
-    let record = &carried.record;
     if record.config_digest != config_digest
+        || record.vee_version.as_deref() != Some(VEE_VERSION)
         || record.standards_digest.as_deref() != standards_digest
         || record
             .findings
@@ -476,6 +510,10 @@ pub(crate) fn carry(
         paths: paths.iter().cloned().collect(),
         partial_paths: partial.keys().cloned().collect(),
         findings: findings.len(),
+        vee_version: record.vee_version.clone(),
+        reviewed_at: record.reviewed_at.clone(),
+        earlier_base: record.base_oid.clone(),
+        base_files_changed: None,
     };
     Some(Carry {
         paths,
@@ -483,6 +521,150 @@ pub(crate) fn carry(
         findings,
         summary,
     })
+}
+
+/// What a new local review takes from the reviews saved in `store`: from the
+/// newest that covers every changed file, else from the one that covers the
+/// most (ADR 0083). A saved review that cannot be read or compared is passed
+/// over; the change is then reviewed.
+pub(crate) fn carry_saved(
+    store: &dyn vee_core::ports::Repositories,
+    root: &Path,
+    current: &BTreeMap<String, ReviewedFile>,
+    config_digest: &str,
+    standards_digest: Option<&str>,
+    selected_reviewers: &[String],
+) -> Result<Option<Carry>, String> {
+    let mut best: Option<Carry> = None;
+    for saved in store.list_reviews()?.into_iter().take(MAX_SAVED_REVIEWS) {
+        let Some(review) = store
+            .get(&saved.review_id)?
+            .and_then(|payload| crate::deserialize_review_result(&payload).ok())
+            .filter(|review| {
+                review.analysis_complete
+                    && review.effective_config_digest == config_digest
+                    && review.vee_version.as_deref() == Some(VEE_VERSION)
+            })
+        else {
+            continue;
+        };
+        let record = saved_record(root, &review, &saved.created_at, current);
+        let Some(carry) = carry(
+            &record,
+            current,
+            config_digest,
+            standards_digest,
+            selected_reviewers,
+        ) else {
+            continue;
+        };
+        if carry.paths.len() == current.len() {
+            return Ok(Some(carry));
+        }
+        let covers = |carry: &Carry| (carry.paths.len(), carry.lines.len());
+        if best
+            .as_ref()
+            .is_none_or(|best| covers(&carry) > covers(best))
+        {
+            best = Some(carry);
+        }
+    }
+    Ok(best)
+}
+
+/// The record of a saved review, with the files `current` also changes. A
+/// review that only reused another one names that one.
+fn saved_record(
+    root: &Path,
+    review: &crate::ReviewResult,
+    saved_at: &str,
+    current: &BTreeMap<String, ReviewedFile>,
+) -> ReviewRecord {
+    let change_set = &review.change_set;
+    let files = change_set
+        .files
+        .iter()
+        .filter(|file| !review.unreviewed_paths.contains(&file.path))
+        .filter_map(|file| {
+            let now = current.get(&file.path)?;
+            let path = Path::new(&file.path);
+            let base = vee_git::read_snapshot_base_file(root, change_set, path).ok()?;
+            let head = (file.content_digest != "deleted").then(|| file.content_digest.clone());
+            // The earlier content is needed only to compare hunks. It is gone
+            // when the review was of a working tree that has changed since.
+            let hunks = if head == now.head {
+                now.hunks.clone()
+            } else {
+                vee_git::read_snapshot_file(root, change_set, path)
+                    .and_then(|head| change_hunks(base.as_deref(), head.as_deref()))
+                    .unwrap_or_default()
+            };
+            Some((
+                file.path.clone(),
+                ReviewedFile {
+                    base: base.as_deref().map(digest),
+                    head,
+                    hunks,
+                },
+            ))
+        })
+        .collect();
+    let source = review
+        .carried
+        .as_ref()
+        .filter(|carried| review.model_runs == Some(0) && carried.reviewed_at.is_some());
+    ReviewRecord {
+        schema_version: 1,
+        repository: String::new(),
+        number: 0,
+        head_oid: source.map_or_else(
+            || change_set.head_oid.clone().unwrap_or_else(|| "none".into()),
+            |source| source.from_head.clone(),
+        ),
+        review_id: source.map_or_else(
+            || review.review_id.clone(),
+            |source| source.from_review.clone(),
+        ),
+        config_digest: review.effective_config_digest.clone(),
+        standards_digest: review.standards_digest.clone(),
+        files,
+        findings: review
+            .policy_findings
+            .clone()
+            .unwrap_or_else(|| review.findings.clone()),
+        approvals: Vec::new(),
+        self_review: None,
+        rounds: Vec::new(),
+        vee_version: review.vee_version.clone(),
+        base_oid: source
+            .and_then(|source| source.earlier_base.clone())
+            .or_else(|| change_set.base_oid.clone()),
+        reviewed_at: source
+            .and_then(|source| source.reviewed_at.clone())
+            .or_else(|| Some(saved_at.to_owned())),
+    }
+}
+
+/// Completes what a carry says about the base: whether it moved, and how many
+/// files outside the change differ.
+pub(crate) fn compare_bases(root: &Path, change_set: &ChangeSet, summary: &mut CarriedSummary) {
+    let Some((earlier, now)) = summary
+        .earlier_base
+        .clone()
+        .zip(change_set.base_oid.as_deref())
+        .filter(|(earlier, now)| earlier != now)
+    else {
+        summary.earlier_base = None;
+        return;
+    };
+    summary.base_files_changed = vee_git::paths_between(root, &earlier, now)
+        .ok()
+        .map(|paths| {
+            paths
+                .iter()
+                .filter(|path| !change_set.files.iter().any(|file| &file.path == *path))
+                .count()
+        });
 }
 
 /// The record as a hidden marker, or `None` when it is too large for a comment.
@@ -572,26 +754,42 @@ mod tests {
         }
     }
 
-    fn record(findings: Vec<Finding>) -> CarriedReview {
-        CarriedReview {
-            record: ReviewRecord {
-                schema_version: 1,
-                repository: "acme/app".into(),
-                number: 9,
-                head_oid: "h1".into(),
-                review_id: "r1".into(),
-                config_digest: "c".into(),
-                standards_digest: None,
-                files: BTreeMap::from([
-                    ("a.rs".into(), file("a0", "a1")),
-                    ("b.rs".into(), file("b0", "b1")),
-                ]),
-                findings,
-                approvals: vec![],
-                self_review: None,
-                rounds: Vec::new(),
-            },
+    fn record(findings: Vec<Finding>) -> ReviewRecord {
+        ReviewRecord {
+            schema_version: 1,
+            repository: "acme/app".into(),
+            number: 9,
+            head_oid: "h1".into(),
+            review_id: "r1".into(),
+            config_digest: "c".into(),
+            standards_digest: None,
+            files: BTreeMap::from([
+                ("a.rs".into(), file("a0", "a1")),
+                ("b.rs".into(), file("b0", "b1")),
+            ]),
+            findings,
+            approvals: vec![],
+            self_review: None,
+            rounds: Vec::new(),
+            vee_version: Some(VEE_VERSION.into()),
+            base_oid: None,
+            reviewed_at: None,
         }
+    }
+
+    /// A new Vee may ask the model differently, and a record from before
+    /// this was written does not say which one made it (ADR 0083).
+    #[test]
+    fn a_record_of_another_vee_carries_nothing() {
+        let current = BTreeMap::from([("a.rs".into(), file("a0", "a1"))]);
+        let carried = |version: Option<&str>| {
+            let mut earlier = record(vec![]);
+            earlier.vee_version = version.map(str::to_owned);
+            carry(&earlier, &current, "c", None, &["correctness".into()]).is_some()
+        };
+        assert!(carried(Some(VEE_VERSION)));
+        assert!(!carried(Some("0.0.1")));
+        assert!(!carried(None));
     }
 
     #[test]
@@ -752,7 +950,7 @@ mod tests {
         let current_hunks = change_hunks(Some(&base), Some(&second)).unwrap();
         assert_eq!(earlier_hunks.len(), 2);
         let mut earlier = record(vec![at("a.rs", 5), at("a.rs", 40)]);
-        earlier.record.files = BTreeMap::from([(
+        earlier.files = BTreeMap::from([(
             "a.rs".into(),
             ReviewedFile {
                 base: Some("a0".into()),
@@ -760,7 +958,7 @@ mod tests {
                 hunks: earlier_hunks,
             },
         )]);
-        earlier.record.findings[1].suggestion = Some(vee_core::FindingSuggestion {
+        earlier.findings[1].suggestion = Some(vee_core::FindingSuggestion {
             end_line: 40,
             replacement: "fixed".into(),
         });
@@ -845,7 +1043,7 @@ mod tests {
 
     #[test]
     fn the_record_survives_a_comment_and_a_large_one_is_left_out() {
-        let earlier = record(vec![finding(Some("a.rs"), "correctness")]).record;
+        let earlier = record(vec![finding(Some("a.rs"), "correctness")]);
         let marker = encode(&earlier).unwrap();
         assert!(!marker[RECORD_MARKER.len()..marker.len() - 4].contains("--"));
         let body = format!("**Vee** summary\n\n{marker}\n");
@@ -863,7 +1061,7 @@ mod tests {
         assert_eq!(encode(&large), None);
 
         // Hunks that do not fit are left out before the record is.
-        let mut hunked = record(vec![]).record;
+        let mut hunked = record(vec![]);
         hunked.files.get_mut("a.rs").unwrap().hunks = (0..3000)
             .map(|index| ReviewedHunk {
                 digest: format!("{index:016x}"),

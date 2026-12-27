@@ -142,9 +142,7 @@ pub fn run_provider_task(
         "supplemental_context_files": supplemental_context_files,
     }))
     .map_err(|error| format!("encoding provider task: {error}"))?;
-    let environment = vee_core::resolve_environment_allowlist(&provider.env_allowlist, |name| {
-        crate::vertex_token::operator_env(name)
-    })?;
+    let environment = provider_environment(provider)?;
     let request = ProviderRequest {
         kind: provider.kind,
         executable: provider
@@ -813,6 +811,36 @@ pub(crate) fn is_credential(name: &str) -> bool {
     vee_core::PROVIDER_API_KEYS
         .iter()
         .any(|(key, _)| *key == name)
+}
+
+/// The environment a provider's request carries. A provider called directly
+/// over an API that names a credential and has none set gets no request: the
+/// change would leave the machine only to be refused. A local program has its
+/// own login, so it runs without the credential too.
+pub(crate) fn provider_environment(
+    provider: &vee_core::ProviderConfig,
+) -> Result<Vec<(String, String)>, String> {
+    let environment = vee_core::resolve_environment_allowlist(&provider.env_allowlist, |name| {
+        crate::vertex_token::operator_env(name)
+    })?;
+    if provider.kind == vee_core::ProviderKind::OpenAiCompatible {
+        let named: Vec<&str> = provider
+            .env_allowlist
+            .iter()
+            .map(String::as_str)
+            .filter(|name| is_credential(name))
+            .collect();
+        let set = environment
+            .iter()
+            .any(|(name, value)| is_credential(name) && !value.trim().is_empty());
+        if !named.is_empty() && !set {
+            return Err(format!(
+                "{} is not set; nothing was sent",
+                named.join(" or ")
+            ));
+        }
+    }
+    Ok(environment)
 }
 
 /// Refuses to send the credential `name` to `endpoint` unless the endpoint

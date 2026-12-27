@@ -12,9 +12,16 @@ change configuration and output contracts.
 - A finding that rests on code outside its own line cites it, and Vee looks the line up. When none of the lines it cites is in that version of the file and was shown to the reviewer, the finding stays visible but does not block. The summary, the gate's reasons and the JSON (`held_by_citations`) count and name every such finding ([ADR 0081](docs/adr/0081-a-finding-must-rest-on-code-that-is-there.md)). (#212)
 - The GitHub Action downloads Vee's installer before it runs it, tries up to five times, and says so when the download fails.
 
+- A provider that Vee calls directly over an API (`openai_compatible`) gets no request while the API key it names is not set. Vee used to send the change first and then report the provider's refusal. The reviewer now fails with the variable's name, and no source leaves the machine. A local program such as `claude` or `codex` still runs without the key, on its own login.
+
 ### Additions
 
+- `vee review` and Vee's hooks do not send a changed file again when a saved review covered the same content, before and after the change. A new commit message, a rebase or a new worktree (with `VEE_STORE=main`) no longer costs a new review, also with an API provider. The output says when and by which Vee the change was reviewed, and whether the base has moved since. Another configuration, model or version of Vee is always a new review, and so are `--full` and reviewers that use documentation pages, MCP servers or web search ([ADR 0083](docs/adr/0083-reuse-a-local-review-of-the-same-content.md)).
 - A later review of a pull request says what changed since the last one: how many findings are new, fixed, not raised again and still there. "Fixed" needs a proof Vee checked; a finding that is only gone is "not raised again". The numbers are for reading and change neither the gate nor an approval. `vee ci run --output json` has them as `since_last_review`. Vee's record on the pull request also counts the new findings of each review (ADR 0082). (#169)
+
+### Changes to reviews on pull requests
+
+- A record of another version of Vee carries nothing, so the first review of an open pull request after an update of Vee covers the whole change.
 
 ### Documentation
 

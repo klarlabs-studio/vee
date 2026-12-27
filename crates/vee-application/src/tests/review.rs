@@ -490,6 +490,7 @@ fn legacy_review_without_policy_findings_falls_back_to_display_findings() {
         },
     );
     let review = ReviewResult {
+        vee_version: None,
         carried_fixes: Vec::new(),
         standards_digest: None,
         carried: None,
@@ -4413,4 +4414,23 @@ fn tool_descriptions_follow_exclude_not_include() {
         assert!(!sent.contains("tools/definitions.py"), "{yaml}: {sent}");
         assert!(!sent.contains("plain string"), "{yaml}: {sent}");
     }
+}
+
+/// A saved review is not reused where the answer may have changed outside
+/// the repository (ADR 0083).
+#[test]
+fn a_reviewer_that_looks_outside_the_repository_is_known() {
+    let config = |more: &str| -> vee_core::RepositoryConfig {
+        serde_yaml::from_str(&format!(
+            "version: 1\noffline: false\nproviders:\n  claude: {{ kind: claude_cli, executable: claude }}\nreviewers:\n  plain: {{ provider: claude, instructions_file: r.md }}\n  other: {{ provider: claude, instructions_file: r.md{more} }}\nmcp_servers:\n  docs: {{ command: docs-mcp, tools: [search] }}\n"
+        ))
+        .unwrap()
+    };
+    let asks = |more: &str, selected: &str| {
+        crate::review::asks_outside_sources(&config(more), &[selected.to_owned()])
+    };
+    assert!(!asks("", "other"));
+    assert!(asks(", web_search: true", "other"));
+    assert!(asks(", mcp_servers: [docs]", "other"));
+    assert!(!asks(", web_search: true", "plain"));
 }

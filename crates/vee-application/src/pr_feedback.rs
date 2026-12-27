@@ -628,6 +628,9 @@ mod tests {
                 expires_at_unix: None,
             };
             let record = crate::incremental::ReviewRecord {
+                vee_version: Some(env!("CARGO_PKG_VERSION").into()),
+                base_oid: None,
+                reviewed_at: None,
                 schema_version: 1,
                 repository: "acme/app".into(),
                 number: 1,
