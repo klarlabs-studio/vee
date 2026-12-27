@@ -12379,7 +12379,7 @@ fn a_result_names_every_changed_file_nobody_looked_at() {
     fs::write(
         root.join(".vee.yaml"),
         format!(
-            "version: 1\nreview:\n  include: ['src/**']\n  exclude: ['src/generated/**']\nproviders:\n  fake: {{ kind: cli, executable: {} }}\nreviewers:\n  api: {{ provider: fake, instructions_file: reviewer.md }}\npolicy:\n  required_reviewers: [api]\n",
+            "version: 1\nreview:\n  include: ['src/**']\n  exclude: ['src/generated/**']\nproviders:\n  fake: {{ kind: cli, executable: '{}' }}\nreviewers:\n  api: {{ provider: fake, instructions_file: reviewer.md }}\npolicy:\n  required_reviewers: [api]\n",
             provider.display()
         ),
     )

@@ -95,9 +95,11 @@ reviewers:
       - crates/vee-http/**
       - web/src/**
       - web/e2e/**
-      - web/*.html
-      - web/*.js
-      - web/*.json
+      - web/index.html
+      - web/package.json
+      - web/package-lock.json
+      - web/playwright.config.js
+      - web/vite.config.js
       - docs/**/*.md
       - schemas/**/*.json
       - .github/workflows/*.yml
