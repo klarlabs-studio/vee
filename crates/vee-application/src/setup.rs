@@ -1217,6 +1217,9 @@ pub struct InitReport {
     /// For an existing repository: the configuration to add to use them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security_config: Option<String>,
+    /// What decides the settings that start programs here (alpha.8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_base: Option<String>,
 }
 
 fn repository_config_yaml(scanners: &[crate::security_presets::SecurityScanner]) -> String {
@@ -1239,6 +1242,51 @@ reviewers:\n  {DEFAULT_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    i
 policy:\n  required_reviewers: [{DEFAULT_REVIEWER_ID}]\n  required_verifications: []\n  block_severities: [critical, high]\n  minimum_confidence: 80\n  on_incomplete: block\n\
 {profiles}"
     )
+}
+
+/// What decides this repository's trusted settings, and whether `user`
+/// gained `repositories.<root>.trusted_base: working-tree`.
+fn init_trusted_base(root: &Path, user: &mut serde_yaml::Mapping) -> (String, bool) {
+    use crate::trusted_config::{init_trust, repository_key, InitTrust};
+    let key = repository_key(root);
+    let own = user
+        .get("repositories")
+        .and_then(|repositories| repositories.get(key.as_str()))
+        .and_then(|settings| settings.get("trusted_base"))
+        .cloned();
+    if let Some(setting) = own.or_else(|| user.get("trusted_base").cloned()) {
+        let shown = serde_yaml::to_string(&setting).unwrap_or_default();
+        return (
+            format!("trusted_base: {} (your configuration)", shown.trim()),
+            false,
+        );
+    }
+    match init_trust(root) {
+        InitTrust::DefaultBranch(branch) => (format!("{branch} (origin/HEAD)"), false),
+        InitTrust::Advise(text) => (text, false),
+        InitTrust::WriteBranch(branch) => {
+            let repositories = user
+                .entry("repositories".into())
+                .or_insert_with(|| serde_yaml::Value::Mapping(Default::default()));
+            let Some(repositories) = repositories.as_mapping_mut() else {
+                return (
+                    "repositories in your configuration is not a mapping".into(),
+                    false,
+                );
+            };
+            let mut reference = serde_yaml::Mapping::new();
+            reference.insert("ref".into(), branch.as_str().into());
+            let mut settings = serde_yaml::Mapping::new();
+            settings.insert("trusted_base".into(), serde_yaml::Value::Mapping(reference));
+            repositories.insert(key.as_str().into(), serde_yaml::Value::Mapping(settings));
+            (
+                format!(
+                    "{branch}, for this repository only ({key}): what is committed on {branch} decides what Vee starts here, so .vee.yaml counts once it is committed there"
+                ),
+                true,
+            )
+        }
+    }
 }
 
 fn read_user_providers(path: &Path) -> Result<serde_yaml::Mapping, String> {
@@ -1435,7 +1483,12 @@ pub fn init(
     let instructions = root.join(REVIEWER_INSTRUCTIONS_PATH);
     // An existing repository keeps its own reviewers; only this machine is configured.
     let instructions_created = !repository_exists && !instructions.exists();
-    if provider_status == "written" || request.effort.is_some() {
+    // Which ref may decide what Vee starts here (alpha.8). Written only for
+    // this repository, and only when nothing is set yet.
+    let (trusted_base, trust_written) = init_trusted_base(root, &mut user);
+    if provider_status == "written" || request.effort.is_some() || trust_written {
+        user.entry(serde_yaml::Value::from("version"))
+            .or_insert(serde_yaml::Value::from(1));
         let yaml = serde_yaml::to_string(&serde_yaml::Value::Mapping(user))
             .map_err(|error| InitError::Configuration(error.to_string()))?;
         write_user_config(user_config, &yaml).map_err(InitError::Configuration)?;
@@ -1486,6 +1539,7 @@ pub fn init(
             .then(|| crate::security_presets::snippet(&security_scanners, DEFAULT_REVIEWER_ID))
             .flatten(),
         security_scanners,
+        trusted_base: Some(trusted_base),
     })
 }
 
@@ -1531,6 +1585,10 @@ pub struct ReviewerCheck {
     /// `vee doctor --live`; absent without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<String>,
+    /// The tools the reviewer's session may have, how they are kept to
+    /// that, and how far Vee checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_tools: Option<String>,
 }
 
 /// `doctor-report-v1`
@@ -1556,6 +1614,55 @@ pub struct DoctorReport {
     /// True when the configuration is valid and every required reviewer can run.
     pub ready: bool,
     pub next_steps: Vec<String>,
+}
+
+/// For `vee doctor`: the tools a reviewer's session may have, how they
+/// are kept to that, and how far Vee checks.
+fn session_tools_summary(
+    kind: ProviderKind,
+    web_search: bool,
+    exploration: bool,
+    mcp_servers: &[(String, Vec<String>)],
+) -> Option<String> {
+    let list = |tools: &[String]| {
+        if tools.is_empty() {
+            "none".to_owned()
+        } else {
+            tools.join(", ")
+        }
+    };
+    Some(match kind {
+        ProviderKind::ClaudeCli => {
+            let mut tools: Vec<String> = Vec::new();
+            if exploration {
+                tools.extend(vee_core::EXPLORATION_TOOLS.iter().map(|tool| {
+                    format!("mcp__{}__{tool}", vee_core::EXPLORATION_SERVER_NAME)
+                }));
+            }
+            for (server, listed) in mcp_servers {
+                tools.extend(listed.iter().map(|tool| format!("mcp__{server}__{tool}")));
+            }
+            if web_search {
+                tools.extend(["WebSearch".to_owned(), "WebFetch".to_owned()]);
+            }
+            format!(
+                "allowed: {}; kept to that by --restricted, --disable-slash-commands, --tools, --strict-mcp-config and --allowedTools; checked: the session's start report, before the change is sent, and every call; a tool, connector, plugin, skill or hook of the account stops the review",
+                list(&tools)
+            )
+        }
+        ProviderKind::CodexCli => format!(
+            "allowed: {}; kept to that by --ignore-user-config and --sandbox read-only; checked: every call (Codex does not report what it started with), and any other call fails the review",
+            if web_search { "web_search" } else { "none" }
+        ),
+        ProviderKind::GeminiCli => "allowed: none; kept to that by --allowed-mcp-server-names and -e none; checked: every call (Gemini does not report what it started with), and any call fails the review".into(),
+        ProviderKind::OpenAiCompatible | ProviderKind::OllamaNative | ProviderKind::Bedrock => {
+            "none: Vee builds the request, and only its own answer tool is offered".into()
+        }
+        ProviderKind::AntigravityCli => "not checked: the Antigravity CLI has no switch to keep the account's MCP servers and plugins out of a session, and does not report them; it runs only when your user configuration lists the provider under unchecked_session_tools".into(),
+        ProviderKind::Cli => {
+            "not checked: Vee cannot see what this program offers a model".into()
+        }
+    })
 }
 
 fn kind_name(kind: ProviderKind) -> &'static str {
@@ -1659,6 +1766,24 @@ pub fn doctor(probe: &dyn SystemProbe, root: &Path, user_config: Option<&Path>) 
             return report;
         }
     };
+    // Say what the reviewed tree set that was not trusted, and so not
+    // probed (alpha.8).
+    if !config.trust.untrusted.is_empty() {
+        report.next_steps.push(format!(
+            "{} in this checkout's .vee.yaml {} not trusted and not probed; Vee used the values from {}.",
+            config.trust.untrusted.join(", "),
+            if config.trust.untrusted.len() == 1 { "is" } else { "are" },
+            config.trust.source
+        ));
+    }
+    if let Some(text) = config
+        .trust
+        .missing
+        .as_ref()
+        .and(crate::trusted_config::notice(&config.trust))
+    {
+        report.next_steps.push(text);
+    }
     report.config_valid = true;
     report.offline = config.offline;
     for (reviewer_id, reviewer) in &config.reviewers {
@@ -1671,6 +1796,23 @@ pub fn doctor(probe: &dyn SystemProbe, root: &Path, user_config: Option<&Path>) 
         } else {
             Ok(Some("reviewer is disabled".into()))
         };
+        // A session Vee cannot check runs only when the user's own
+        // configuration allows its provider by name.
+        let outcome = outcome.and_then(|detail| {
+            let pins = crate::operator_pins::OperatorPins::read(
+                |name| std::env::var(name).ok(),
+                user_config,
+            )
+            .unwrap_or_default();
+            match crate::providers::unchecked_session_refusal(
+                &reviewer.provider,
+                provider.kind,
+                &pins,
+            ) {
+                Some(refusal) if reviewer.enabled => Err(refusal),
+                _ => Ok(detail),
+            }
+        });
         let (usable, detail, problem) = match outcome {
             Ok(detail) => (reviewer.enabled, detail, None),
             Err(problem) => (false, None, Some(problem)),
@@ -1689,6 +1831,25 @@ pub fn doctor(probe: &dyn SystemProbe, root: &Path, user_config: Option<&Path>) 
             detail,
             problem,
             live: None,
+            session_tools: session_tools_summary(
+                provider.kind,
+                reviewer.web_search,
+                config.review.exploration.enabled,
+                &reviewer
+                    .mcp_servers
+                    .iter()
+                    .map(|name| {
+                        (
+                            name.clone(),
+                            config
+                                .mcp_servers
+                                .get(name)
+                                .map(|server| server.tools.clone())
+                                .unwrap_or_default(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            ),
         });
     }
     let blocked: Vec<_> = report
@@ -1951,6 +2112,7 @@ mod tests {
             detail: Some("codex-cli 9.9.9".into()),
             problem: None,
             live: None,
+            session_tools: None,
         };
         DoctorReport {
             schema_version: 1,
@@ -2655,6 +2817,161 @@ mod tests {
             vee_core::RepositoryConfig::load(&path)
                 .unwrap_or_else(|error| panic!("{}: {error}", candidate.candidate_id));
         }
+    }
+
+    fn git_in(root: &Path, args: &[&str]) {
+        assert!(std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    }
+
+    /// Without a remote, init trusts the repository's default branch, for
+    /// this repository only, never the working tree; with no commit it
+    /// writes nothing and prints the line to add; with `origin/HEAD` it
+    /// writes nothing; a setting already there stays (alpha.8).
+    /// Doctor says, per reviewer, which tools its session may have, how
+    /// that is enforced and how far Vee checks it.
+    #[test]
+    fn doctor_names_each_reviewers_session_tools_and_how_they_are_checked() {
+        use super::session_tools_summary;
+        let docs = vec![("docs".to_owned(), vec!["search_docs".to_owned()])];
+        let claude = session_tools_summary(ProviderKind::ClaudeCli, true, false, &docs).unwrap();
+        for part in [
+            "WebSearch",
+            "mcp__docs__search_docs",
+            "--strict-mcp-config",
+            "before the change is sent",
+            "every call",
+            "plugin, skill or hook of the account stops",
+        ] {
+            assert!(claude.contains(part), "{part}: {claude}");
+        }
+        let codex = session_tools_summary(ProviderKind::CodexCli, false, false, &[]).unwrap();
+        assert!(
+            codex.contains("none") && codex.contains("every call"),
+            "{codex}"
+        );
+        let gemini = session_tools_summary(ProviderKind::GeminiCli, false, false, &[]).unwrap();
+        assert!(gemini.contains("every call"), "{gemini}");
+        let api = session_tools_summary(ProviderKind::OpenAiCompatible, false, false, &[]).unwrap();
+        assert!(api.contains("none"), "{api}");
+        let agy = session_tools_summary(ProviderKind::AntigravityCli, false, false, &[]).unwrap();
+        assert!(agy.contains("not checked"), "{agy}");
+        let cli = session_tools_summary(ProviderKind::Cli, false, false, &[]).unwrap();
+        assert!(cli.contains("not checked"), "{cli}");
+    }
+
+    #[test]
+    fn init_trusts_the_default_branch_of_a_repository_without_a_remote() {
+        let directory = tempfile::tempdir().unwrap();
+        let local = directory.path().join("local");
+        std::fs::create_dir_all(&local).unwrap();
+        git_in(&local, &["init", "-q", "-b", "main"]);
+        let key = crate::trusted_config::repository_key(&local);
+
+        // No commit yet: nothing written, the line to add is printed.
+        let mut user = serde_yaml::Mapping::new();
+        let (shown, written) = init_trusted_base(&local, &mut user);
+        assert!(!written, "{shown}");
+        assert!(user.is_empty());
+        assert!(shown.contains("trusted_base: { ref: main }"), "{shown}");
+        assert!(shown.contains(&key), "{shown}");
+
+        git_in(
+            &local,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "first",
+            ],
+        );
+        let (shown, written) = init_trusted_base(&local, &mut user);
+        assert!(written, "{shown}");
+        assert_eq!(
+            user["repositories"][key.as_str()]["trusted_base"]["ref"],
+            serde_yaml::Value::from("main")
+        );
+        assert!(
+            user.get("trusted_base").is_none(),
+            "not for every repository"
+        );
+        assert!(!serde_yaml::to_string(&user)
+            .unwrap()
+            .contains("working-tree"));
+        assert!(shown.contains("main") && shown.contains(&key), "{shown}");
+        assert!(shown.contains("once it is committed there"), "{shown}");
+
+        let (shown, written) = init_trusted_base(&local, &mut user);
+        assert!(!written, "kept: {shown}");
+
+        // Two branches, neither main nor master: no clear default.
+        let unclear = directory.path().join("unclear");
+        std::fs::create_dir_all(&unclear).unwrap();
+        git_in(&unclear, &["init", "-q", "-b", "one"]);
+        git_in(
+            &unclear,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "first",
+            ],
+        );
+        git_in(&unclear, &["branch", "two"]);
+        let (shown, written) = init_trusted_base(&unclear, &mut serde_yaml::Mapping::new());
+        assert!(!written, "{shown}");
+
+        let origin = directory.path().join("origin.git");
+        git_in(directory.path(), &["init", "-q", "--bare", "origin.git"]);
+        let cloned = directory.path().join("clone");
+        std::fs::create_dir_all(&cloned).unwrap();
+        git_in(&cloned, &["init", "-q", "-b", "main"]);
+        git_in(
+            &cloned,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git_in(
+            &cloned,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+        );
+        let mut user = serde_yaml::Mapping::new();
+        let (shown, written) = init_trusted_base(&cloned, &mut user);
+        assert!(!written);
+        assert!(shown.contains("origin/main"), "{shown}");
+        assert!(user.is_empty());
+
+        let remote_only = directory.path().join("remote-only");
+        std::fs::create_dir_all(&remote_only).unwrap();
+        git_in(&remote_only, &["init", "-q"]);
+        git_in(
+            &remote_only,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        let (shown, written) = init_trusted_base(&remote_only, &mut serde_yaml::Mapping::new());
+        assert!(!written);
+        assert!(
+            shown.contains("git remote set-head origin --auto"),
+            "{shown}"
+        );
     }
 
     #[test]

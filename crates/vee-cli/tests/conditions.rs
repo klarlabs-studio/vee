@@ -2,6 +2,8 @@
 //! decide whether a person approves; the gate is unaffected (ADR 0035).
 #![cfg(unix)]
 
+mod support;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -9,7 +11,7 @@ fn vee(root: &Path, args: &[&str]) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_vee"))
         .current_dir(root)
         .env("NO_COLOR", "1")
-        .env("VEE_CONFIG", root.join("no-user-config.yaml"))
+        .env("VEE_CONFIG", support::private_user_config())
         .args(args)
         .output()
         .unwrap()

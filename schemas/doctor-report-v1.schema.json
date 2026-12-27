@@ -119,6 +119,10 @@
           "live": {
             "type": "string",
             "description": "What the provider answered to one small real request, with `vee doctor --live`; absent without it."
+          },
+          "session_tools": {
+            "type": "string",
+            "description": "The tools the reviewer's session may have, the arguments that keep it to them, and how far Vee checks: the session's start report and every call, every call only, or not at all."
           }
         }
       }

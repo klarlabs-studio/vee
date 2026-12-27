@@ -2,6 +2,8 @@
 //! comments Vee posts (ADR 0020).
 #![cfg(unix)]
 
+mod support;
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
@@ -10,7 +12,10 @@ use std::sync::{Arc, Mutex};
 
 fn vee() -> std::process::Command {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_vee"));
-    command.env("NO_COLOR", "1").env_remove("VEE_HOSTING_HOSTS");
+    command
+        .env("NO_COLOR", "1")
+        .env("VEE_CONFIG", support::private_user_config())
+        .env_remove("VEE_HOSTING_HOSTS");
     command
 }
 
@@ -3404,7 +3409,19 @@ fn a_claude_code_reviewer_gets_the_teams_mcp_server_and_its_secret_by_name() {
     std::fs::write(
         &provider,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.0 (Claude Code)'; exit 0; fi\nprintf '%s\\n' \"$@\" > '{}'\nenv > '{}'\ncat > '{}'\nprintf '%s' '{{\"type\":\"result\",\"is_error\":false,\"structured_output\":{{\"schema_version\":1,\"findings\":[]}}}}'\n",
+            r#"#!/bin/sh
+if [ "$1" = --version ]; then echo '2.1.0 (Claude Code)'; exit 0; fi
+printf '%s\n' "$@" > '{}'
+env > '{}'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> '{}'
+  case "$line" in
+    *'"mcp_status"'*) echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"vee-mcp-status","response":{{"mcpServers":[{{"name":"docs","status":"connected"}}]}}}}}}' ;;
+    *) echo '{{"type":"system","subtype":"init","session_id":"s","output_style":"default","tools":["StructuredOutput","mcp__docs__search_docs"],"mcp_servers":[{{"name":"docs","status":"connected"}}],"plugins":[],"skills":[],"slash_commands":[],"agents":[]}}'
+       echo '{{"type":"result","is_error":false,"structured_output":{{"schema_version":1,"findings":[]}}}}' ;;
+  esac
+done
+"#,
             args_log.display(),
             env_log.display(),
             prompt_log.display()

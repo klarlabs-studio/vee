@@ -7,6 +7,35 @@
   "required": ["version"],
   "properties": {
     "version": { "const": 1 },
+    "unchecked_session_tools": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Providers whose review sessions Vee cannot check (Antigravity) that may run anyway, by provider ID. Read only from this file, never from a repository."
+    },
+    "trusted_base": {
+      "description": "Which ref's committed .vee.yaml may set what Vee starts, where it sends tokens, which variables it passes and which tools a session has: a ref, a ref pinned to its remote's URL, or working-tree to vouch for the checkout (not accepted by vee ci, vee hosting webhook-serve or vee mcp serve).",
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ref"],
+          "properties": {
+            "ref": { "type": "string", "minLength": 1 },
+            "remote_url": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    },
+    "repositories": {
+      "description": "Settings for one repository, keyed by the canonical path of its root.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "trusted_base": { "$ref": "#/properties/trusted_base" } }
+      }
+    },
     "providers": {
       "type": "object",
       "additionalProperties": { "$ref": "#/$defs/provider" }

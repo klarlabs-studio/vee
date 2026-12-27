@@ -186,6 +186,7 @@ fn analyzer_results_on_changed_lines_block_and_can_be_waived() {
 /// evaluates on the changed lines.
 #[test]
 fn analytics_reports_analyzer_findings_on_changed_lines() {
+    support::isolate_process_environment();
     let (_fixture, root) = repository(reporting_analyzer);
     let (code, run) = vee(&root, &["verify", "--profile", "lint", "--working-tree"]);
     assert_eq!(code, Some(1), "the analyzer exited 1: {run:#}");

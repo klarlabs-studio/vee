@@ -20,6 +20,7 @@ RUN cargo build --release --locked --bin vee
 # Vee runs Git at runtime; certificates are needed for hosting and provider APIs.
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 LABEL org.opencontainers.image.authors="klarlabs-studio" \
+      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.source="https://github.com/klarlabs-studio/vee"
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends git ca-certificates \

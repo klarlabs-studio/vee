@@ -11,14 +11,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-fn vee() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_vee"));
-    command
-        .env("NO_COLOR", "1")
-        .env_remove("VEE_STORE")
-        .env_remove("VEE_AGENT_REVIEW");
-    command
-}
+mod support;
+use support::vee;
 
 struct Fixture {
     _dir: tempfile::TempDir,

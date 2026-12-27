@@ -1,12 +1,17 @@
 //! `vee steward` end to end, with a fake reviewer model (ADR 0042).
 #![cfg(unix)]
 
+mod support;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 fn vee() -> std::process::Command {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_vee"));
-    command.env("NO_COLOR", "1").env_remove("VEE_HOSTING_HOSTS");
+    command
+        .env("NO_COLOR", "1")
+        .env("VEE_CONFIG", support::private_user_config())
+        .env_remove("VEE_HOSTING_HOSTS");
     command
 }
 

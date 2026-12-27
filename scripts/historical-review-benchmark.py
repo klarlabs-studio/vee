@@ -148,6 +148,25 @@ def install_trusted_config(worktree: Path, config_bytes: bytes, trusted_files: l
     with os.fdopen(descriptor, "wb") as trusted_config:
         trusted_config.write(config_bytes)
     install_trusted_files(worktree, trusted_files)
+    TRUSTED_CONFIGS[worktree] = commit_config(worktree, config_bytes)
+
+
+# The commit that holds the operator's configuration, by worktree. Taken when it
+# is installed: a verification may change the file in the worktree afterwards.
+TRUSTED_CONFIGS: dict[Path, str] = {}
+
+
+def commit_config(worktree: Path, config_bytes: bytes) -> str:
+    """A commit, on no branch, with nothing but the operator's `.vee.yaml`.
+
+    Vee takes the settings that start programs from a commit named in
+    VEE_TRUSTED_BASE, never from the checkout. Its ID is the same every time.
+    """
+    blob = git(worktree, "hash-object", "-w", "--no-filters", "--stdin", stdin=config_bytes)
+    tree = git(worktree, "mktree", stdin=f"100644 blob {blob}\t.vee.yaml\n".encode())
+    person = "Vee benchmark <vee@example.invalid> 0 +0000"
+    commit = f"tree {tree}\nauthor {person}\ncommitter {person}\n\nbenchmark configuration\n"
+    return git(worktree, "hash-object", "-w", "-t", "commit", "--stdin", stdin=commit.encode())
 
 
 def run(command: list[str], cwd: Path, timeout: int) -> subprocess.CompletedProcess[str]:
@@ -157,6 +176,9 @@ def run(command: list[str], cwd: Path, timeout: int) -> subprocess.CompletedProc
     # Each case reviews in a disposable worktree whose store must stay there,
     # never in the corpus repository's (#165).
     env.pop("VEE_STORE", None)
+    env.pop("VEE_TRUSTED_BASE", None)
+    if cwd in TRUSTED_CONFIGS:
+        env["VEE_TRUSTED_BASE"] = TRUSTED_CONFIGS[cwd]
     env["GIT_LFS_SKIP_SMUDGE"] = "1"
     return subprocess.run(command, cwd=cwd, env=env, text=True, capture_output=True,
                           timeout=timeout, check=False)
@@ -173,17 +195,17 @@ def diff_new_lines(repo: Path, parent: str, commit: str, path: str) -> set[int]:
     return lines
 
 
-def git(repo: Path, *args: str, timeout: int = 60) -> str:
+def git(repo: Path, *args: str, timeout: int = 60, stdin: bytes | None = None) -> str:
     env = os.environ.copy()
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_LFS_SKIP_SMUDGE"] = "1"
     for key in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_EXTERNAL_DIFF"):
         env.pop(key, None)
-    result = subprocess.run(["git", *args], cwd=repo, env=env, text=True, capture_output=True, timeout=timeout, check=False)
+    result = subprocess.run(["git", *args], cwd=repo, env=env, input=stdin, capture_output=True, timeout=timeout, check=False)
     if result.returncode:
-        raise RuntimeError(result.stderr.strip() or f"git {' '.join(args)} failed")
-    return result.stdout.strip()
+        raise RuntimeError(result.stderr.decode(errors="replace").strip() or f"git {' '.join(args)} failed")
+    return result.stdout.decode().replace("\r\n", "\n").strip()
 
 
 def safe_relative(root: Path, value: str, label: str) -> Path:

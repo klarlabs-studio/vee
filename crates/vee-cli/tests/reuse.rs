@@ -26,7 +26,11 @@ impl Fixture {
         };
         let root = fixture.root();
         fs::create_dir(&root).unwrap();
-        fs::write(fixture.path("user-config.yaml"), "version: 1\n").unwrap();
+        fs::write(
+            fixture.path("user-config.yaml"),
+            "version: 1\ntrusted_base: working-tree\n",
+        )
+        .unwrap();
         let provider = fixture.path("provider");
         fs::write(
             &provider,

@@ -1261,6 +1261,64 @@ mod tests {
         assert_eq!(shell.status(), StatusCode::OK);
     }
 
+    /// Stands for a clone of a hosted repository: the repository at `root`
+    /// becomes its own `origin`, with `origin/HEAD` on `main`, so its
+    /// committed `.vee.yaml` is the trusted source. Programs and prices come
+    /// only from a trusted ref; the test after this one shows the same
+    /// configuration refused without it.
+    fn trust_committed_config(root: &std::path::Path) {
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args([
+                    "-c",
+                    "user.name=Vee test",
+                    "-c",
+                    "user.email=vee@example.invalid",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        };
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "configuration"]);
+        git(&["branch", "-M", "main"]);
+        git(&["remote", "add", "origin", "."]);
+        git(&["fetch", "-q", "origin"]);
+        git(&["remote", "set-head", "origin", "main"]);
+    }
+
+    #[test]
+    fn without_a_trusted_source_the_repositorys_programs_are_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        assert!(std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(root.join("reviewer.md"), "Review.\n").unwrap();
+        std::fs::write(
+            root.join(".vee.yaml"),
+            "version: 1\nproviders:\n  p: { kind: cli, executable: true }\nreviewers:\n  correctness: { provider: p, instructions_file: reviewer.md }\n",
+        )
+        .unwrap();
+        let error = operations::repository_config_view(&Workspace::new(
+            root.to_owned(),
+            Arc::new(SqliteRepositoryStores),
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("providers.p"), "{error}");
+        assert!(error.contains("not trusted"), "{error}");
+    }
+
     #[tokio::test]
     async fn the_config_editor_cannot_change_which_programs_vee_runs() {
         let directory = tempfile::tempdir().unwrap();
@@ -1277,6 +1335,7 @@ mod tests {
             "version: 1\nproviders:\n  p: { kind: cli, executable: true }\nreviewers:\n  correctness: { provider: p, instructions_file: reviewer.md }\n",
         )
         .unwrap();
+        trust_committed_config(root);
         let address: SocketAddr = "127.0.0.1:7878".parse().unwrap();
         let app = router(root.to_owned(), address);
         let current = operations::repository_config_view(&Workspace::new(
@@ -1670,6 +1729,7 @@ mod tests {
             "version: 1\nproviders:\n  claude:\n    kind: claude_cli\n    executable: claude\n    model: model-a\n    pricing:\n      model-a:\n        input_usd_per_million: 2\n        output_usd_per_million: 10\n",
         )
         .unwrap();
+        trust_committed_config(directory.path());
         let mut store = open_store(directory.path()).unwrap();
         let finding = vee_core::Finding {
             known: None,
@@ -1756,6 +1816,7 @@ mod tests {
                     detail: None,
                     samples: Vec::new(),
                     input_parts: None,
+                    session_tools: None,
                     reviewer_id: "security".into(),
                     provider_id: "claude".into(),
                     provider_kind: vee_core::ProviderKind::ClaudeCli,
@@ -1782,6 +1843,7 @@ mod tests {
                     status: "completed".into(),
                     duration_ms: None,
                     usage: None,
+                    session_tools: None,
                 },
             ],
             reviewer_arbitration: Vec::new(),
@@ -2127,6 +2189,7 @@ mod tests {
                 status: "completed".into(),
                 duration_ms: None,
                 usage: None,
+                session_tools: None,
             })
             .collect()
     }

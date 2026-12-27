@@ -620,7 +620,10 @@ fn a_fork_review_refuses_a_head_checkout_and_a_base_that_runs_programs() {
     let output = run_fork_review(&fork, address);
     assert_eq!(output.status.code(), Some(3));
     assert!(
-        String::from_utf8_lossy(&output.stdout).contains("must be exactly the pull request's base")
+        String::from_utf8_lossy(&output.stdout).contains("must be exactly the pull request's base"),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
     assert!(!fork.marker.exists());
 

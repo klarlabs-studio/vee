@@ -97,7 +97,7 @@ impl Machine {
         std::fs::write(
             config.join("config.yaml"),
             format!(
-                "version: 1\nproviders:\n  default: {{ kind: cli, executable: {} }}\n",
+                "version: 1\ntrusted_base: {{ ref: main }}\nproviders:\n  default: {{ kind: cli, executable: {} }}\n",
                 reviewer.display()
             ),
         )

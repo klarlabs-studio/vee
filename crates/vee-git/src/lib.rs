@@ -172,8 +172,18 @@ pub fn hook_path(path: &Path, name: &str) -> Result<PathBuf, String> {
     {
         return Err(format!("{name:?} is not a Git hook name"));
     }
-    let output = git(path, &["rev-parse", "--git-path", &format!("hooks/{name}")])?;
-    let relative = String::from_utf8(output).map_err(|error| error.to_string())?;
+    // Not hardened: this asks where the checkout's own `core.hooksPath`
+    // points, and `rev-parse` starts no program.
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["rev-parse", "--git-path", &format!("hooks/{name}")])
+        .output()
+        .map_err(git_spawn_error)?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+    }
+    let relative = String::from_utf8(output.stdout).map_err(|error| error.to_string())?;
     let relative = Path::new(relative.trim_end_matches(['\r', '\n']));
     Ok(if relative.is_absolute() {
         relative.to_path_buf()
@@ -399,9 +409,7 @@ pub fn read_tree_file(
 ) -> Result<Option<Vec<u8>>, String> {
     validate_relative_path(relative)?;
     let spec = format!("{treeish}:{}", relative.to_string_lossy());
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let output = hardened_git(root)
         .args(["show", spec.as_str()])
         .output()
         .map_err(git_spawn_error)?;
@@ -421,12 +429,11 @@ pub fn changed_new_lines(
     relative: &Path,
 ) -> Result<std::collections::BTreeSet<u32>, String> {
     validate_relative_path(relative)?;
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let output = hardened_git(root)
         .args([
             "diff",
             "--no-ext-diff",
+            "--no-textconv",
             "--no-renames",
             "--no-color",
             "-U0",
@@ -478,9 +485,7 @@ pub fn submodule_pointer(oid: &str) -> String {
 fn gitlink_oid(root: &Path, treeish: &str, relative: &Path) -> Result<Option<String>, String> {
     validate_revision(treeish)?;
     let path = relative.to_string_lossy();
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let output = hardened_git(root)
         .args(["ls-tree", "-z", "--full-tree", treeish, "--", path.as_ref()])
         .output()
         .map_err(git_spawn_error)?;
@@ -535,9 +540,7 @@ fn list_tree(
         arguments.push("-r");
     }
     arguments.extend([treeish, "--", spec.as_str()]);
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let output = hardened_git(root)
         .args(&arguments)
         .output()
         .map_err(git_spawn_error)?;
@@ -671,10 +674,8 @@ pub fn grep_tree(
         return Err("search pattern must be one non-empty line".into());
     }
     let per_file = per_file.max(1).to_string();
-    let mut command = Command::new("git");
+    let mut command = hardened_git(root);
     command
-        .arg("-C")
-        .arg(root)
         .args([
             "grep",
             "--null",
@@ -795,9 +796,7 @@ pub fn read_snapshot_files(
 /// missing or not a blob.
 fn cat_file_batch(root: &Path, specs: &[String]) -> Result<Vec<Option<Vec<u8>>>, String> {
     use std::io::{BufRead, Read, Write};
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let mut child = hardened_git(root)
         .args(["cat-file", "--batch"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -1329,9 +1328,7 @@ pub fn read_captured_file(
         read_tree_file(root, oid, relative)
     } else if scope == "staged" {
         let path = format!(":{}", relative.to_string_lossy());
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(root)
+        let output = hardened_git(root)
             .args(["show", path.as_str()])
             .output()
             .map_err(git_spawn_error)?;
@@ -1449,9 +1446,7 @@ fn git_spawn_error(error: std::io::Error) -> String {
 }
 
 fn git(path: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(path)
+    let output = hardened_git(path)
         .args(args)
         .output()
         .map_err(git_spawn_error)?;
@@ -1589,9 +1584,7 @@ fn read_consistent_file_with(path: &Path, between_reads: impl FnOnce()) -> Resul
 pub fn snapshot_index_files(root: &Path, paths: &[PathBuf]) -> Result<Vec<SnapshotFile>, String> {
     use std::path::Component;
     let index_tree_before = git_index_tree(root)?;
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let output = hardened_git(root)
         .args(["ls-files", "--stage", "-z"])
         .output()
         .map_err(|error| format!("running git ls-files: {error}"))?;
@@ -1658,9 +1651,7 @@ pub fn snapshot_index_files(root: &Path, paths: &[PathBuf]) -> Result<Vec<Snapsh
                 status: "submodule".into(),
             }),
             Some((mode, oid, _)) => {
-                let blob = std::process::Command::new("git")
-                    .arg("-C")
-                    .arg(root)
+                let blob = hardened_git(root)
                     .args(["cat-file", "blob", oid])
                     .output()
                     .map_err(|error| format!("reading index blob: {error}"))?;
@@ -1692,9 +1683,7 @@ pub fn snapshot_index_files(root: &Path, paths: &[PathBuf]) -> Result<Vec<Snapsh
 }
 
 fn git_index_tree(root: &Path) -> Result<String, String> {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let output = hardened_git(root)
         .args(["write-tree"])
         .output()
         .map_err(|error| format!("running git write-tree: {error}"))?;
@@ -1704,8 +1693,149 @@ fn git_index_tree(root: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+/// `git -C root`, with nothing in the checkout's own configuration that
+/// could start a program through Vee's git calls: no fsmonitor, no hooks, and
+/// the clean, smudge and process filters this repository's configuration
+/// defines (includes and `config.worktree` too) blanked. Filters from the
+/// user's global and system configuration, such as Git LFS installed the
+/// usual way, stay.
+pub fn hardened_git(root: &Path) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(root).args([
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ]);
+    // Through GIT_CONFIG_COUNT, not `-c`: `-c` splits at the first `=`, so
+    // `filter.a=b.clean=` would set `filter.a` and blank nothing. Appended
+    // after any entries the environment already holds.
+    let mut index: usize = std::env::var("GIT_CONFIG_COUNT")
+        .ok()
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0);
+    for driver in local_filter_drivers(root) {
+        for (key, value) in [
+            ("clean", ""),
+            ("smudge", ""),
+            ("process", ""),
+            ("required", "false"),
+        ] {
+            command
+                .env(
+                    format!("GIT_CONFIG_KEY_{index}"),
+                    format!("filter.{driver}.{key}"),
+                )
+                .env(format!("GIT_CONFIG_VALUE_{index}"), value);
+            index += 1;
+        }
+    }
+    if index > 0 {
+        command.env("GIT_CONFIG_COUNT", index.to_string());
+    }
+    command
+}
+
+/// The filter drivers the repository's own configuration names, cached per
+/// repository for the process.
+fn local_filter_drivers(root: &Path) -> Vec<String> {
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<BTreeMap<std::path::PathBuf, Vec<String>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(BTreeMap::new()));
+    if let Some(drivers) = cache
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(root)
+    {
+        return drivers.clone();
+    }
+    let mut drivers = std::collections::BTreeSet::new();
+    for scope in ["--local", "--worktree"] {
+        let Ok(output) = Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "config",
+                scope,
+                "--includes",
+                "--null",
+                "--name-only",
+                "--get-regexp",
+                r"^filter\..*\.(clean|smudge|process|required)$",
+            ])
+            .output()
+        else {
+            continue;
+        };
+        for name in String::from_utf8_lossy(&output.stdout)
+            .split('\0')
+            .filter(|name| !name.is_empty())
+        {
+            if let Some(driver) = name
+                .strip_prefix("filter.")
+                .and_then(|rest| rest.rsplit_once('.'))
+                .map(|(driver, _)| driver.to_owned())
+            {
+                drivers.insert(driver);
+            }
+        }
+    }
+    let drivers: Vec<String> = drivers.into_iter().collect();
+    cache
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(root.to_path_buf(), drivers.clone());
+    drivers
+}
 #[cfg(test)]
 mod tests {
+
+    /// A filter driver whose name holds `=` is blanked too: `-c` would
+    /// split `filter.a=b.clean=` at the first `=` and blank nothing.
+    #[cfg(unix)]
+    #[test]
+    fn hardened_git_blanks_a_filter_whose_name_holds_an_equals_sign() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let marker = directory.path().join("ran");
+        let git = |args: &[&str]| {
+            assert!(std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        };
+        git(&["init", "-q"]);
+        let clean = format!("touch '{}'; cat", marker.display());
+        git(&["config", "filter.a=b.clean", &clean]);
+        std::fs::write(root.join(".gitattributes"), "f filter=a=b\n").unwrap();
+        std::fs::write(root.join("f"), "content\n").unwrap();
+        let hash = |mut command: std::process::Command| {
+            assert!(command
+                .args(["hash-object", "--path=f", "f"])
+                .output()
+                .unwrap()
+                .status
+                .success());
+        };
+        // The filter is real: plain git runs it.
+        let mut plain = std::process::Command::new("git");
+        plain.arg("-C").arg(root);
+        hash(plain);
+        assert!(marker.exists(), "the fixture's filter did not run");
+        std::fs::remove_file(&marker).unwrap();
+
+        hash(super::hardened_git(root));
+        assert!(
+            !marker.exists(),
+            "the local filter ran through hardened_git"
+        );
+    }
 
     #[test]
     fn commit_paths_lists_each_commit_newest_first() {

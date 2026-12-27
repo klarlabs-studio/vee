@@ -84,6 +84,12 @@ pub fn run_provider_task(
             reviewer.provider
         ));
     }
+    if provider.kind == vee_core::ProviderKind::AntigravityCli {
+        let pins = OperatorPins::current_outside(root)?;
+        if let Some(refusal) = unchecked_session_refusal(&reviewer.provider, provider.kind, &pins) {
+            return Err(refusal);
+        }
+    }
     if matches!(
         provider.kind,
         vee_core::ProviderKind::OpenAiCompatible
@@ -163,6 +169,8 @@ pub fn run_provider_task(
         exploration: None,
         web_search: false,
         mcp_servers: Vec::new(),
+        // Checked above for an Antigravity provider.
+        unchecked_session_allowed: true,
     };
     let result = provider_adapter.execute(&request, None)?;
     if result.exit_code != Some(0) {
@@ -767,10 +775,23 @@ fn execute_cli_adapter(
                 execute_checked(&sampled, cancellation)
             }
             None => execute_checked(request, cancellation),
-        },
+        }
+        .map(|mut result| {
+            result.session_tools = Some(not_checked());
+            result
+        }),
         vee_core::ProviderKind::CodexCli => execute_codex_cli(request, cancellation),
         vee_core::ProviderKind::GeminiCli => execute_gemini_cli(request, cancellation),
-        vee_core::ProviderKind::AntigravityCli => execute_antigravity_cli(request, cancellation),
+        // Refused here too, so a caller that skipped the check against the
+        // user's configuration cannot start such a session.
+        vee_core::ProviderKind::AntigravityCli if !request.unchecked_session_allowed => Err(
+            "an Antigravity session runs only when your user configuration lists its provider under unchecked_session_tools; this request was not checked against it, so nothing was started".into(),
+        ),
+        vee_core::ProviderKind::AntigravityCli => execute_antigravity_cli(request, cancellation)
+            .map(|mut result| {
+                result.session_tools = Some(not_checked());
+                result
+            }),
         vee_core::ProviderKind::ClaudeCli => execute_claude_cli(request, cancellation),
         vee_core::ProviderKind::OpenAiCompatible => execute_openai_compatible_for(
             request,
@@ -1269,6 +1290,7 @@ fn execute_openai_compatible_for(
             stderr: Vec::new(),
             exit_code: Some(0),
             usage,
+            session_tools: None,
         })
     })?;
     result.stdout = answer_without_added_nulls(result.stdout, &written);
@@ -1393,6 +1415,7 @@ pub(crate) fn execute_ollama_native(
             stderr: Vec::new(),
             exit_code: Some(0),
             usage: output.usage,
+            session_tools: None,
         });
     }
     let messages = vec![
@@ -1405,6 +1428,7 @@ pub(crate) fn execute_ollama_native(
         stderr: Vec::new(),
         exit_code: Some(0),
         usage,
+        session_tools: None,
     })
 }
 
@@ -1718,6 +1742,7 @@ fn bedrock_result(bytes: &[u8], limit: usize) -> Result<ProviderResult, String> 
         stderr: Vec::new(),
         exit_code: Some(0),
         usage,
+        session_tools: None,
     })
 }
 
@@ -1845,17 +1870,29 @@ pub(crate) fn claude_cli_invocation(
     }
     let schema = serde_json::to_string(&schema).map_err(|error| error.to_string())?;
     let mut args = vec![
+        // No settings of the account: no hooks, environment, plugins,
+        // CLAUDE.md, memory or output style. No skills and commands either.
         "--restricted".into(),
+        "--disable-slash-commands".into(),
+        // No transcript: it would hold the change.
         "--no-session-persistence".into(),
-        // The review session loads the user's plugins, and a plugin's Stop hook
-        // may itself run `vee` (`vee hooks run agent-stop`): no hooks run here.
+        // A second lock on hooks: one may itself run `vee`, or keep what the
+        // session is sent.
         "--settings".into(),
         CLAUDE_REVIEW_SETTINGS.into(),
         "--permission-mode".into(),
         "plan".into(),
         "--print".into(),
+        // The event stream, not one envelope: its start report and its tool
+        // calls let Vee check the session's tools (see `claude_session`).
         "--output-format".into(),
-        "json".into(),
+        "stream-json".into(),
+        "--verbose".into(),
+        // Hooks that run in spite of all this are reported.
+        "--include-hook-events".into(),
+        // The input stays open: a start check first, then the review.
+        "--input-format".into(),
+        "stream-json".into(),
         "--json-schema".into(),
         schema,
     ];
@@ -1874,14 +1911,14 @@ pub(crate) fn claude_cli_invocation(
     ));
     // The prompt carries the whole review payload. As an argument it hits the
     // OS limit (128 KiB per argument on Linux, 1 MiB in total on macOS);
-    // `claude --print` reads it from stdin instead.
+    // `claude --print` reads it from stdin instead, as `prompt_message`.
     Ok(ProviderRequest {
         kind: vee_core::ProviderKind::Cli,
         executable: request.executable.clone(),
         args,
         model: None,
         working_directory: request.working_directory.clone(),
-        stdin: prompt.into_bytes(),
+        stdin: claude_user_message(&prompt),
         timeout_seconds: request.timeout_seconds,
         output_limit_bytes: request.output_limit_bytes,
         context_window_tokens: request.context_window_tokens,
@@ -1892,6 +1929,7 @@ pub(crate) fn claude_cli_invocation(
         exploration: None,
         web_search: false,
         mcp_servers: Vec::new(),
+        unchecked_session_allowed: false,
     })
 }
 
@@ -1902,51 +1940,504 @@ pub(crate) fn execute_claude_cli(
     let input: serde_json::Value = serde_json::from_slice(&request.stdin)
         .map_err(|error| format!("parsing Claude provider request: {error}"))?;
     let prompt = claude_cli_prompt(request, &input)?;
-    let claude_request = claude_cli_invocation(request, &input, prompt)?;
-    let mut result = vee_process::execute_provider_reporting_exit(&claude_request, cancellation)?;
-    // On failure the CLI still prints its JSON envelope, whose `result` says
+    let mut claude_request = claude_cli_invocation(request, &input, prompt)?;
+    let review = std::mem::replace(
+        &mut claude_request.stdin,
+        claude_user_message(CLAUDE_START_CHECK),
+    );
+    let mut conversation = ClaudeConversation {
+        session: ClaudeSession::default(),
+        stage: ClaudeStage::StartCheck,
+        review,
+        web_search: request.web_search,
+        exploration: request.exploration.as_ref(),
+        mcp_servers: &request.mcp_servers,
+    };
+    let mut result =
+        vee_process::execute_provider_in_turns(&claude_request, cancellation, &mut |line| {
+            conversation.line(line)
+        })
+        .map_err(|error| conversation.explain(error))?;
+    // On failure the CLI still prints its result event, whose `result` says
     // why; keep that rather than only the exit status.
-    let envelope: Option<serde_json::Value> = serde_json::from_slice(&result.stdout).ok();
-    if let Some(reason) = envelope.as_ref().and_then(claude_error_reason) {
-        return Err(format!("Claude CLI returned an error: {reason}"));
+    if let Some(reason) = conversation
+        .session
+        .results
+        .last()
+        .and_then(claude_error_reason)
+    {
+        return Err(conversation.explain(format!("Claude CLI returned an error: {reason}")));
     }
     if result.exit_code != Some(0) {
-        return Err(exit_failure(result, &claude_request.environment));
+        return Err(conversation.explain(exit_failure(result, &claude_request.environment)));
     }
-    let envelope = envelope.ok_or_else(|| "parsing Claude JSON output: not JSON".to_string())?;
-    let structured = envelope
+    if conversation.stage != ClaudeStage::Review {
+        return Err(
+            conversation.explain("the Claude CLI ended before Vee could check its session".into())
+        );
+    }
+    let session_tools = conversation.check()?;
+    // One start report for each message: without the second, nothing says
+    // what the session had when it got the change.
+    if conversation.session.inits.len() < 2 {
+        return Err("the Claude CLI session printed no start report for the review, so Vee cannot check its tools; nothing from it is used".into());
+    }
+    let results = std::mem::take(&mut conversation.session.results);
+    if results.len() != 2 {
+        return Err(format!(
+            "the Claude CLI session gave {} answers instead of two; nothing from it is used",
+            results.len()
+        ));
+    }
+    let structured = results[1]
         .get("structured_output")
         .ok_or_else(|| "Claude CLI JSON output has no structured_output".to_string())?;
     result.stdout = serde_json::to_vec(structured).map_err(|error| error.to_string())?;
-    result.usage = envelope.get("usage").and_then(|usage| {
-        let field = |name: &str| usage.get(name).and_then(serde_json::Value::as_u64);
+    result.session_tools = Some(session_tools);
+    result.usage = claude_usage(&results);
+    Ok(result)
+}
+
+/// The tokens of a session's answers together: each result event counts only
+/// its own message, and the start check is paid for too.
+fn claude_usage(results: &[serde_json::Value]) -> Option<vee_core::ProviderUsage> {
+    let sum = |names: &[&str]| -> Option<u64> {
+        results
+            .iter()
+            .filter_map(|result| result.get("usage"))
+            .flat_map(|usage| {
+                names
+                    .iter()
+                    .filter_map(|name| usage.get(*name).and_then(serde_json::Value::as_u64))
+            })
+            .fold(None, |sum: Option<u64>, value| {
+                Some(sum.unwrap_or(0).saturating_add(value))
+            })
+    };
+    let usage = vee_core::ProviderUsage {
         // Claude Code counts in `input_tokens` only the input that was
         // neither read from nor written to the prompt cache; the whole input
         // adds both (#167), as other adapters report it.
-        let cache_read = field("cache_read_input_tokens");
-        let cache_creation = field("cache_creation_input_tokens");
-        let input_tokens = match (field("input_tokens"), cache_read, cache_creation) {
-            (None, None, None) => None,
-            (uncached, read, creation) => Some(
-                uncached
-                    .unwrap_or(0)
-                    .saturating_add(read.unwrap_or(0))
-                    .saturating_add(creation.unwrap_or(0)),
-            ),
-        };
-        let usage = vee_core::ProviderUsage {
-            input_tokens,
-            output_tokens: field("output_tokens"),
-            total_tokens: field("total_tokens"),
-            cached_input_tokens: cache_read,
-            tool_calls: None,
-        };
-        (usage.input_tokens.is_some()
-            || usage.output_tokens.is_some()
-            || usage.total_tokens.is_some())
+        input_tokens: sum(&[
+            "input_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
+        ]),
+        output_tokens: sum(&["output_tokens"]),
+        total_tokens: sum(&["total_tokens"]),
+        cached_input_tokens: sum(&["cache_read_input_tokens"]),
+        tool_calls: None,
+    };
+    (usage.input_tokens.is_some() || usage.output_tokens.is_some() || usage.total_tokens.is_some())
         .then_some(usage)
+}
+
+/// The first message of every Claude review session. It holds nothing of the
+/// repository, so that the session can be checked before anything of it is
+/// sent.
+pub(crate) const CLAUDE_START_CHECK: &str =
+    "This is a start check. There is nothing to review. Answer with no findings.";
+
+/// One message of the user, as `--input-format stream-json` reads it.
+fn claude_user_message(text: &str) -> Vec<u8> {
+    let mut message = serde_json::json!({
+        "type": "user",
+        "message": { "role": "user", "content": text },
+    })
+    .to_string()
+    .into_bytes();
+    message.push(b'\n');
+    message
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClaudeStage {
+    /// The start check was sent; its answer is awaited.
+    StartCheck,
+    /// The session passed; its MCP servers are asked for once more.
+    Servers,
+    /// The review was sent.
+    Review,
+}
+
+/// One session of one Claude process: the start check, Vee's look at what the
+/// session has loaded, and only then the review.
+struct ClaudeConversation<'a> {
+    session: ClaudeSession,
+    stage: ClaudeStage,
+    review: Vec<u8>,
+    web_search: bool,
+    exploration: Option<&'a vee_core::ExplorationLaunch>,
+    mcp_servers: &'a [vee_core::McpLaunch],
+}
+
+impl ClaudeConversation<'_> {
+    fn check(&self) -> Result<vee_core::SessionTools, String> {
+        self.session
+            .check(self.web_search, self.exploration, self.mcp_servers)
+    }
+
+    /// Says that the change stayed here, where that is so.
+    fn explain(&self, error: String) -> String {
+        if self.stage == ClaudeStage::Review {
+            error
+        } else {
+            format!("the change was not sent: {error}")
+        }
+    }
+
+    fn line(&mut self, line: &str) -> Result<vee_process::Turn, String> {
+        use vee_process::Turn;
+        let Some(event) = self.session.event(line) else {
+            return if self.session.unreadable {
+                self.check().map(|_| Turn::Wait)
+            } else {
+                Ok(Turn::Wait)
+            };
+        };
+        let text = |pointer: &str| event.pointer(pointer).and_then(serde_json::Value::as_str);
+        // Refuse at the first sign, not only with the answer.
+        if text("/type") == Some("system") {
+            // A hook may run before the start report is there.
+            if !self.session.hooks.is_empty() {
+                return Err(claude_refusal(&self.session.hooks));
+            }
+            if text("/subtype") == Some("init") {
+                self.check()?;
+            }
+        }
+        match self.stage {
+            ClaudeStage::StartCheck if text("/type") == Some("result") => {
+                if let Some(reason) = claude_error_reason(&event) {
+                    return Err(format!("Claude CLI returned an error: {reason}"));
+                }
+                self.check()?;
+                self.stage = ClaudeStage::Servers;
+                let mut question = serde_json::json!({
+                    "type": "control_request",
+                    "request_id": CLAUDE_SERVERS_QUESTION,
+                    "request": { "subtype": "mcp_status" },
+                })
+                .to_string()
+                .into_bytes();
+                question.push(b'\n');
+                Ok(Turn::Send(question))
+            }
+            ClaudeStage::Servers
+                if text("/type") == Some("control_response")
+                    && text("/response/request_id") == Some(CLAUDE_SERVERS_QUESTION) =>
+            {
+                let servers = event
+                    .pointer("/response/response/mcpServers")
+                    .and_then(serde_json::Value::as_array)
+                    .ok_or("the Claude CLI session did not say which MCP servers it has")?;
+                let (_, allowed) =
+                    claude_allowed(self.web_search, self.exploration, self.mcp_servers);
+                let outside: Vec<String> = servers
+                    .iter()
+                    .map(|server| {
+                        server
+                            .get("name")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("without a name")
+                    })
+                    .filter(|name| !allowed.iter().any(|allowed| allowed == name))
+                    .map(|name| format!("MCP server {name}"))
+                    .collect();
+                if !outside.is_empty() {
+                    return Err(claude_refusal(&outside));
+                }
+                self.stage = ClaudeStage::Review;
+                Ok(Turn::SendLast(std::mem::take(&mut self.review)))
+            }
+            _ => Ok(Turn::Wait),
+        }
+    }
+}
+
+const CLAUDE_SERVERS_QUESTION: &str = "vee-mcp-status";
+
+fn claude_refusal(outside: &[String]) -> String {
+    format!(
+        "the Claude CLI session has loaded what Vee's configuration does not allow ({}); nothing from it is used",
+        outside.join(", ")
+    )
+}
+
+/// The agents that are part of Claude Code itself. None can start without the
+/// agent tool; any other is the account's or the repository's.
+const CLAUDE_OWN_AGENTS: [&str; 5] = [
+    "claude",
+    "Explore",
+    "general-purpose",
+    "Plan",
+    "statusline-setup",
+];
+
+/// The Claude CLI's own tool that carries the answer under `--json-schema`:
+/// Vee's answer channel, not a tool the configuration grants.
+pub(crate) const CLAUDE_ANSWER_TOOL: &str = "StructuredOutput";
+
+/// What a Claude CLI review session has printed so far: its start reports, the
+/// tools it called, the hooks that ran, and its answers.
+#[derive(Default)]
+struct ClaudeSession {
+    /// One for each message.
+    inits: Vec<serde_json::Value>,
+    calls: Vec<String>,
+    hooks: Vec<String>,
+    results: Vec<serde_json::Value>,
+    /// An event that starts like JSON but does not parse: cut-off output
+    /// that could hide a call.
+    unreadable: bool,
+}
+
+impl ClaudeSession {
+    /// Takes one line of the event stream; `None` when it is no event.
+    fn event(&mut self, line: &str) -> Option<serde_json::Value> {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+            self.unreadable |= line.trim_start().starts_with('{');
+            return None;
+        };
+        let kind = event.get("type").and_then(serde_json::Value::as_str);
+        let subtype = event.get("subtype").and_then(serde_json::Value::as_str);
+        match kind {
+            Some("system") if subtype == Some("init") => self.inits.push(event.clone()),
+            Some("system") if subtype.is_some_and(|kind| kind.starts_with("hook")) => {
+                let hook = event
+                    .get("hook_event")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("unnamed");
+                let hook = format!("hook {hook}");
+                if !self.hooks.contains(&hook) {
+                    self.hooks.push(hook);
+                }
+            }
+            Some("assistant") => {
+                let blocks = event
+                    .pointer("/message/content")
+                    .and_then(serde_json::Value::as_array);
+                for block in blocks.into_iter().flatten() {
+                    let text = |key: &str| block.get(key).and_then(serde_json::Value::as_str);
+                    let name = text("name").unwrap_or("unnamed");
+                    match text("type") {
+                        Some("tool_use" | "server_tool_use") => {
+                            self.calls.push(name.to_owned());
+                        }
+                        Some("mcp_tool_use") => self.calls.push(format!(
+                            "mcp__{}__{name}",
+                            text("server_name").unwrap_or("unnamed")
+                        )),
+                        _ => {}
+                    }
+                }
+            }
+            Some("result") => self.results.push(event.clone()),
+            _ => {}
+        }
+        Some(event)
+    }
+
+    /// Compare the session with what the configuration allows. A tool, server,
+    /// plugin, skill, command, agent, hook or text of the account in any of
+    /// its start reports, or a call outside the set, fails the review: nothing
+    /// from the session is used.
+    fn check(
+        &self,
+        web_search: bool,
+        exploration: Option<&vee_core::ExplorationLaunch>,
+        mcp_servers: &[vee_core::McpLaunch],
+    ) -> Result<vee_core::SessionTools, String> {
+        let (allowed, servers) = claude_allowed(web_search, exploration, mcp_servers);
+        if self.unreadable {
+            return Err("the Claude CLI session printed an event Vee cannot read, which could hide a call, so Vee cannot check its tools; nothing from it is used".into());
+        }
+        let first = self.inits.first().ok_or_else(|| {
+            "the Claude CLI session printed no start report, so Vee cannot check its tools; nothing from it is used".to_string()
+        })?;
+        let session = first
+            .get("session_id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("the Claude CLI session's start report has no session ID, so Vee cannot check its tools; nothing from it is used")?;
+        let mut outside = self.hooks.clone();
+        for init in &self.inits {
+            if init.get("session_id").and_then(serde_json::Value::as_str) != Some(session) {
+                return Err("the Claude CLI answered in another session than the one Vee checked; nothing from it is used".into());
+            }
+            for found in claude_outside(init, &allowed, &servers)? {
+                if !outside.contains(&found) {
+                    outside.push(found);
+                }
+            }
+        }
+        if !outside.is_empty() {
+            return Err(claude_refusal(&outside));
+        }
+        let observed = vee_core::ObservedSession {
+            tools: claude_names(first, "tools"),
+            mcp_servers: claude_names(first, "mcp_servers"),
+            plugins: claude_names(first, "plugins"),
+            skills: claude_names(first, "skills"),
+            agents: claude_names(first, "agents"),
+        };
+        let mut calls: Vec<String> = Vec::new();
+        for call in &self.calls {
+            if call == CLAUDE_ANSWER_TOOL || calls.contains(call) {
+                continue;
+            }
+            // The CLI's web tools run as server tools of these names.
+            let server_web_tool = web_search && matches!(call.as_str(), "web_search" | "web_fetch");
+            if !allowed.contains(call) && !server_web_tool {
+                return Err(format!(
+                    "the Claude CLI session called {call}, which Vee's configuration does not allow; nothing from it is used"
+                ));
+            }
+            calls.push(call.clone());
+        }
+        let mut enforced_by: Vec<String> = [
+            "--restricted",
+            "--disable-slash-commands",
+            "--tools",
+            "--strict-mcp-config",
+            "--mcp-config",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        if !allowed.is_empty() {
+            enforced_by.push("--allowedTools".into());
+        }
+        Ok(vee_core::SessionTools {
+            allowed,
+            enforced_by,
+            checked: vee_core::SessionCheck::StartAndCalls,
+            observed: Some(observed),
+            calls,
+            notes: Vec::new(),
+        })
+    }
+}
+
+/// The names in one list of a start report.
+fn claude_names(init: &serde_json::Value, key: &str) -> Vec<String> {
+    init.get(key)
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|item| {
+            item.as_str()
+                .or_else(|| item.get("name").and_then(serde_json::Value::as_str))
+                .unwrap_or("without a name")
+                .to_owned()
+        })
+        .collect()
+}
+
+/// What a start report names beyond Claude Code itself and what Vee's
+/// configuration allows. A list that is missing could hide something.
+fn claude_outside(
+    init: &serde_json::Value,
+    allowed: &[String],
+    servers: &[String],
+) -> Result<Vec<String>, String> {
+    for key in [
+        "tools",
+        "mcp_servers",
+        "plugins",
+        "skills",
+        "slash_commands",
+        "agents",
+    ] {
+        if !init.get(key).is_some_and(serde_json::Value::is_array) {
+            return Err(format!(
+                "the Claude CLI session's start report has no list of {key}, so Vee cannot check its tools; nothing from it is used"
+            ));
+        }
+    }
+    let mut outside = Vec::new();
+    let mut add = |what: &str, names: Vec<String>| {
+        outside.extend(names.into_iter().map(|name| format!("{what} {name}")));
+    };
+    // A tool of an allowed server may be offered: `--allowedTools` keeps the
+    // session from using any but the listed ones, and every call is checked.
+    let from_allowed_server = |tool: &str| {
+        servers
+            .iter()
+            .any(|server| tool.starts_with(&format!("mcp__{server}__")))
+    };
+    let mut tools = claude_names(init, "tools");
+    tools.retain(|tool| {
+        tool != CLAUDE_ANSWER_TOOL && !allowed.contains(tool) && !from_allowed_server(tool)
     });
-    Ok(result)
+    add("tool", tools);
+    let mut others = claude_names(init, "mcp_servers");
+    others.retain(|server| !servers.contains(server));
+    add("MCP server", others);
+    let plugins = init["plugins"].as_array().into_iter().flatten();
+    let foreign = plugins
+        .filter(|plugin| {
+            !plugin
+                .get("source")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|source| source.ends_with("@builtin"))
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    add(
+        "plugin",
+        claude_names(&serde_json::json!({ "plugins": foreign }), "plugins"),
+    );
+    add("skill", claude_names(init, "skills"));
+    add("command", claude_names(init, "slash_commands"));
+    let mut agents = claude_names(init, "agents");
+    agents.retain(|agent| !CLAUDE_OWN_AGENTS.contains(&agent.as_str()));
+    add("agent", agents);
+    match init.get("output_style").and_then(serde_json::Value::as_str) {
+        Some("default") => {}
+        style => add(
+            "output style",
+            vec![style.unwrap_or("without a name").to_owned()],
+        ),
+    }
+    if init
+        .get("memory_paths")
+        .is_some_and(|paths| !paths.is_null())
+    {
+        outside.push("memory of the account".into());
+    }
+    Ok(outside)
+}
+
+/// The tools a Claude review session may use and the MCP servers it may
+/// have: the snapshot server's tools with exploration, the team servers'
+/// listed tools, and the web tools with `web_search`.
+fn claude_allowed(
+    web_search: bool,
+    exploration: Option<&vee_core::ExplorationLaunch>,
+    mcp_servers: &[vee_core::McpLaunch],
+) -> (Vec<String>, Vec<String>) {
+    let mut tools = Vec::new();
+    let mut servers = Vec::new();
+    if exploration.is_some() {
+        servers.push(vee_core::EXPLORATION_SERVER_NAME.to_owned());
+        tools.extend(
+            vee_core::EXPLORATION_TOOLS
+                .iter()
+                .map(|tool| format!("mcp__{}__{tool}", vee_core::EXPLORATION_SERVER_NAME)),
+        );
+    }
+    for server in mcp_servers {
+        servers.push(server.name.clone());
+        tools.extend(
+            server
+                .tools
+                .iter()
+                .map(|tool| format!("mcp__{}__{tool}", server.name)),
+        );
+    }
+    if web_search {
+        tools.extend(CLAUDE_WEB_TOOLS.iter().map(|tool| (*tool).to_owned()));
+    }
+    (tools, servers)
 }
 
 /// Built-in Claude CLI tools a reviewer with web search may use (ADR 0054).
@@ -1962,7 +2453,7 @@ pub(crate) fn claude_tool_args(
 ) -> Vec<String> {
     let web: &[&str] = if web_search { &CLAUDE_WEB_TOOLS } else { &[] };
     let mut args = vec!["--tools".to_owned(), web.join(",")];
-    let mut allowed: Vec<String> = Vec::new();
+    let (allowed, _) = claude_allowed(web_search, exploration, mcp_servers);
     // One strict MCP configuration, on every path: Vee's snapshot server and
     // the team's servers, or none, and never the operator's own (ADRs 0017,
     // 0061).
@@ -1971,11 +2462,6 @@ pub(crate) fn claude_tool_args(
         servers.insert(
             vee_core::EXPLORATION_SERVER_NAME.into(),
             serde_json::json!({ "command": exploration.program, "args": exploration.args }),
-        );
-        allowed.extend(
-            vee_core::EXPLORATION_TOOLS
-                .iter()
-                .map(|tool| format!("mcp__{}__{tool}", vee_core::EXPLORATION_SERVER_NAME)),
         );
     }
     for server in mcp_servers {
@@ -1995,19 +2481,12 @@ pub(crate) fn claude_tool_args(
             server.name.clone(),
             serde_json::json!({ "command": server.command, "args": server.args, "env": env }),
         );
-        allowed.extend(
-            server
-                .tools
-                .iter()
-                .map(|tool| format!("mcp__{}__{tool}", server.name)),
-        );
     }
     // Always, even with no server of Vee's: otherwise the CLI adds the MCP
     // servers and connectors of the operator's own account to the session.
     args.push("--strict-mcp-config".into());
     args.push("--mcp-config".into());
     args.push(serde_json::json!({ "mcpServers": servers }).to_string());
-    allowed.extend(web.iter().map(|tool| (*tool).to_owned()));
     if !allowed.is_empty() {
         args.push("--allowedTools".into());
         args.push(allowed.join(","));
@@ -2130,6 +2609,7 @@ pub(crate) fn execute_antigravity_cli(
         exploration: None,
         web_search: false,
         mcp_servers: Vec::new(),
+        unchecked_session_allowed: false,
     };
     let mut result = vee_process::execute_provider_reporting_exit(&agy_request, cancellation)?;
     let envelope = serde_json::from_slice::<serde_json::Value>(&result.stdout).ok();
@@ -2265,6 +2745,7 @@ pub(crate) fn execute_gemini_cli(
         exploration: None,
         web_search: false,
         mcp_servers: Vec::new(),
+        unchecked_session_allowed: false,
     };
     let mut result = vee_process::execute_provider_reporting_exit(&gemini_request, cancellation)?;
     if result.exit_code != Some(0) {
@@ -2290,6 +2771,7 @@ pub(crate) fn execute_gemini_cli(
     {
         return Err("Gemini CLI returned an error result".into());
     }
+    result.session_tools = Some(gemini_session_tools(&envelope)?);
     let response = envelope
         .get("response")
         .and_then(serde_json::Value::as_str)
@@ -2634,6 +3116,7 @@ pub(crate) fn execute_codex_cli(
         exploration: None,
         web_search: false,
         mcp_servers: Vec::new(),
+        unchecked_session_allowed: false,
     };
     let mut result = vee_process::execute_provider_reporting_exit(&codex_request, cancellation)?;
     if result.exit_code != Some(0) {
@@ -2645,7 +3128,9 @@ pub(crate) fn execute_codex_cli(
             },
         );
     }
+    let session_tools = codex_session_tools(&result.stdout, request.web_search)?;
     (result.stdout, result.usage) = parse_codex_jsonl_output(&result.stdout)?;
+    result.session_tools = Some(session_tools);
     result.stdout = answer_without_added_nulls(result.stdout, &written);
     Ok(result)
 }
@@ -2740,6 +3225,9 @@ pub(crate) fn parse_codex_jsonl_output(
     Ok((message.into_bytes(), reported.then_some(usage)))
 }
 
+/// Codex JSONL item types that are a message, not a tool call.
+const CODEX_MESSAGE_ITEMS: [&str; 4] = ["agent_message", "reasoning", "todo_list", "error"];
+
 /// Codex JSONL item types that are a tool call rather than a message or
 /// reasoning.
 const CODEX_TOOL_ITEMS: [&str; 4] = [
@@ -2748,6 +3236,154 @@ const CODEX_TOOL_ITEMS: [&str; 4] = [
     "web_search",
     "file_change",
 ];
+
+/// Codex's tool calls compared with what the configuration allows: web
+/// search with `web_search`, nothing else. Codex does not report the set it
+/// started with, so only its calls can be checked; one outside the set
+/// fails the review and nothing from it is used.
+pub(crate) fn codex_session_tools(
+    stdout: &[u8],
+    web_search: bool,
+) -> Result<vee_core::SessionTools, String> {
+    let allowed: Vec<String> = if web_search {
+        vec!["web_search".into()]
+    } else {
+        Vec::new()
+    };
+    let mut calls: Vec<String> = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    for line in String::from_utf8_lossy(stdout).lines() {
+        let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+            if line.trim_start().starts_with('{') {
+                return Err("the Codex session printed an event Vee cannot read, which could hide a call, so Vee cannot check its calls; nothing from it is used".into());
+            }
+            continue;
+        };
+        // A call that started and never completed is a call too.
+        if !matches!(
+            event.get("type").and_then(serde_json::Value::as_str),
+            Some("item.started" | "item.updated" | "item.completed")
+        ) {
+            continue;
+        }
+        let item = event.get("item").unwrap_or(&serde_json::Value::Null);
+        let kind = item
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unnamed");
+        if CODEX_MESSAGE_ITEMS.contains(&kind) {
+            continue;
+        }
+        if !CODEX_TOOL_ITEMS.contains(&kind) {
+            // Recorded, not failed: every Codex update would otherwise
+            // break reviews.
+            let note = format!("unknown item type {kind}, not checked");
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+            continue;
+        }
+        let field = |name: &str| {
+            item.get(name)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unnamed")
+        };
+        let name = if kind == "mcp_tool_call" {
+            format!("mcp__{}__{}", field("server"), field("tool"))
+        } else {
+            kind.to_owned()
+        };
+        if !allowed.contains(&name) {
+            return Err(format!(
+                "the Codex session called {name}, which Vee's configuration does not allow; nothing from it is used"
+            ));
+        }
+        if !calls.contains(&name) {
+            calls.push(name);
+        }
+    }
+    let mut enforced_by: Vec<String> = ["--ignore-user-config", "--sandbox read-only"]
+        .map(str::to_owned)
+        .to_vec();
+    if web_search {
+        enforced_by.push("--search".into());
+    }
+    Ok(vee_core::SessionTools {
+        allowed,
+        enforced_by,
+        checked: vee_core::SessionCheck::CallsOnly,
+        observed: None,
+        calls,
+        notes,
+    })
+}
+
+/// Gemini's tool calls compared with what the configuration allows: none.
+/// Its JSON output counts each tool called under `stats.tools.byName`;
+/// without those counts Vee cannot check, and uses nothing.
+pub(crate) fn gemini_session_tools(
+    envelope: &serde_json::Value,
+) -> Result<vee_core::SessionTools, String> {
+    let by_name = envelope
+        .pointer("/stats/tools/byName")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| {
+            "the Gemini CLI reported no tool statistics, so Vee cannot check its calls; nothing from it is used".to_string()
+        })?;
+    let called: Vec<&String> = by_name
+        .iter()
+        .filter(|(_, counts)| {
+            counts
+                .get("count")
+                .and_then(serde_json::Value::as_u64)
+                .is_none_or(|count| count > 0)
+        })
+        .map(|(name, _)| name)
+        .collect();
+    if let Some(name) = called.first() {
+        return Err(format!(
+            "the Gemini CLI session called {name}, which Vee's configuration does not allow; nothing from it is used"
+        ));
+    }
+    Ok(vee_core::SessionTools {
+        allowed: Vec::new(),
+        enforced_by: ["--allowed-mcp-server-names", "-e none"]
+            .map(str::to_owned)
+            .to_vec(),
+        checked: vee_core::SessionCheck::CallsOnly,
+        observed: None,
+        calls: Vec::new(),
+        notes: Vec::new(),
+    })
+}
+
+/// Why a reviewer on `kind` may not run: sessions Vee cannot check run
+/// only when the user's own configuration allows the provider by name.
+pub(crate) fn unchecked_session_refusal(
+    provider_id: &str,
+    kind: vee_core::ProviderKind,
+    pins: &OperatorPins,
+) -> Option<String> {
+    (kind == vee_core::ProviderKind::AntigravityCli
+        && !pins.unchecked_sessions.contains(provider_id))
+    .then(|| {
+        format!(
+            "provider {provider_id} runs the Antigravity CLI, whose sessions get the MCP servers and plugins of the account it is signed in to and report none of them, so Vee cannot check them. To run it anyway, add `unchecked_session_tools: [{provider_id}]` to your user configuration; a provider that calls an API (openai_compatible, ollama_native, bedrock) needs no such step"
+        )
+    })
+}
+
+/// The record for a session Vee cannot see into.
+fn not_checked() -> vee_core::SessionTools {
+    vee_core::SessionTools {
+        allowed: Vec::new(),
+        enforced_by: Vec::new(),
+        checked: vee_core::SessionCheck::NotChecked,
+        observed: None,
+        calls: Vec::new(),
+        notes: Vec::new(),
+    }
+}
 
 /// Upper bound for a provider's version probe. Agent CLIs load their own
 /// configuration before answering `--version`; Gemini CLI 0.70 takes 8–9 s.
@@ -2804,6 +3440,7 @@ pub(crate) fn probe_provider_version(
             exploration: None,
             web_search: false,
             mcp_servers: Vec::new(),
+            unchecked_session_allowed: false,
         },
         cancellation,
     )?;

@@ -267,6 +267,10 @@ pub struct ReviewerOutcome {
     /// What the request sent to the provider consists of, in bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_parts: Option<crate::review_measure::InputParts>,
+    /// The tools its session had: allowed, how enforced, what was seen and
+    /// called. Absent where the adapter cannot tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_tools: Option<vee_core::SessionTools>,
 }
 
 /// Starts the approved rules appended to a reviewer's instructions.
@@ -765,6 +769,13 @@ pub fn run_review_with_provider_and_selection_context(
         documentation_pages,
     } = options;
     let mut clock = StageClock::start();
+    // An agent reads the review document, not stderr: say there which of
+    // the change's settings were not used (alpha.8). Warnings are not part
+    // of the snapshot digest.
+    let mut change_set = change_set;
+    if let Some(text) = crate::trusted_config::agent_notice(&config.trust) {
+        change_set.warnings.push(text);
+    }
     let snapshot = change_set.digest.clone();
     if let Some(work_item) = work_item.as_ref() {
         work_item.validate()?;
@@ -955,6 +966,7 @@ pub fn run_review_with_provider_and_selection_context(
                 usage: None,
                 samples: Vec::new(),
                 input_parts: None,
+                session_tools: None,
             });
             continue;
         }
@@ -1166,6 +1178,7 @@ pub fn run_review_with_provider_and_selection_context(
                 status: CARRIED_REVIEWER_STATUS.into(),
                 duration_ms: None,
                 usage: None,
+                session_tools: None,
             });
             continue;
         }
@@ -1772,6 +1785,7 @@ pub fn run_review_with_provider_and_selection_context(
                     status: "context_budget_exceeded".into(),
                     duration_ms: None,
                     usage: None,
+                    session_tools: None,
                 });
                 continue;
             }
@@ -1860,6 +1874,7 @@ pub fn run_review_with_provider_and_selection_context(
                     status: "failed".into(),
                     duration_ms: None,
                     usage: None,
+                    session_tools: None,
                 });
                 continue;
             }
@@ -1876,6 +1891,30 @@ pub fn run_review_with_provider_and_selection_context(
                     environment.push((name, value));
                 }
             }
+        }
+        // A session Vee cannot check runs only when the user's own
+        // configuration allows its provider by name.
+        if let Some(refusal) = crate::providers::unchecked_session_refusal(
+            &reviewer.provider,
+            provider.kind,
+            &operator_pins,
+        ) {
+            complete = false;
+            reviewer_outcomes[index] = Some(ReviewerOutcome {
+                detail: Some(outcome_detail(&refusal)),
+                samples: Vec::new(),
+                input_parts: None,
+                reviewer_id: reviewer_id.to_string(),
+                provider_id: reviewer.provider.clone(),
+                provider_kind: provider.kind,
+                model: provider.model.clone(),
+                provider_version: None,
+                status: "failed".into(),
+                duration_ms: None,
+                usage: None,
+                session_tools: None,
+            });
+            continue;
         }
         let provider_version = provider_versions.get(&reviewer.provider).cloned().flatten();
         if (provider.kind == vee_core::ProviderKind::CodexCli
@@ -1898,6 +1937,7 @@ pub fn run_review_with_provider_and_selection_context(
                 status: "version_probe_failed".into(),
                 duration_ms: None,
                 usage: None,
+                session_tools: None,
             });
             continue;
         }
@@ -1925,7 +1965,12 @@ pub fn run_review_with_provider_and_selection_context(
                 timeout_seconds: provider.timeout_seconds,
                 context_window_tokens: provider.context_window_tokens,
                 max_output_tokens: provider.max_output_tokens,
-                output_limit_bytes: if provider.kind == vee_core::ProviderKind::CodexCli {
+                // Both print an event stream that repeats what the tools
+                // returned.
+                output_limit_bytes: if matches!(
+                    provider.kind,
+                    vee_core::ProviderKind::CodexCli | vee_core::ProviderKind::ClaudeCli
+                ) {
                     4 * 1024 * 1024
                 } else {
                     1_048_576
@@ -1936,6 +1981,8 @@ pub fn run_review_with_provider_and_selection_context(
                 exploration: exploration_launch,
                 web_search: reviewer.web_search,
                 mcp_servers,
+                // The refusal above let this reviewer through.
+                unchecked_session_allowed: true,
             },
         });
         if let Some(prepared_reviewer) = prepared.last_mut() {
@@ -1959,6 +2006,8 @@ pub fn run_review_with_provider_and_selection_context(
     let mut provider_results = vec![None; prepared.len()];
     let mut provider_durations_ms = vec![None; enabled_reviewers.len()];
     let mut provider_usage = vec![None; enabled_reviewers.len()];
+    let mut session_tools: Vec<Option<vee_core::SessionTools>> =
+        vec![None; enabled_reviewers.len()];
     let mut pending = Vec::new();
     let mut pending_indexes = Vec::new();
     for (index, reviewer) in prepared.iter_mut().enumerate() {
@@ -1976,6 +2025,7 @@ pub fn run_review_with_provider_and_selection_context(
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             }));
         } else {
             pending_indexes.push(index);
@@ -2050,6 +2100,10 @@ pub fn run_review_with_provider_and_selection_context(
                     &mut provider_usage[reviewer.index],
                     provider_result.usage.as_ref(),
                 );
+                accumulate_session_tools(
+                    &mut session_tools[reviewer.index],
+                    provider_result.session_tools.as_ref(),
+                );
                 carried_verdicts.extend(vee_core::parse_carried_verdicts(&provider_result.stdout));
                 match vee_core::parse_provider_findings_with_anchor(
                     &provider_result.stdout,
@@ -2105,6 +2159,7 @@ pub fn run_review_with_provider_and_selection_context(
                                 status: "invalid_rule_attribution".into(),
                                 duration_ms: None,
                                 usage: provider_result.usage.clone(),
+                                session_tools: None,
                             });
                             continue;
                         }
@@ -2151,6 +2206,7 @@ pub fn run_review_with_provider_and_selection_context(
                             },
                             duration_ms: None,
                             usage: provider_result.usage.clone(),
+                            session_tools: None,
                         });
                     }
                     Err(error) => {
@@ -2171,6 +2227,7 @@ pub fn run_review_with_provider_and_selection_context(
                             status: "invalid_findings".into(),
                             duration_ms: None,
                             usage: provider_result.usage.clone(),
+                            session_tools: None,
                         });
                     }
                 }
@@ -2193,6 +2250,7 @@ pub fn run_review_with_provider_and_selection_context(
                     status: "failed".into(),
                     duration_ms: None,
                     usage: None,
+                    session_tools: None,
                 });
             }
         }
@@ -2265,6 +2323,16 @@ pub fn run_review_with_provider_and_selection_context(
         {
             outcome.duration_ms = provider_durations_ms[index];
             outcome.usage = provider_usage[index].clone();
+            outcome.session_tools = session_tools[index].clone();
+            // What the session showed but Vee could not check, in the
+            // reviewer's note.
+            if outcome.detail.is_none() {
+                outcome.detail = outcome
+                    .session_tools
+                    .as_ref()
+                    .filter(|tools| !tools.notes.is_empty())
+                    .map(|tools| tools.notes.join("; "));
+            }
             let runs = prepared
                 .iter()
                 .zip(&sample_runs)
@@ -2295,6 +2363,7 @@ pub fn run_review_with_provider_and_selection_context(
                 status: "failed".into(),
                 duration_ms: None,
                 usage: None,
+                session_tools: None,
             });
             eprintln!(
                 "vee: could not verify source evidence against the captured snapshot: {error}"
@@ -2336,6 +2405,7 @@ pub fn run_review_with_provider_and_selection_context(
             status: "invalid_finding_location".into(),
             duration_ms: None,
             usage: None,
+            session_tools: None,
         });
         for location in invalid_source_locations {
             eprintln!("vee: reviewer finding location cannot be verified: {location}");
@@ -2357,6 +2427,7 @@ pub fn run_review_with_provider_and_selection_context(
                 status: "source_changed_during_review".into(),
                 duration_ms: None,
                 usage: None,
+                session_tools: None,
             });
         }
         Err(error) => {
@@ -2374,6 +2445,7 @@ pub fn run_review_with_provider_and_selection_context(
                 status: "snapshot_revalidation_failed".into(),
                 duration_ms: None,
                 usage: None,
+                session_tools: None,
             });
         }
     }
@@ -2410,6 +2482,7 @@ pub fn run_review_with_provider_and_selection_context(
                 status: "configuration_changed_during_review".into(),
                 duration_ms: None,
                 usage: None,
+                session_tools: None,
             });
         }
         Err(error) => {
@@ -2427,6 +2500,7 @@ pub fn run_review_with_provider_and_selection_context(
                 status: "configuration_revalidation_failed".into(),
                 duration_ms: None,
                 usage: None,
+                session_tools: None,
             });
         }
     }
@@ -3277,6 +3351,27 @@ fn expand_reviewer_samples(
         }
     }
     Ok(expanded)
+}
+
+/// One record for a reviewer's sampled runs: the first run's, with the
+/// calls of every run.
+fn accumulate_session_tools(
+    total: &mut Option<vee_core::SessionTools>,
+    tools: Option<&vee_core::SessionTools>,
+) {
+    let Some(tools) = tools else {
+        return;
+    };
+    match total {
+        None => *total = Some(tools.clone()),
+        Some(total) => {
+            for call in &tools.calls {
+                if !total.calls.contains(call) {
+                    total.calls.push(call.clone());
+                }
+            }
+        }
+    }
 }
 
 fn accumulate_usage(

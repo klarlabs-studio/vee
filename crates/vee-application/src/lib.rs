@@ -79,6 +79,7 @@ pub mod test_proposals;
 pub mod test_recommendations;
 mod tool_descriptions;
 pub mod triage;
+pub mod trusted_config;
 mod verification;
 pub mod verification_diagnosis;
 mod vertex_token;

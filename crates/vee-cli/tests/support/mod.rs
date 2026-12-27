@@ -3,11 +3,22 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-/// A private, initially empty location for the per-user provider config.
-fn private_user_config() -> PathBuf {
+/// A private per-user config that only vouches for the test's own checkout
+/// (`trusted_base: working-tree`): the test repositories have no remote to
+/// trust. `tests/trusted_config.rs` covers what happens without it.
+#[allow(dead_code)]
+pub fn private_user_config() -> PathBuf {
     static DIRECTORY: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
     DIRECTORY
-        .get_or_init(|| tempfile::tempdir().unwrap())
+        .get_or_init(|| {
+            let directory = tempfile::tempdir().unwrap();
+            std::fs::write(
+                directory.path().join("config.yaml"),
+                "version: 1\ntrusted_base: working-tree\n",
+            )
+            .unwrap();
+            directory
+        })
         .path()
         .join("config.yaml")
 }
@@ -30,6 +41,7 @@ pub fn isolate_process_environment() {
 /// change test results. `VEE_RUST_ANALYZER` and `VEE_TSSERVER` stay inherited
 /// because they only locate analyzer tools. Tests that need a user config set
 /// `VEE_CONFIG` on the returned command.
+#[allow(dead_code)]
 pub fn vee() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vee"));
     command
@@ -48,7 +60,7 @@ pub fn vee_applying_without_terminal() -> Command {
             let directory = tempfile::tempdir().unwrap();
             std::fs::write(
                 directory.path().join("config.yaml"),
-                "version: 1\npatches: { allow_noninteractive_apply: true }\n",
+                "version: 1\ntrusted_base: working-tree\npatches: { allow_noninteractive_apply: true }\n",
             )
             .unwrap();
             directory
@@ -58,4 +70,23 @@ pub fn vee_applying_without_terminal() -> Command {
     let mut command = vee();
     command.env("VEE_CONFIG", config);
     command
+}
+
+/// A per-user config that trusts what is committed on `main`, for
+/// `vee mcp serve`, which does not accept `trusted_base: working-tree`.
+#[allow(dead_code)]
+pub fn user_config_trusting_main() -> PathBuf {
+    static DIRECTORY: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    DIRECTORY
+        .get_or_init(|| {
+            let directory = tempfile::tempdir().unwrap();
+            std::fs::write(
+                directory.path().join("config.yaml"),
+                "version: 1\ntrusted_base: { ref: main }\n",
+            )
+            .unwrap();
+            directory
+        })
+        .path()
+        .join("config.yaml")
 }

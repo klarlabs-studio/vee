@@ -696,6 +696,7 @@ fn captured_provider_request_under(root: &Path, yaml: &str) -> (ProviderRequest,
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }
@@ -762,6 +763,7 @@ fn request_and_review_with_changes(
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }
@@ -1111,6 +1113,7 @@ fn review_of_a_finding_that_cites(root: &Path, cited_lines: serde_json::Value) -
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }
@@ -1498,6 +1501,7 @@ fn a_text_file_replaced_by_binary_sends_no_old_text_unless_whole() {
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }
@@ -1619,6 +1623,7 @@ fn a_reviewer_is_told_which_changed_files_it_does_not_see() {
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }
@@ -1743,6 +1748,7 @@ fn review_with_excluded_files(
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }
@@ -2258,6 +2264,7 @@ fn omitted_optional_impact_context_does_not_incomplete_a_full_source_review() {
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }
@@ -2346,6 +2353,7 @@ fn reviewer_receives_go_shared_dependency_context_from_the_snapshot() {
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }
@@ -2447,8 +2455,7 @@ impl ReviewProvider for OneFindingProvider {
             stdout: br#"{"schema_version":1,"findings":[{"category":"correctness","severity":"high","confidence":95,"rationale":"The changed call drops the result.","path":"src/lib.rs","line":1}]}"#.to_vec(),
             stderr: Vec::new(),
             exit_code: Some(0),
-            usage: None,
-        })
+            usage: None, session_tools: None })
     }
 }
 
@@ -2625,8 +2632,7 @@ fn review_application_uses_provider_port_and_preserves_domain_decisions() {
                     stdout: br#"{"schema_version":1,"findings":[{"category":"correctness","severity":"high","confidence":95,"rationale":"The changed path has a defect.","path":"source.rs","line":1}]}"#.to_vec(),
                     stderr: Vec::new(),
                     exit_code: Some(0),
-                usage: None,
-                })
+                usage: None, session_tools: None })
         }
     }
 
@@ -2744,6 +2750,7 @@ fn provider_cache_reuses_only_exact_versioned_tool_requests() {
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }
@@ -2902,6 +2909,7 @@ fn source_and_context_change_during_provider_execution_cannot_pass_gate() {
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }
@@ -2978,6 +2986,7 @@ fn reviewer_selection_is_persisted_and_missing_required_reviewer_is_incomplete()
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }
@@ -3048,6 +3057,7 @@ fn work_item_context_reaches_reviewers_and_binds_effective_configuration() {
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }
@@ -3270,6 +3280,7 @@ fn reviewers_run_concurrently_with_stable_result_order() {
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }
@@ -3515,6 +3526,7 @@ fn review_progress_reports_each_reviewer_run_as_it_finishes() {
                     stderr: b"provider crashed".to_vec(),
                     exit_code: Some(1),
                     usage: None,
+                    session_tools: None,
                 });
             }
             Ok(ProviderResult {
@@ -3522,6 +3534,7 @@ fn review_progress_reports_each_reviewer_run_as_it_finishes() {
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }
@@ -3637,6 +3650,7 @@ fn a_reviewer_without_a_changed_file_in_scope_is_not_asked() {
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }
@@ -3753,6 +3767,7 @@ fn a_review_records_how_long_each_stage_took() {
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }
@@ -3853,6 +3868,7 @@ fn a_provider_usage_limit_skips_its_remaining_runs() {
                     stderr: b"Claude AI usage limit reached|1795440000".to_vec(),
                     exit_code: Some(1),
                     usage: None,
+                    session_tools: None,
                 });
             }
             self.other_calls.fetch_add(1, Ordering::SeqCst);
@@ -3861,6 +3877,7 @@ fn a_provider_usage_limit_skips_its_remaining_runs() {
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }
@@ -4005,6 +4022,7 @@ fn a_large_early_file_does_not_crowd_later_files_out_of_the_reviewer_context() {
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }
@@ -4163,6 +4181,7 @@ impl ReviewProvider for ExploringProvider {
             stderr: Vec::new(),
             exit_code: Some(0),
             usage: None,
+            session_tools: None,
         })
     }
 }
@@ -4239,6 +4258,7 @@ fn a_review_runs_its_providers_with_the_pins_it_checked_at_start() {
                 stderr: Vec::new(),
                 exit_code: Some(0),
                 usage: None,
+                session_tools: None,
             })
         }
     }

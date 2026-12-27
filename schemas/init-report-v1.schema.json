@@ -114,6 +114,10 @@
     "security_config": {
       "type": "string",
       "description": "For an existing repository: the verification and policy_profiles configuration to add to .vee.yaml to use the scanners."
+    },
+    "trusted_base": {
+      "type": "string",
+      "description": "What decides the settings that start programs, name hosts, pass variables or give a session tools in this repository: the default branch, a trusted_base from the user configuration, or this checkout when it has no remote."
     }
   }
 }

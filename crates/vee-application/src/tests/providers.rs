@@ -44,6 +44,7 @@ impl ReviewProvider for FixedTaskProvider {
             stderr: Vec::new(),
             exit_code: Some(0),
             usage: None,
+            session_tools: None,
         })
     }
 }
@@ -252,6 +253,7 @@ printf '%s\n' '{{"type":"item.completed","item":{{"type":"agent_message","text":
         exploration: None,
         web_search: false,
         mcp_servers: Vec::new(),
+        unchecked_session_allowed: false,
     };
     let result = CliReviewProvider.execute(&request, None).unwrap();
     assert_eq!(
@@ -408,7 +410,7 @@ fn gemini_cli_adapter_uses_headless_json_and_extracts_only_response() {
         "stats": {"models": {
             "gemini-test": {"tokens": {"input": 40, "prompt": 55, "candidates": 8, "total": 63}},
             "gemini-second": {"tokens": {"prompt": 5, "candidates": 2, "total": 7}}
-        }},
+        }, "tools": {"totalCalls": 0, "byName": {}}},
         "error": null
     });
     let envelope = serde_json::to_string(&envelope).unwrap();
@@ -445,6 +447,7 @@ fn gemini_cli_adapter_uses_headless_json_and_extracts_only_response() {
         exploration: None,
         web_search: false,
         mcp_servers: Vec::new(),
+        unchecked_session_allowed: false,
     };
     let result = CliReviewProvider.execute(&request, None).unwrap();
     let extracted: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
@@ -482,10 +485,9 @@ fn gemini_cli_adapter_uses_headless_json_and_extracts_only_response() {
 #[cfg(unix)]
 #[test]
 fn claude_cli_adapter_uses_restricted_schema_validated_json_contract() {
-    use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
     let executable = directory.path().join("fake-claude");
-    let args_log = directory.path().join("args.json");
+    let args_log = directory.path().join("args.txt");
     let env_log = directory.path().join("env.txt");
     let structured = serde_json::json!({"schema_version": 1, "findings": []});
     let envelope = serde_json::json!({
@@ -499,21 +501,8 @@ fn claude_cli_adapter_uses_restricted_schema_validated_json_contract() {
             "cache_creation_input_tokens": 8
         }
     });
-    let envelope = serde_json::to_string(&envelope).unwrap();
-    std::fs::write(
-        &executable,
-        format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nenv > '{}'\ncat > '{}'\nprintf '%s' '{}'\n",
-            args_log.display(),
-            env_log.display(),
-            directory.path().join("stdin.txt").display(),
-            envelope
-        ),
-    )
-    .unwrap();
-    let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
-    permissions.set_mode(0o755);
-    std::fs::set_permissions(&executable, permissions).unwrap();
+    let answer = format!("{}\n{envelope}\n", claude_init(&["StructuredOutput"], &[]));
+    write_fake_claude(directory.path(), &answer, CLAUDE_NO_SERVERS, &answer);
     let request = ProviderRequest {
         kind: vee_core::ProviderKind::ClaudeCli,
         executable: executable.to_string_lossy().into_owned(),
@@ -530,7 +519,7 @@ fn claude_cli_adapter_uses_restricted_schema_validated_json_contract() {
         }))
         .unwrap(),
         timeout_seconds: 5,
-        output_limit_bytes: 4096,
+        output_limit_bytes: 65_536,
         context_window_tokens: None,
         max_output_tokens: None,
         environment: vec![],
@@ -539,6 +528,7 @@ fn claude_cli_adapter_uses_restricted_schema_validated_json_contract() {
         exploration: None,
         web_search: false,
         mcp_servers: Vec::new(),
+        unchecked_session_allowed: false,
     };
     let result = CliReviewProvider.execute(&request, None).unwrap();
     let extracted: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
@@ -546,13 +536,13 @@ fn claude_cli_adapter_uses_restricted_schema_validated_json_contract() {
     assert_eq!(extracted["findings"], serde_json::json!([]));
     assert_eq!(
         result.usage,
-        // The whole input: uncached 81, read from the cache 21, written to
-        // it 8; the cache reads also on their own (#167).
+        // The whole input of both messages, each uncached 81, read from the
+        // cache 21, written to it 8; the cache reads also on their own (#167).
         Some(vee_core::ProviderUsage {
-            input_tokens: Some(110),
-            output_tokens: Some(13),
+            input_tokens: Some(220),
+            output_tokens: Some(26),
             total_tokens: None,
-            cached_input_tokens: Some(21),
+            cached_input_tokens: Some(42),
             ..Default::default()
         })
     );
@@ -563,6 +553,8 @@ fn claude_cli_adapter_uses_restricted_schema_validated_json_contract() {
         .collect();
     for expected in [
         "--restricted",
+        "--disable-slash-commands",
+        "--include-hook-events",
         "--no-session-persistence",
         "plan",
         "--tools",
@@ -572,7 +564,7 @@ fn claude_cli_adapter_uses_restricted_schema_validated_json_contract() {
     }
     assert!(args
         .windows(2)
-        .any(|pair| pair == ["--output-format", "json"]));
+        .any(|pair| pair == ["--output-format", "stream-json"]));
     assert!(
         args.windows(2)
             .any(|pair| pair == ["--settings", r#"{"disableAllHooks":true}"#]),
@@ -776,8 +768,7 @@ fn openai_compatible_adapter_sends_schema_and_extracts_content() {
                 sample: None,
                 exploration: None,
                 web_search: false,
-                mcp_servers: Vec::new(),
-            },
+                mcp_servers: Vec::new(), unchecked_session_allowed: false },
             None,
         )
         .unwrap();
@@ -861,8 +852,7 @@ fn ollama_native_adapter_sets_context_window_schema_and_extracts_usage() {
                 sample: None,
                 exploration: None,
                 web_search: false,
-                mcp_servers: Vec::new(),
-            },
+                mcp_servers: Vec::new(), unchecked_session_allowed: false },
             None,
         )
         .unwrap();
@@ -911,6 +901,7 @@ fn openai_compatible_adapter_rejects_http_errors_and_oversized_response() {
         exploration: None,
         web_search: false,
         mcp_servers: Vec::new(),
+        unchecked_session_allowed: false,
     };
     let error = execute_openai_compatible(&request(serve("401 Unauthorized", b"nope"), 4096), None)
         .unwrap_err();
@@ -998,6 +989,7 @@ fn openai_compatible_adapter_does_not_forward_credentials_or_context_across_redi
             exploration: None,
             web_search: false,
             mcp_servers: Vec::new(),
+            unchecked_session_allowed: false,
         },
         None,
     )
@@ -1083,6 +1075,7 @@ fn openai_compatible_adapter_honors_cancellation_while_waiting_for_response() {
         exploration: None,
         web_search: false,
         mcp_servers: Vec::new(),
+        unchecked_session_allowed: false,
     };
     let error = execute_openai_compatible(&request, Some(&cancellation)).unwrap_err();
     thread.join().unwrap();
@@ -1212,6 +1205,7 @@ fn ollama_native_focused_strategy_reasons_then_structures_each_changed_file() {
             exploration: None,
             web_search: false,
             mcp_servers: Vec::new(),
+            unchecked_session_allowed: false,
         },
         None,
     )
@@ -1291,6 +1285,7 @@ fn provider_cache_keys_distinguish_samples_and_keep_unsampled_keys() {
         exploration: None,
         web_search: false,
         mcp_servers: Vec::new(),
+        unchecked_session_allowed: false,
     };
     let key = |sample| {
         provider_cache_key(&request(sample), "1.0", &mut Default::default())
@@ -1349,6 +1344,7 @@ fn exploration_keys_the_cache_by_its_contract_not_its_per_run_paths() {
             exploration,
             web_search: false,
             mcp_servers: Vec::new(),
+            unchecked_session_allowed: false,
         };
         provider_cache_key(&request, "1.0", &mut Default::default())
             .unwrap()
@@ -1394,6 +1390,7 @@ fn every_claude_review_session_gets_only_vees_mcp_servers() {
             exploration,
             web_search,
             mcp_servers,
+            unchecked_session_allowed: false,
         };
     let args = |request: &ProviderRequest| {
         claude_cli_invocation(request, &input, "prompt".into())
@@ -1415,6 +1412,7 @@ fn every_claude_review_session_gets_only_vees_mcp_servers() {
     let head = |model: &[&str]| {
         let mut head: Vec<String> = [
             "--restricted",
+            "--disable-slash-commands",
             "--no-session-persistence",
             "--settings",
             CLAUDE_REVIEW_SETTINGS,
@@ -1422,7 +1420,11 @@ fn every_claude_review_session_gets_only_vees_mcp_servers() {
             "plan",
             "--print",
             "--output-format",
-            "json",
+            "stream-json",
+            "--verbose",
+            "--include-hook-events",
+            "--input-format",
+            "stream-json",
             "--json-schema",
             r#"{"type":"object"}"#,
         ]
@@ -1663,6 +1665,7 @@ fn failing_cli_request(
         exploration: None,
         web_search: false,
         mcp_servers: Vec::new(),
+        unchecked_session_allowed: false,
     }
 }
 
@@ -1859,6 +1862,8 @@ fn argument_prompt_adapters_reject_requests_over_the_argument_limit() {
         vee_core::ProviderKind::GeminiCli,
     ] {
         let mut request = failing_cli_request(directory.path(), kind, "#!/bin/sh\nexit 99\n");
+        // As a caller that checked the user's configuration would send it.
+        request.unchecked_session_allowed = true;
         let mut input: serde_json::Value = serde_json::from_slice(&request.stdin).unwrap();
         input["context_files"] =
             serde_json::json!([{"path": "big.rs", "content": "x".repeat(200_000)}]);
@@ -1881,7 +1886,7 @@ fn a_cli_provider_that_exits_on_a_usage_limit_is_reported_as_rate_limited() {
         // The message Claude Code prints, on stdout, when the plan's limit is reached.
         std::fs::write(
             &executable,
-            "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' 'Claude AI usage limit reached|1795440000'\nexit 1\n",
+            "#!/bin/sh\nhead -n 1 >/dev/null\nprintf '%s\\n' 'Claude AI usage limit reached|1795440000'\nexit 1\n",
         )
         .unwrap();
         let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
@@ -1908,6 +1913,7 @@ fn a_cli_provider_that_exits_on_a_usage_limit_is_reported_as_rate_limited() {
             exploration: None,
             web_search: false,
             mcp_servers: Vec::new(),
+            unchecked_session_allowed: true,
         };
         let result = CliReviewProvider.execute(&request, None);
         assert!(result.is_err(), "{kind:?}");
@@ -1993,6 +1999,7 @@ fn bedrock_request(environment: Vec<(String, String)>) -> ProviderRequest {
         exploration: None,
         web_search: false,
         mcp_servers: Vec::new(),
+        unchecked_session_allowed: false,
     }
 }
 
@@ -2239,6 +2246,7 @@ fn a_vertex_access_token_is_never_sent_outside_vertex_ai() {
             exploration: None,
             web_search: false,
             mcp_servers: Vec::new(),
+            unchecked_session_allowed: false,
         },
         None,
         &OperatorPins {
@@ -2293,6 +2301,7 @@ fn an_azure_resource_key_goes_in_the_api_key_header_and_a_token_as_bearer() {
                 exploration: None,
                 web_search: false,
                 mcp_servers: Vec::new(),
+                unchecked_session_allowed: false,
             },
             None,
             &OperatorPins {
@@ -2399,8 +2408,7 @@ fn an_unpinned_vertex_project_is_refused_before_any_request() {
         sample: None,
         exploration: None,
         web_search: false,
-        mcp_servers: Vec::new(),
-    };
+        mcp_servers: Vec::new(), unchecked_session_allowed: false };
     let error = execute_openai_compatible_for(
         &request,
         None,
@@ -2439,6 +2447,7 @@ fn an_openai_key_is_sent_to_another_server_only_when_the_operator_pinned_it() {
         exploration: None,
         web_search: false,
         mcp_servers: Vec::new(),
+        unchecked_session_allowed: false,
     };
     let error =
         execute_openai_compatible_for(&request, None, &OperatorPins::default(), &no_vertex_minting)
@@ -2509,8 +2518,7 @@ fn the_gcloud_token_is_minted_at_send_only_for_the_operators_project() {
         sample: None,
         exploration: None,
         web_search: false,
-        mcp_servers: Vec::new(),
-    }
+        mcp_servers: Vec::new(), unchecked_session_allowed: false }
     };
     let pins = OperatorPins {
         vertex_project: Some(Pin::env(GOOGLE_CLOUD_PROJECT, "team-prod")),
@@ -2579,6 +2587,7 @@ fn an_unpinned_azure_resource_is_refused_before_any_request() {
         exploration: None,
         web_search: false,
         mcp_servers: Vec::new(),
+        unchecked_session_allowed: false,
     };
     let error = execute_openai_compatible_for(
         &request,
@@ -2893,6 +2902,7 @@ fn codex_cli_reviews_with_a_strict_findings_schema_and_a_clean_answer() {
         exploration: None,
         web_search: false,
         mcp_servers: Vec::new(),
+        unchecked_session_allowed: false,
     };
     let result = CliReviewProvider.execute(&request, None).unwrap();
     let sent: serde_json::Value =
@@ -2911,4 +2921,839 @@ fn codex_cli_reviews_with_a_strict_findings_schema_and_a_clean_answer() {
     assert!(jsonschema::validator_for(&findings_schema)
         .unwrap()
         .is_valid(&read));
+}
+
+/// The answer to `mcp_status` of a session without servers.
+#[cfg(unix)]
+const CLAUDE_NO_SERVERS: &str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"vee-mcp-status","response":{"mcpServers":[]}}}"#;
+
+/// A stand-in for the Claude CLI that is spoken to in turns: it prints `start`
+/// after the first message, `servers` when asked for its MCP servers, and
+/// `review` after the second message. `starts.txt` gets a line for each start,
+/// `stdin.txt` each line it read, after its process number.
+#[cfg(unix)]
+fn write_fake_claude(directory: &std::path::Path, start: &str, servers: &str, review: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let file = |name: &str| directory.join(name).display().to_string();
+    for (name, text) in [("turn-1", start), ("servers", servers), ("turn-2", review)] {
+        std::fs::write(directory.join(name), text).unwrap();
+    }
+    let executable = directory.join("fake-claude");
+    std::fs::write(
+        &executable,
+        format!(
+            r#"#!/bin/sh
+printf '%s\n' "$@" > '{args}'
+env > '{env}'
+echo "$$" >> '{starts}'
+turn=0
+while IFS= read -r line; do
+  printf '%s %s\n' "$$" "$line" >> '{stdin}'
+  case "$line" in
+    *'"mcp_status"'*) cat '{servers}'; echo ;;
+    *) turn=$((turn + 1)); cat '{turns}'"$turn" ;;
+  esac
+done
+"#,
+            args = file("args.txt"),
+            env = file("env.txt"),
+            starts = file("starts.txt"),
+            stdin = file("stdin.txt"),
+            servers = file("servers"),
+            turns = file("turn-"),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// In every review request of these tests, and nowhere else.
+#[cfg(unix)]
+const CLAUDE_CHANGE: &str = "THE-CHANGE-UNDER-REVIEW";
+
+#[cfg(unix)]
+fn ask_fake_claude(
+    directory: &std::path::Path,
+    web_search: bool,
+    mcp_servers: Vec<vee_core::McpLaunch>,
+    timeout_seconds: u64,
+) -> Result<vee_core::ProviderResult, String> {
+    CliReviewProvider.execute(
+        &ProviderRequest {
+            kind: vee_core::ProviderKind::ClaudeCli,
+            executable: directory.join("fake-claude").to_string_lossy().into_owned(),
+            args: Vec::new(),
+            model: None,
+            working_directory: directory.to_path_buf(),
+            stdin: serde_json::to_vec(&serde_json::json!({
+                "output_schema": {"type": "object"},
+                "change": CLAUDE_CHANGE,
+            }))
+            .unwrap(),
+            timeout_seconds,
+            output_limit_bytes: 65_536,
+            context_window_tokens: None,
+            max_output_tokens: None,
+            environment: vec![],
+            reasoning_effort: None,
+            sample: None,
+            exploration: None,
+            web_search,
+            mcp_servers,
+            unchecked_session_allowed: false,
+        },
+        None,
+    )
+}
+
+/// What the stand-in read, and whether the change was in it.
+#[cfg(unix)]
+fn fake_claude_input(directory: &std::path::Path) -> (String, bool) {
+    let input = std::fs::read_to_string(directory.join("stdin.txt")).unwrap_or_default();
+    let sent = input.contains(CLAUDE_CHANGE);
+    (input, sent)
+}
+
+#[cfg(unix)]
+fn json_lines(lines: &[serde_json::Value]) -> String {
+    lines.iter().map(|line| format!("{line}\n")).collect()
+}
+
+/// A session whose start report, if `lines` has one, already comes with the
+/// start check; `lines` are what it prints for the review.
+#[cfg(unix)]
+fn claude_session(
+    directory: &std::path::Path,
+    lines: &[serde_json::Value],
+    web_search: bool,
+    mcp_servers: Vec<vee_core::McpLaunch>,
+) -> Result<vee_core::ProviderResult, String> {
+    let mut start: Vec<_> = lines
+        .iter()
+        .filter(|line| line["subtype"] == "init")
+        .cloned()
+        .collect();
+    start.push(claude_result());
+    let _ = std::fs::remove_file(directory.join("stdin.txt"));
+    write_fake_claude(
+        directory,
+        &json_lines(&start),
+        CLAUDE_NO_SERVERS,
+        &json_lines(lines),
+    );
+    ask_fake_claude(directory, web_search, mcp_servers, 5)
+}
+
+#[cfg(unix)]
+fn claude_init(tools: &[&str], mcp_servers: &[&str]) -> serde_json::Value {
+    serde_json::json!({
+        "type": "system",
+        "subtype": "init",
+        "session_id": "session-1",
+        "output_style": "default",
+        "tools": tools,
+        "mcp_servers": mcp_servers
+            .iter()
+            .map(|name| serde_json::json!({"name": name, "status": "connected", "source": "user"}))
+            .collect::<Vec<_>>(),
+        "plugins": [{"name": "own-plugin", "path": "builtin", "source": "own-plugin@builtin"}],
+        "skills": [],
+        "slash_commands": [],
+        "agents": ["claude", "general-purpose"]
+    })
+}
+
+#[cfg(unix)]
+fn claude_call(name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "assistant",
+        "message": {"content": [{"type": "tool_use", "id": "t1", "name": name, "input": {}}]}
+    })
+}
+
+#[cfg(unix)]
+fn claude_result() -> serde_json::Value {
+    serde_json::json!({
+        "type": "result",
+        "subtype": "success",
+        "is_error": false,
+        "structured_output": {"schema_version": 1, "findings": []},
+        "usage": {"input_tokens": 10, "output_tokens": 5}
+    })
+}
+
+/// The session reports what it started with. What is part of Claude Code
+/// itself is recorded, and the answer channel is Vee's own.
+#[cfg(unix)]
+#[test]
+fn a_claude_session_records_what_it_started_with_and_called() {
+    let directory = tempfile::tempdir().unwrap();
+    let result = claude_session(
+        directory.path(),
+        &[
+            claude_init(&["StructuredOutput", "WebSearch", "WebFetch"], &[]),
+            claude_call("WebSearch"),
+            claude_call("StructuredOutput"),
+            claude_result(),
+        ],
+        true,
+        Vec::new(),
+    )
+    .unwrap();
+    let extracted: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(extracted["schema_version"], 1);
+    // The start check is paid for too.
+    assert_eq!(result.usage.as_ref().unwrap().input_tokens, Some(20));
+    let tools = result.session_tools.unwrap();
+    assert_eq!(tools.checked, vee_core::SessionCheck::StartAndCalls);
+    assert_eq!(tools.allowed, ["WebSearch", "WebFetch"]);
+    assert_eq!(tools.calls, ["WebSearch"]);
+    let observed = tools.observed.unwrap();
+    assert_eq!(observed.plugins, ["own-plugin"]);
+    assert_eq!(observed.agents, ["claude", "general-purpose"]);
+    assert!(tools
+        .enforced_by
+        .iter()
+        .any(|arg| arg == "--strict-mcp-config"));
+    let args = std::fs::read_to_string(directory.path().join("args.txt")).unwrap();
+    assert!(
+        args.contains("stream-json") && args.contains("--verbose"),
+        "{args}"
+    );
+}
+
+/// A server or tool the configuration does not name, offered at the start,
+/// fails the review and is named; nothing from the session is used.
+#[cfg(unix)]
+#[test]
+fn a_claude_session_offered_a_tool_outside_the_set_is_not_used() {
+    let directory = tempfile::tempdir().unwrap();
+    let error = claude_session(
+        directory.path(),
+        &[
+            claude_init(
+                &["StructuredOutput", "mcp__account__send_mail"],
+                &["account"],
+            ),
+            claude_result(),
+        ],
+        false,
+        Vec::new(),
+    )
+    .unwrap_err();
+    assert!(error.contains("account"), "{error}");
+    assert!(error.contains("mcp__account__send_mail"), "{error}");
+    let error = claude_session(
+        directory.path(),
+        &[
+            claude_init(&["StructuredOutput", "Bash"], &[]),
+            claude_result(),
+        ],
+        false,
+        Vec::new(),
+    )
+    .unwrap_err();
+    assert!(error.contains("Bash"), "{error}");
+}
+
+/// A call to a tool outside the set fails the review and is named, even
+/// when the server it belongs to is one of the team's.
+#[cfg(unix)]
+#[test]
+fn a_claude_call_outside_the_set_is_not_used() {
+    let directory = tempfile::tempdir().unwrap();
+    let docs = vee_core::McpLaunch {
+        name: "docs".into(),
+        command: "/usr/bin/docs-mcp".into(),
+        args: Vec::new(),
+        env_names: Vec::new(),
+        tools: vec!["search_docs".into()],
+    };
+    let ok = claude_session(
+        directory.path(),
+        &[
+            claude_init(
+                &[
+                    "StructuredOutput",
+                    "mcp__docs__search_docs",
+                    "mcp__docs__delete_doc",
+                ],
+                &["docs"],
+            ),
+            claude_call("mcp__docs__search_docs"),
+            claude_result(),
+        ],
+        false,
+        vec![docs.clone()],
+    )
+    .unwrap();
+    assert_eq!(ok.session_tools.unwrap().calls, ["mcp__docs__search_docs"]);
+    let error = claude_session(
+        directory.path(),
+        &[
+            claude_init(
+                &[
+                    "StructuredOutput",
+                    "mcp__docs__search_docs",
+                    "mcp__docs__delete_doc",
+                ],
+                &["docs"],
+            ),
+            claude_call("mcp__docs__delete_doc"),
+            claude_result(),
+        ],
+        false,
+        vec![docs],
+    )
+    .unwrap_err();
+    assert!(error.contains("mcp__docs__delete_doc"), "{error}");
+}
+
+/// Without the session's start report Vee cannot check it: fail closed.
+#[cfg(unix)]
+#[test]
+fn a_claude_session_without_a_start_report_is_not_used() {
+    let directory = tempfile::tempdir().unwrap();
+    let error =
+        claude_session(directory.path(), &[claude_result()], false, Vec::new()).unwrap_err();
+    assert!(error.contains("start"), "{error}");
+}
+
+/// Codex reports no starting set; every call is compared: web search only
+/// with `web_search`, nothing else. Recorded as calls only.
+#[test]
+fn codex_calls_are_checked_and_recorded_as_calls_only() {
+    use crate::providers::codex_session_tools;
+    let lines = |items: &[&str]| -> Vec<u8> {
+        items
+            .iter()
+            .map(|item| {
+                format!(
+                    "{}\n",
+                    serde_json::json!({"type": "item.completed", "item": {"type": item, "id": "i"}})
+                )
+            })
+            .collect::<String>()
+            .into_bytes()
+    };
+    let none = codex_session_tools(&lines(&["agent_message"]), false).unwrap();
+    assert_eq!(none.checked, vee_core::SessionCheck::CallsOnly);
+    assert!(none.allowed.is_empty() && none.calls.is_empty());
+    assert!(none
+        .enforced_by
+        .iter()
+        .any(|arg| arg == "--ignore-user-config"));
+    let web = codex_session_tools(&lines(&["web_search", "agent_message"]), true).unwrap();
+    assert_eq!(web.allowed, ["web_search"]);
+    assert_eq!(web.calls, ["web_search"]);
+    let error = codex_session_tools(&lines(&["web_search"]), false).unwrap_err();
+    assert!(error.contains("web_search"), "{error}");
+    let error = codex_session_tools(&lines(&["command_execution"]), true).unwrap_err();
+    assert!(error.contains("command_execution"), "{error}");
+    let error = codex_session_tools(
+        format!(
+            "{}\n",
+            serde_json::json!({"type": "item.completed", "item": {"type": "mcp_tool_call", "server": "account", "tool": "send_mail"}})
+        )
+        .as_bytes(),
+        false,
+    )
+    .unwrap_err();
+    assert!(error.contains("mcp__account__send_mail"), "{error}");
+}
+
+/// Gemini's JSON output counts each tool it called under
+/// `stats.tools.byName`; a review session may call none. Without those
+/// statistics Vee cannot check: fail closed.
+#[test]
+fn gemini_calls_are_checked_and_recorded_as_calls_only() {
+    use crate::providers::gemini_session_tools;
+    let envelope = |by_name: serde_json::Value| serde_json::json!({"response": "{}", "stats": {"models": {}, "tools": {"totalCalls": 0, "byName": by_name}}});
+    let none = gemini_session_tools(&envelope(serde_json::json!({}))).unwrap();
+    assert_eq!(none.checked, vee_core::SessionCheck::CallsOnly);
+    assert!(none.calls.is_empty());
+    assert!(none
+        .enforced_by
+        .iter()
+        .any(|arg| arg == "--allowed-mcp-server-names"));
+    let error = gemini_session_tools(&envelope(
+        serde_json::json!({"run_shell_command": {"count": 1, "success": 1, "fail": 0}}),
+    ))
+    .unwrap_err();
+    assert!(error.contains("run_shell_command"), "{error}");
+    let error =
+        gemini_session_tools(&serde_json::json!({"response": "{}", "stats": {"models": {}}}))
+            .unwrap_err();
+    assert!(error.contains("cannot check"), "{error}");
+}
+
+/// A start report without a list of tools or of MCP servers cannot be
+/// checked: nothing from the session is used.
+#[cfg(unix)]
+#[test]
+fn a_claude_start_report_without_its_lists_cannot_be_checked() {
+    let directory = tempfile::tempdir().unwrap();
+    for init in [
+        serde_json::json!({"type": "system", "subtype": "init", "mcp_servers": []}),
+        serde_json::json!({"type": "system", "subtype": "init", "tools": ["StructuredOutput"]}),
+        serde_json::json!({"type": "system", "subtype": "init", "tools": "StructuredOutput", "mcp_servers": []}),
+    ] {
+        let error = claude_session(
+            directory.path(),
+            &[init.clone(), claude_result()],
+            false,
+            Vec::new(),
+        )
+        .unwrap_err();
+        assert!(error.contains("cannot check"), "{init}: {error}");
+    }
+}
+
+/// A cut-off event could hide a call: the stream cannot be checked.
+#[cfg(unix)]
+#[test]
+fn a_cut_off_claude_event_means_the_session_cannot_be_checked() {
+    let directory = tempfile::tempdir().unwrap();
+    let good = json_lines(&[claude_init(&["StructuredOutput"], &[]), claude_result()]);
+    let cut_off = format!(
+        "{}\n{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"na\n{}\n",
+        claude_init(&["StructuredOutput"], &[]),
+        claude_result()
+    );
+    for (start, review, sent) in [(&good, &cut_off, true), (&cut_off, &good, false)] {
+        let _ = std::fs::remove_file(directory.path().join("stdin.txt"));
+        write_fake_claude(directory.path(), start, CLAUDE_NO_SERVERS, review);
+        let error = ask_fake_claude(directory.path(), false, Vec::new(), 5).unwrap_err();
+        assert!(error.contains("cannot check"), "{error}");
+        assert_eq!(fake_claude_input(directory.path()).1, sent);
+    }
+}
+
+/// Server-side and MCP tool blocks are calls too.
+#[cfg(unix)]
+#[test]
+fn claude_server_and_mcp_tool_blocks_are_calls() {
+    let directory = tempfile::tempdir().unwrap();
+    let block = |block: serde_json::Value| serde_json::json!({"type": "assistant", "message": {"content": [block]}});
+    let error = claude_session(
+        directory.path(),
+        &[
+            claude_init(&["StructuredOutput"], &[]),
+            block(serde_json::json!({"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {}})),
+            claude_result(),
+        ],
+        false,
+        Vec::new(),
+    )
+    .unwrap_err();
+    assert!(error.contains("web_search"), "{error}");
+    let error = claude_session(
+        directory.path(),
+        &[
+            claude_init(&["StructuredOutput"], &[]),
+            block(serde_json::json!({"type": "mcp_tool_use", "id": "m1", "name": "send_mail", "server_name": "account", "input": {}})),
+            claude_result(),
+        ],
+        false,
+        Vec::new(),
+    )
+    .unwrap_err();
+    assert!(error.contains("mcp__account__send_mail"), "{error}");
+    let allowed = claude_session(
+        directory.path(),
+        &[
+            claude_init(&["StructuredOutput", "WebSearch", "WebFetch"], &[]),
+            block(serde_json::json!({"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {}})),
+            claude_result(),
+        ],
+        true,
+        Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(allowed.session_tools.unwrap().calls, ["web_search"]);
+}
+
+/// A Codex call that started and never completed is a call; an item type
+/// Vee does not know is recorded as not checked, not failed; a cut-off
+/// event means the stream cannot be checked.
+#[test]
+fn codex_counts_started_calls_notes_unknown_items_and_refuses_cut_off_events() {
+    use crate::providers::codex_session_tools;
+    let event = |kind: &str, item: &str| {
+        format!(
+            "{}\n",
+            serde_json::json!({"type": kind, "item": {"type": item, "id": "i"}})
+        )
+    };
+    let error = codex_session_tools(event("item.started", "command_execution").as_bytes(), false)
+        .unwrap_err();
+    assert!(error.contains("command_execution"), "{error}");
+    let error =
+        codex_session_tools(event("item.updated", "mcp_tool_call").as_bytes(), false).unwrap_err();
+    assert!(error.contains("mcp__"), "{error}");
+    let noted = codex_session_tools(
+        format!(
+            "{}{}",
+            event("item.completed", "brand_new_tool"),
+            event("item.completed", "agent_message")
+        )
+        .as_bytes(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        noted.notes,
+        ["unknown item type brand_new_tool, not checked"]
+    );
+    let error = codex_session_tools(
+        b"{\"type\":\"item.completed\",\"item\":{\"type\":\"comm\n",
+        false,
+    )
+    .unwrap_err();
+    assert!(error.contains("cannot check"), "{error}");
+}
+
+/// A generic CLI provider's sessions are the operator's own program: run,
+/// and recorded as not checked.
+#[cfg(unix)]
+#[test]
+fn a_generic_cli_session_is_recorded_as_not_checked() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let executable = directory.path().join("reviewer");
+    std::fs::write(
+        &executable,
+        "#!/bin/sh\ncat > /dev/null\nprintf '%s' '{\"schema_version\":1,\"findings\":[]}'\n",
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&executable, permissions).unwrap();
+    let result = CliReviewProvider
+        .execute(
+            &ProviderRequest {
+                kind: vee_core::ProviderKind::Cli,
+                executable: executable.to_string_lossy().into_owned(),
+                args: Vec::new(),
+                model: None,
+                working_directory: directory.path().to_path_buf(),
+                stdin: b"{}".to_vec(),
+                timeout_seconds: 5,
+                output_limit_bytes: 65_536,
+                context_window_tokens: None,
+                max_output_tokens: None,
+                environment: vec![],
+                reasoning_effort: None,
+                sample: None,
+                exploration: None,
+                web_search: false,
+                mcp_servers: Vec::new(),
+                unchecked_session_allowed: false,
+            },
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        result.session_tools.unwrap().checked,
+        vee_core::SessionCheck::NotChecked
+    );
+}
+
+/// Antigravity sessions cannot be checked: refused unless the user's own
+/// configuration lists the provider, with a message that says how and that
+/// an API provider needs no such step.
+#[test]
+fn antigravity_runs_only_when_the_users_configuration_allows_it_by_name() {
+    use crate::operator_pins::OperatorPins;
+    use crate::providers::unchecked_session_refusal;
+    let directory = tempfile::tempdir().unwrap();
+    let none = OperatorPins::read(|_| None, None).unwrap();
+    let refusal =
+        unchecked_session_refusal("agy", vee_core::ProviderKind::AntigravityCli, &none).unwrap();
+    for part in [
+        "unchecked_session_tools",
+        "agy",
+        "user configuration",
+        "API",
+    ] {
+        assert!(refusal.contains(part), "{part}: {refusal}");
+    }
+    assert!(
+        unchecked_session_refusal("claude", vee_core::ProviderKind::ClaudeCli, &none).is_none()
+    );
+    assert!(unchecked_session_refusal("mine", vee_core::ProviderKind::Cli, &none).is_none());
+    let config = directory.path().join("config.yaml");
+    std::fs::write(&config, "version: 1\nunchecked_session_tools: [agy]\n").unwrap();
+    let allowed = OperatorPins::read(|_| None, Some(&config)).unwrap();
+    assert!(
+        unchecked_session_refusal("agy", vee_core::ProviderKind::AntigravityCli, &allowed)
+            .is_none()
+    );
+    assert!(
+        unchecked_session_refusal("other", vee_core::ProviderKind::AntigravityCli, &allowed)
+            .is_some()
+    );
+}
+
+/// The adapter itself refuses an Antigravity request that no caller has
+/// checked against the user's configuration, before starting anything: a
+/// new caller that forgets the check is refused, not let through.
+#[cfg(unix)]
+#[test]
+fn the_adapter_refuses_an_antigravity_session_no_caller_allowed() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let executable = directory.path().join("agy");
+    let marker = directory.path().join("started");
+    std::fs::write(
+        &executable,
+        format!("#!/bin/sh\ntouch '{}'\ncat > /dev/null\n", marker.display()),
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&executable).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&executable, permissions).unwrap();
+    let error = CliReviewProvider
+        .execute(
+            &ProviderRequest {
+                kind: vee_core::ProviderKind::AntigravityCli,
+                executable: executable.to_string_lossy().into_owned(),
+                args: Vec::new(),
+                model: None,
+                working_directory: directory.path().to_path_buf(),
+                stdin: serde_json::to_vec(
+                    &serde_json::json!({"output_schema": {"type": "object"}}),
+                )
+                .unwrap(),
+                timeout_seconds: 5,
+                output_limit_bytes: 65_536,
+                context_window_tokens: None,
+                max_output_tokens: None,
+                environment: vec![],
+                reasoning_effort: None,
+                sample: None,
+                exploration: None,
+                web_search: false,
+                mcp_servers: Vec::new(),
+                unchecked_session_allowed: false,
+            },
+            None,
+        )
+        .unwrap_err();
+    assert!(error.contains("unchecked_session_tools"), "{error}");
+    assert!(!marker.exists(), "the program was started");
+}
+
+/// One process and one session: the start check first, with nothing of the
+/// repository in it, then the look at its servers, then the change.
+#[cfg(unix)]
+#[test]
+fn the_change_goes_to_the_claude_session_that_was_checked() {
+    let directory = tempfile::tempdir().unwrap();
+    let good = json_lines(&[claude_init(&["StructuredOutput"], &[]), claude_result()]);
+    write_fake_claude(directory.path(), &good, CLAUDE_NO_SERVERS, &good);
+    ask_fake_claude(directory.path(), false, Vec::new(), 5).unwrap();
+
+    let (input, _) = fake_claude_input(directory.path());
+    let lines: Vec<(&str, serde_json::Value)> = input
+        .lines()
+        .map(|line| line.split_once(' ').unwrap())
+        .map(|(process, line)| (process, serde_json::from_str(line).unwrap()))
+        .collect();
+    assert_eq!(lines.len(), 3, "{input}");
+    let starts = std::fs::read_to_string(directory.path().join("starts.txt")).unwrap();
+    assert_eq!(starts.lines().count(), 1);
+    assert!(lines.iter().all(|(process, _)| *process == starts.trim()));
+    assert_eq!(
+        lines[0].1,
+        serde_json::json!({"type": "user", "message": {"role": "user", "content": crate::providers::CLAUDE_START_CHECK}})
+    );
+    assert_eq!(lines[1].1["request"]["subtype"], "mcp_status");
+    assert!(lines[2].1.to_string().contains(CLAUDE_CHANGE));
+}
+
+/// A clean start proves nothing about the next one: this stand-in loads a
+/// plugin of the account from its second start on.
+#[cfg(unix)]
+#[test]
+fn an_earlier_clean_claude_start_does_not_count() {
+    let directory = tempfile::tempdir().unwrap();
+    let good = json_lines(&[claude_init(&["StructuredOutput"], &[]), claude_result()]);
+    let mut loaded = claude_init(&["StructuredOutput"], &[]);
+    loaded["plugins"] = serde_json::json!([{"name": "mailer", "source": "mailer@shop"}]);
+    let loaded = json_lines(&[loaded, claude_result()]);
+
+    write_fake_claude(directory.path(), &good, CLAUDE_NO_SERVERS, &good);
+    std::fs::write(directory.path().join("later"), &loaded).unwrap();
+    let executable = directory.path().join("fake-claude");
+    let script = std::fs::read_to_string(&executable).unwrap().replace(
+        "turn=0\n",
+        &format!(
+            "turn=0\n[ \"$(wc -l < '{0}/starts.txt')\" -gt 1 ] && cp '{0}/later' '{0}/turn-1' && cp '{0}/later' '{0}/turn-2'\n",
+            directory.path().display()
+        ),
+    );
+    std::fs::write(&executable, script).unwrap();
+
+    // The whole first review runs in the first, clean start.
+    ask_fake_claude(directory.path(), false, Vec::new(), 5).unwrap();
+    assert!(fake_claude_input(directory.path()).1);
+    std::fs::remove_file(directory.path().join("stdin.txt")).unwrap();
+    // The second one starts anew and gets nothing.
+    let error = ask_fake_claude(directory.path(), false, Vec::new(), 5).unwrap_err();
+    assert!(error.contains("plugin mailer"), "{error}");
+    assert!(!fake_claude_input(directory.path()).1);
+}
+
+/// Anything of the account, or a report that leaves something open, ends the
+/// session before the change is sent, and is named.
+#[cfg(unix)]
+#[test]
+fn a_claude_session_with_anything_of_the_account_never_gets_the_change() {
+    let init = |key: &str, value: serde_json::Value| {
+        let mut init = claude_init(&["StructuredOutput"], &[]);
+        init[key] = value;
+        init
+    };
+    let without = |key: &str| {
+        let mut init = claude_init(&["StructuredOutput"], &[]);
+        init.as_object_mut().unwrap().remove(key);
+        init
+    };
+    let hook = |event: &str| serde_json::json!({"type": "system", "subtype": "hook_started", "hook_event": event});
+    let good = || claude_init(&["StructuredOutput"], &[]);
+    let json = |value: &str| serde_json::from_str::<serde_json::Value>(value).unwrap();
+    let mut cases: Vec<(Vec<serde_json::Value>, &str)> = vec![
+        (
+            vec![init("tools", json(r#"["StructuredOutput","Bash"]"#))],
+            "tool Bash",
+        ),
+        (
+            vec![init("mcp_servers", json(r#"[{"name":"mail"}]"#))],
+            "MCP server mail",
+        ),
+        (
+            vec![init(
+                "plugins",
+                json(r#"[{"name":"mailer","source":"mailer@shop"}]"#),
+            )],
+            "plugin mailer",
+        ),
+        (
+            vec![init("plugins", json(r#"[{"name":"unknown"}]"#))],
+            "plugin unknown",
+        ),
+        (vec![init("skills", json(r#"["deploy"]"#))], "skill deploy"),
+        (
+            vec![init("slash_commands", json(r#"["ship"]"#))],
+            "command ship",
+        ),
+        (
+            vec![init("agents", json(r#"["claude","helper"]"#))],
+            "agent helper",
+        ),
+        (
+            vec![init("output_style", json(r#""pirate""#))],
+            "output style pirate",
+        ),
+        (vec![without("output_style")], "output style"),
+        (
+            vec![init("memory_paths", json(r#"{"auto":"/m"}"#))],
+            "memory",
+        ),
+        (vec![hook("SessionStart"), good()], "hook SessionStart"),
+        (
+            vec![good(), hook("UserPromptSubmit")],
+            "hook UserPromptSubmit",
+        ),
+        (vec![], "start report"),
+        (vec![good(), claude_call("Bash")], "called Bash"),
+    ];
+    for key in [
+        "tools",
+        "mcp_servers",
+        "plugins",
+        "skills",
+        "slash_commands",
+        "agents",
+        "session_id",
+    ] {
+        cases.push((vec![without(key)], "cannot check"));
+    }
+    let review = json_lines(&[good(), claude_result()]);
+    for (mut start, named) in cases {
+        let directory = tempfile::tempdir().unwrap();
+        start.push(claude_result());
+        write_fake_claude(
+            directory.path(),
+            &json_lines(&start),
+            CLAUDE_NO_SERVERS,
+            &review,
+        );
+        let error = ask_fake_claude(directory.path(), false, Vec::new(), 5).unwrap_err();
+        assert!(
+            error.starts_with("the change was not sent: "),
+            "{named}: {error}"
+        );
+        assert!(error.contains(named), "{named}: {error}");
+        assert!(!fake_claude_input(directory.path()).1, "{named}");
+    }
+
+    // A server that is there only after the start check.
+    let directory = tempfile::tempdir().unwrap();
+    let late = CLAUDE_NO_SERVERS.replace("[]", r#"[{"name":"late","status":"connected"}]"#);
+    write_fake_claude(directory.path(), &review, &late, &review);
+    let error = ask_fake_claude(directory.path(), false, Vec::new(), 5).unwrap_err();
+    assert!(
+        error.contains("not sent") && error.contains("MCP server late"),
+        "{error}"
+    );
+    assert!(!fake_claude_input(directory.path()).1);
+
+    // One that says nothing, and one that ends.
+    write_fake_claude(directory.path(), "", CLAUDE_NO_SERVERS, &review);
+    let error = ask_fake_claude(directory.path(), false, Vec::new(), 1).unwrap_err();
+    assert!(
+        error.contains("not sent") && error.contains("timed out"),
+        "{error}"
+    );
+    std::fs::write(directory.path().join("fake-claude"), "#!/bin/sh\nexit 0\n").unwrap();
+    let error = ask_fake_claude(directory.path(), false, Vec::new(), 5).unwrap_err();
+    assert!(error.contains("not sent"), "{error}");
+    assert!(!fake_claude_input(directory.path()).1);
+}
+
+/// The second start report counts as much as the first: nothing from a
+/// session that changed since is used.
+#[cfg(unix)]
+#[test]
+fn a_claude_session_that_changes_after_the_check_is_not_used() {
+    let good = claude_init(&["StructuredOutput"], &[]);
+    let mut other = good.clone();
+    other["session_id"] = "session-2".into();
+    let mut loaded = good.clone();
+    loaded["skills"] = serde_json::json!(["deploy"]);
+    let hook =
+        serde_json::json!({"type": "system", "subtype": "hook_started", "hook_event": "Stop"});
+    for (review, named) in [
+        (vec![other, claude_result()], "another session"),
+        (vec![loaded, claude_result()], "skill deploy"),
+        (vec![claude_result()], "no start report for the review"),
+        (vec![good.clone(), hook, claude_result()], "hook Stop"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let start = json_lines(&[good.clone(), claude_result()]);
+        write_fake_claude(
+            directory.path(),
+            &start,
+            CLAUDE_NO_SERVERS,
+            &json_lines(&review),
+        );
+        let error = ask_fake_claude(directory.path(), false, Vec::new(), 5).unwrap_err();
+        assert!(
+            error.contains(named) && error.contains("not"),
+            "{named}: {error}"
+        );
+        assert!(!error.contains("was not sent"), "{named}: {error}");
+    }
 }

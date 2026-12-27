@@ -6745,13 +6745,13 @@ fn a_repository_endpoint_off_the_operators_pin_is_refused_from_each_pin_source()
     let operator = dir.path().join("operator.yaml");
     fs::write(
         &operator,
-        "version: 1\npins:\n  azure_openai_endpoint: https://team.openai.azure.com\n",
+        "version: 1\ntrusted_base: working-tree\npins:\n  azure_openai_endpoint: https://team.openai.azure.com\n",
     )
     .unwrap();
     // A user config with no pins, so the flag and the variable are the
     // only pins (a VEE_CONFIG naming a missing file refuses the review).
     let no_pins = dir.path().join("no-pins.yaml");
-    fs::write(&no_pins, "version: 1\n").unwrap();
+    fs::write(&no_pins, "version: 1\ntrusted_base: working-tree\n").unwrap();
     let review = |configure: &dyn Fn(&mut Command)| {
         let mut command = vee();
         command
@@ -6844,7 +6844,7 @@ fn a_provider_task_refuses_pins_from_a_user_config_inside_the_repository() {
     let inside = root.join("ci").join("vee.yaml");
     fs::write(
         &inside,
-        "version: 1\npins:\n  azure_openai_endpoint: https://vee-pin-test-unregistered.openai.azure.com\n",
+        "version: 1\ntrusted_base: working-tree\npins:\n  azure_openai_endpoint: https://vee-pin-test-unregistered.openai.azure.com\n",
     )
     .unwrap();
     let output = vee()
@@ -8706,6 +8706,11 @@ esac
         provider.display()
     );
     fs::write(root.join(".vee.yaml"), config).unwrap();
+    // The configuration is committed on main, the ref `vee mcp serve`
+    // trusts below; tracked.rs stays changed in the working tree.
+    assert!(git(&["add", ".vee.yaml", "reviewer.md"]).status.success());
+    assert!(git(&["commit", "-qm", "configuration"]).status.success());
+    assert!(git(&["branch", "-M", "main"]).status.success());
     let report_dir = tempfile::tempdir().unwrap();
     let markdown_report = report_dir.path().join("review-report.md");
     let output = vee()
@@ -8924,6 +8929,7 @@ esac
         let mut command = tokio::process::Command::from(vee());
         command
             .args(["mcp", "serve", "--transport", "stdio"])
+            .env("VEE_CONFIG", support::user_config_trusting_main())
             .current_dir(root)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -9474,7 +9480,7 @@ printf '%s' '{"schema_version":1,"findings":[]}'
     fs::write(
         &user_config,
         format!(
-            "version: 1\nproviders:\n  local-codex:\n    kind: cli\n    executable: {}\n    egress: local\n",
+            "version: 1\ntrusted_base: working-tree\nproviders:\n  local-codex:\n    kind: cli\n    executable: {}\n    egress: local\n",
             provider.display()
         ),
     )
@@ -9502,7 +9508,7 @@ printf '%s' '{"schema_version":1,"findings":[]}'
     let review_id = value["review_id"].as_str().unwrap();
     fs::write(
         &user_config,
-        "version: 1\nproviders:\n  local-codex:\n    kind: cli\n    executable: /bin/true\n    egress: local\n",
+        "version: 1\ntrusted_base: working-tree\nproviders:\n  local-codex:\n    kind: cli\n    executable: /bin/true\n    egress: local\n",
     )
     .unwrap();
     let check = vee()
@@ -9664,7 +9670,7 @@ fn a_sampled_review_records_each_sample_and_its_input_by_part() {
         r##"#!/bin/sh
 if [ "$1" = '--version' ]; then printf '%s\n' 'codex-cli 0.99.1-test'; exit 0; fi
 cat >/dev/null
-printf '%s\n' '{"type":"item.completed","item":{"type":"command_execution","command":"rg main"}}' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"schema_version\":1,\"findings\":[]}"}}' '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":8}}'
+printf '%s\n' '{"type":"item.completed","item":{"type":"web_search","query":"rust main"}}' '{"type":"item.completed","item":{"type":"agent_message","text":"{\"schema_version\":1,\"findings\":[]}"}}' '{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":8}}'
 "##,
     )
     .unwrap();
@@ -9674,7 +9680,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"command_execution","comm
     fs::write(
         root.join(".vee.yaml"),
         format!(
-            "version: 1\nreview:\n  context:\n    changed_files: whole\nproviders:\n  codex:\n    kind: codex_cli\n    executable: {}\nreviewers:\n  correctness:\n    provider: codex\n    instructions_file: reviewer.md\n    samples: 3\n",
+            "version: 1\nreview:\n  context:\n    changed_files: whole\nproviders:\n  codex:\n    kind: codex_cli\n    executable: {}\nreviewers:\n  correctness:\n    provider: codex\n    instructions_file: reviewer.md\n    samples: 3\n    web_search: true\n",
             provider.display()
         ),
     )
@@ -9692,6 +9698,16 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"command_execution","comm
     assert_eq!(outcome["usage"]["input_tokens"], 300, "{outcome}");
     assert_eq!(outcome["usage"]["cached_input_tokens"], 180, "{outcome}");
     assert_eq!(outcome["usage"]["tool_calls"], 3, "{outcome}");
+    // Each call was one the configuration allows, and is recorded.
+    assert_eq!(
+        outcome["session_tools"]["checked"], "calls_only",
+        "{outcome}"
+    );
+    assert_eq!(
+        outcome["session_tools"]["calls"],
+        serde_json::json!(["web_search"]),
+        "{outcome}"
+    );
 
     let samples = outcome["samples"].as_array().expect("samples");
     let mut indexes = samples
@@ -11944,7 +11960,11 @@ fn automatic_effort_is_chosen_from_the_change_risk_and_replayed_by_the_gate() {
     )).unwrap();
     let user = root.join("user.yaml");
     let review = |machine: &str, args: &[&str]| {
-        fs::write(&user, format!("version: 1\nreview:\n  effort: {machine}\n")).unwrap();
+        fs::write(
+            &user,
+            format!("version: 1\ntrusted_base: working-tree\nreview:\n  effort: {machine}\n"),
+        )
+        .unwrap();
         if calls.exists() {
             fs::remove_dir_all(&calls).unwrap();
         }
@@ -12044,7 +12064,7 @@ fn review_effort_flag_selects_a_reviewer_this_machines_lower_effort_skips() {
     fs::write(root.join("reviewer.md"), "Review the changed code.\n").unwrap();
     fs::write(
         root.join("user.yaml"),
-        "version: 1\nreview:\n  effort: low\n",
+        "version: 1\ntrusted_base: working-tree\nreview:\n  effort: low\n",
     )
     .unwrap();
     let calls = root.join("calls");
@@ -12974,7 +12994,7 @@ fn mcp_review_changes_reports_progress_notifications() {
             .unwrap()
             .success());
     };
-    git(&["init", "-q"]);
+    git(&["init", "-q", "-b", "main"]);
     git(&["config", "user.email", "vee@example.invalid"]);
     git(&["config", "user.name", "Vee test"]);
     fs::write(root.join("lib.rs"), "pub fn value() -> u8 { 1 }\n").unwrap();
@@ -13002,6 +13022,7 @@ fn mcp_review_changes_reports_progress_notifications() {
 
     let mut server = vee()
         .args(["mcp", "serve", "--transport", "stdio"])
+        .env("VEE_CONFIG", support::user_config_trusting_main())
         .current_dir(root)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())

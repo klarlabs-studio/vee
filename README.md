@@ -154,7 +154,7 @@ Prefer a provider that calls an API directly (`openai_compatible`, `ollama_nativ
 
 Tool use is allowed on purpose only in Vee's configuration, never through the CLI's account: exploration of the review snapshot (`review.exploration.enabled`, `claude_cli`), web search (`web_search: true` on a reviewer, `claude_cli` or `codex_cli`) and your team's MCP servers with their listed tools (`mcp_servers`, `claude_cli`). What each CLI gets from its account today:
 
-- `claude_cli`: only Vee's MCP servers (`--strict-mcp-config`). The account's plugins and skills still load into the session; built-in tools are off (`--tools ""`; the session has only the CLI's structured-output tool), so its skills cannot be invoked as a tool.
+- `claude_cli`: only Vee's MCP servers (`--strict-mcp-config`), no built-in tools (`--tools`), and nothing of the account: no plugins, skills, commands, agents, hooks, settings, `CLAUDE.md`, memory or output style (`--restricted`, `--disable-slash-commands`), and no transcript (`--no-session-persistence`). **Each review starts with a short extra call:** a fixed text without anything from your repository. Vee checks what the session has loaded, and only then sends the change to the same session. That takes a little time and a few thousand input tokens of your plan. If anything of the account is loaded, or Vee cannot tell, it stops and names it. Settings that an administrator installs for the whole machine still apply: a hook of theirs stops the review, but Vee cannot see an administrator's `CLAUDE.md`. For teams and CI we recommend a provider with an API key ([ADR 0084](docs/adr/0084-check-a-claude-session-before-the-change-is-sent.md)).
 - `codex_cli`: Vee starts it with `--ignore-user-config`, so the account's MCP servers in `config.toml` do not load, according to Codex's documentation; not checked in a session.
 - `gemini_cli`: no MCP server and no extension of the account (`--allowed-mcp-server-names` with a name no configuration uses, `-e none`), per the Gemini CLI's documentation; not checked in a session. Its own instruction files may still load.
 - `antigravity_cli` (`agy`): the account's MCP servers and plugins load; the CLI has no switch to keep them out of one session. `vee doctor` says so.
@@ -550,3 +550,7 @@ Use `vee verification diagnose RUN_ID --output json` or MCP `diagnose_verificati
 The CLI and MCP review, verification, impact, and gate paths call the same `vee-application` services. Task cancellation is cooperative: Vee terminates the active provider child process; snapshot capture and local database operations complete or fail at their next synchronous boundary.
 
 Findings merged across configured reviewers retain sorted `reviewer_ids` to expose independent reviewer agreement in reports and persisted records. When multiple reviewers report the same fingerprint, `reviewer_arbitration` preserves each report, marks severity/confidence/rationale disagreement, lists matching global or reviewer-specific rules, and records whether the final gate blocks it. Markdown reviews include the same arbitration summary.
+
+## License
+
+Vee is licensed under the [Apache License 2.0](LICENSE). Releases up to 0.2.0-alpha.7 are under the MIT License.

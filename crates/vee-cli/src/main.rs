@@ -3015,6 +3015,7 @@ fn run() -> Result<u8> {
         },
         Command::Mcp { command } => match command {
             McpCommand::Serve { transport: _ } => {
+                vee_application::trusted_config::refuse_working_tree();
                 mcp::serve_stdio()?;
                 Ok(0)
             }
@@ -4473,6 +4474,7 @@ fn run() -> Result<u8> {
                 tls_cert,
                 tls_key,
             } => {
+                vee_application::trusted_config::refuse_working_tree();
                 let tls = match (tls_cert, tls_key) {
                     (Some(certificate), Some(private_key)) => Some(
                         vee_http::tls::server_config(&vee_http::tls::TlsFiles {

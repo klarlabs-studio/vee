@@ -15,7 +15,7 @@ For the version and a first draft of the notes, run `relicta plan`, then `relict
 
 ## Supported installation and upgrade
 
-Install a release with the shell or PowerShell installer attached to it, or use the container image (see the README). To build from source instead, you need Rust 1.89 or later and Git: install the CLI from a checkout with `cargo install --path crates/vee-cli --locked`. Upgrade by checking out the desired revision and rerunning the command with `--force`. Repository review history is stored under `.vee/`; recommend a backup before upgrades that include storage migrations.
+Install a release with the shell or PowerShell installer attached to it, or use the container image (see the README). To build from source instead, you need Rust 1.89 or later and Git: install the CLI from a checkout with `cargo install --path crates/vee-cli --locked`. Upgrade by checking out the desired revision and rerunning the command with `--force`. Repository review history is stored under `.vee/`; Vee keeps a copy (`vee.sqlite.v<version>.bak`) before it upgrades a store, which an older version needs to go back.
 
 Provider CLIs and credentials are configured by each user and are not bundled. Node.js is needed to rebuild the checked-in local UI bundle and to run its browser workflow tests, not to build a checkout that already contains current `web/dist` assets.
 
@@ -95,9 +95,16 @@ The installers check each archive against the checksum built into them. `VEE_DOW
 - **macOS:** the binaries are signed with a Developer ID and notarized, so Gatekeeper accepts them when they were downloaded in a browser. A prerelease is not signed, so macOS blocks one downloaded in a browser until the user allows it; the installers are not affected. Windows binaries are not code-signed, so SmartScreen may warn about them.
 - **Signatures:** a release is signed with a maintainer key once `sha256.sum.sig` is attached to it. Until a maintainer signs it, its integrity rests on GitHub's provenance attestations and the published checksums. The installers check checksums, not the signature.
 - **Hosted acceptance covers GitHub only.** Hosted CI runs on Linux, macOS and Windows. The GitHub lifecycle acceptance runbook passed against a real repository on 2026-12-02 ([record](acceptance/github-hosted-2026-12-02.md)). The other hosts (GitLab, Bitbucket Cloud and Data Center, Azure DevOps, Gerrit, Gitea and Forgejo) and the documentation, design and work-item connectors are tested against HTTP fixtures only; real-account acceptance for them is still open.
-- **0.2.0-alpha.7 is an alpha.** Its new features are tested against fixtures and fake providers. The exceptions: the Claude CLI's strict MCP configuration was checked in four real sessions (claude-sonnet-5-5, Claude Code 2.1.358), and the tool-description context against a real change without a model. The Gemini CLI's allow list follows its documentation and was not tried in a session. Configuration and JSON contracts may still change before 0.2.0.
+- **0.2.0-alpha.8 is an alpha.** Its new features are tested against fixtures and stand-in providers. The exceptions: a review with the real Claude program (Claude Code 2.1.358) against a server of our own, without a model; and the way from the released 0.2.0-alpha.7 to this version and back. On Windows the trusted source has one test; the others need a unix shell. Codex's and Gemini's session checks follow their documentation and were not tried in a session. Configuration and JSON contracts may still change before 0.2.0.
 
 ## Latest clean-source acceptance
+
+Release candidate for 0.2.0-alpha.8, checked on 2026-12-27, before its pull request, with Rust 1.100.1. Only this document changed afterwards.
+- **macOS (arm64):** `scripts/verify-clean-build.py` passed from a fresh source copy: `npm ci` found 0 vulnerabilities, the UI rebuilt byte-for-byte, 55 browser tests, formatting and strict Clippy passed, 1,377 locked workspace tests passed (2 ignored), and the installed binary returned `vee 0.2.0-alpha.8`. The acceptance scripts it runs also passed.
+- **Linux (arm64, in a container):** 1,378 tests passed (2 ignored), every crate kept its minimum coverage, and strict Clippy and the acceptance scripts passed.
+- **Windows:** all crates and tests passed strict Clippy for `x86_64-pc-windows-gnu`, and `vee.exe` was built. Nothing was run there; hosted CI does that.
+
+The local-overhead benchmark was not repeated.
 
 Release candidate for 0.2.0-alpha.7, checked on 2026-12-24 at `2121983` on macOS (arm64), Rust 1.97.0. `scripts/verify-clean-build.py` passed from a fresh source copy, run with the acceptance requirements in a virtualenv: `npm ci` found 0 vulnerabilities, the UI rebuilt byte-for-byte, 55 browser tests, formatting and strict Clippy passed, 1,269 locked workspace tests passed (1 ignored), and the installed binary returned `vee 0.2.0-alpha.7`. The acceptance scripts it runs also passed. The hosted CI on that commit ([run 51574373451](https://github.com/klarlabs-studio/vee/actions/runs/51574373451)) was green on Linux, macOS and Windows. Only this document, the CHANGELOG and the README changed after that commit. The local-overhead benchmark was not repeated.
 
