@@ -422,6 +422,223 @@ fn an_api_provider_sends_nothing_without_its_key_and_nothing_twice() {
     assert_eq!(requests(), 2, "{}", text(&output));
 }
 
+/// A provider that reports a finding in `a.rs` once, resting on `b.rs`, and
+/// then only answers what it is asked: `fixed`, with the quote in `answer`, or
+/// nothing. It keeps its last request.
+fn reports_once(fixture: &Fixture) {
+    let provider = fixture.path("provider");
+    fs::write(
+        &provider,
+        format!(
+            r#"#!/bin/sh
+[ "$1" = --version ] && {{ echo fake 1.0; exit 0; }}
+input=$(cat)
+printf '%s' "$input" > '{dir}/request'
+echo call >> '{dir}/calls'
+if [ "$(wc -l < '{dir}/calls')" -eq 1 ]; then
+  printf '%s' '{{"schema_version":1,"findings":[{{"category":"correctness","severity":"high","confidence":95,"rationale":"The limit is too low for this caller.","path":"a.rs","line":1,"cited_lines":[{{"path":"b.rs","quote":"fn one() {{ 2 }}"}}]}}]}}'
+elif [ -f '{dir}/answer' ]; then
+  id=$(printf '%s' "$input" | grep -o '"id":"find_[^"]*"' | head -1 | cut -d'"' -f4)
+  printf '{{"schema_version":1,"findings":[],"carried_verdicts":[{{"finding_id":"%s","verdict":"fixed","quote":"%s"}}]}}' "$id" "$(cat '{dir}/answer')"
+else
+  printf '%s' '{{"schema_version":1,"findings":[]}}'
+fi
+"#,
+            dir = fixture.dir.path().display()
+        ),
+    )
+    .unwrap();
+    executable(&provider);
+}
+
+/// #230: the finding is in `a.rs`, its cause in `b.rs`, and only `b.rs` is
+/// fixed. The finding is taken over, but not as if nothing had happened: it
+/// says where it is from, and the reviewer that reads the fix is asked about it
+/// in the same request.
+#[test]
+fn a_finding_whose_cause_was_in_another_file_is_not_just_repeated() {
+    let fixture = Fixture::new();
+    reports_once(&fixture);
+    let review = || {
+        let output = fixture.vee(
+            &fixture.root(),
+            &["review", "--base", "main", "--output", "json", "--gate"],
+        );
+        let review: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {}", text(&output)));
+        let shown = fixture.vee(
+            &fixture.root(),
+            &["reviews", "show", review["review_id"].as_str().unwrap()],
+        );
+        (output.status.code(), review, text(&shown))
+    };
+    let fix = |line: &str| {
+        fs::write(fixture.root().join("b.rs"), format!("{line}\n{REST}")).unwrap();
+        fixture.commit("fix b.rs only");
+    };
+    let (code, first, shown) = review();
+    assert_eq!(code, Some(1), "{shown}");
+    let id = first["findings"][0]["id"].clone();
+    assert!(!shown.contains("taken over"), "{shown}");
+
+    // Nobody answers. The finding stays and blocks, and says where it is from.
+    fix("fn one() { 30 }");
+    let (code, second, shown) = review();
+    assert_eq!(second["findings"][0]["id"], id);
+    assert_eq!(second["carried"]["finding_ids"], serde_json::json!([id]));
+    assert!(
+        shown.contains("1 finding was taken over from the earlier review")
+            && shown.contains("a.rs:1"),
+        "{shown}"
+    );
+    assert!(shown.contains("A full review settles this"), "{shown}");
+    assert_eq!(code, Some(1), "{shown}");
+    let request: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(fixture.path("request")).unwrap()).unwrap();
+    let asked = &request["carried_elsewhere"][0];
+    assert_eq!(asked["id"], id);
+    assert_eq!(asked["path"], "a.rs");
+    assert!(asked["source"].as_str().unwrap().contains("fn one() { 1 }"));
+    let sent: Vec<_> = request["context_files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|file| file.get("context_role").is_none())
+        .map(|file| &file["path"])
+        .collect();
+    assert_eq!(sent, ["b.rs"], "the unchanged file is not sent again");
+
+    // `fixed`, with a line that did not change: it stays.
+    fs::write(fixture.path("answer"), "// 5").unwrap();
+    fix("fn one() { 40 }");
+    assert_eq!(review().1["findings"][0]["id"], id);
+
+    // `fixed`, with a line of the change that the earlier review saw already.
+    fix("fn one() { 41 }\nfn seen() { 1 }");
+    review();
+    fs::write(fixture.path("answer"), "fn seen() { 1 }").unwrap();
+    fix("fn one() { 42 }\nfn seen() { 1 }");
+    assert_eq!(review().1["findings"][0]["id"], id);
+
+    // `fixed`, with the changed line of the other file: it is gone.
+    fs::write(fixture.path("answer"), "fn one() { 50 }").unwrap();
+    fix("fn one() { 50 }");
+    let (code, last, shown) = review();
+    assert_eq!(last["findings"], serde_json::json!([]), "{shown}");
+    assert_eq!(last["carried_fixes"][0]["path"], "b.rs");
+    assert_eq!(last["carried"]["findings"], 0);
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        fixture.calls(),
+        6,
+        "asked in the request that is sent anyway"
+    );
+}
+
+/// #230: `correctness` is asked about its finding in `a.rs` and answers
+/// `fixed` with a changed line of `other.rs`, which only `second` was sent.
+/// Nobody can close a finding with a line they were not sent.
+#[test]
+fn a_reviewer_cannot_close_a_finding_with_a_line_it_was_not_sent() {
+    let fixture = Fixture::new();
+    let provider = fixture.path("provider");
+    fs::write(
+        &provider,
+        format!(
+            r#"#!/bin/sh
+[ "$1" = --version ] && {{ echo fake 1.0; exit 0; }}
+input=$(cat)
+case "$input" in
+  *'"reviewer_id":"second"'*) printf '%s' '{{"schema_version":1,"findings":[]}}' ;;
+  *'"carried_elsewhere":'*)
+    id=$(printf '%s' "$input" | grep -o '"id":"find_[^"]*"' | head -1 | cut -d'"' -f4)
+    printf '{{"schema_version":1,"findings":[],"carried_verdicts":[{{"finding_id":"%s","verdict":"fixed","quote":"%s"}}]}}' "$id" "$(cat '{dir}/answer')" ;;
+  *) printf '%s' '{{"schema_version":1,"findings":[{{"category":"correctness","severity":"high","confidence":95,"rationale":"The limit is too low.","path":"a.rs","line":1}}]}}' ;;
+esac
+"#,
+            dir = fixture.dir.path().display()
+        ),
+    )
+    .unwrap();
+    executable(&provider);
+    let config = format!(
+        "version: 1\nproviders:\n  fake: {{ kind: cli, executable: '{}', version_args: [--version] }}\nreviewers:\n  correctness: {{ provider: fake, instructions_file: reviewer.md, include: [a.rs, b.rs] }}\n  second: {{ provider: fake, instructions_file: reviewer.md, include: ['**'], exclude: [a.rs, b.rs] }}\n{POLICY}",
+        provider.display()
+    );
+    fs::write(fixture.root().join(".vee.yaml"), config).unwrap();
+    fixture.commit("two reviewers");
+    let review = |b: &str, other: &str, answer: &str| {
+        for (name, line) in [("b.rs", b), ("other.rs", other)] {
+            fs::write(fixture.root().join(name), format!("{line}\n{REST}")).unwrap();
+        }
+        fs::write(fixture.path("answer"), answer).unwrap();
+        fixture.commit("push");
+        let output = fixture.vee(
+            &fixture.root(),
+            &["review", "--base", "main", "--output", "json", "--gate"],
+        );
+        let review: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {}", text(&output)));
+        (
+            output.status.code(),
+            review["findings"].as_array().unwrap().len(),
+        )
+    };
+    assert_eq!(review("fn b() { 1 }", "fn o() { 1 }", ""), (Some(1), 1));
+    // It changed, but the reviewer that answers did not get it.
+    assert_eq!(
+        review("fn b() { 2 }", "fn o() { 2 }", "fn o() { 2 }"),
+        (Some(1), 1)
+    );
+    // The changed line it was sent does close the finding.
+    assert_eq!(
+        review("fn b() { 3 }", "fn o() { 3 }", "fn b() { 3 }"),
+        (Some(0), 0)
+    );
+}
+
+/// #230: the questions keep to the limit on files, and a finding nobody is
+/// asked about stays.
+#[test]
+fn a_finding_nobody_can_be_asked_about_stays() {
+    let fixture = Fixture::new();
+    reports_once(&fixture);
+    let config = fs::read_to_string(fixture.root().join(".vee.yaml"))
+        .unwrap()
+        .replace("review:\n", "review:\n  max_context_files: 2\n");
+    fs::write(fixture.root().join(".vee.yaml"), config).unwrap();
+    fixture.commit("two files at most");
+    let review = || {
+        let output = fixture.vee(
+            &fixture.root(),
+            &["review", "--base", "main", "--output", "json"],
+        );
+        let review: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {}", text(&output)));
+        let request: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(fixture.path("request")).unwrap()).unwrap();
+        (review["findings"].as_array().unwrap().len(), request)
+    };
+    let change = |names: &[&str], value: u32| {
+        for name in names {
+            let line = format!("fn one() {{ {value} }}\n{REST}");
+            fs::write(fixture.root().join(name), line).unwrap();
+        }
+        fixture.commit("change");
+    };
+    assert_eq!(review().0, 1);
+    // One file is read again, so there is room for the question.
+    change(&["b.rs"], 30);
+    let (findings, request) = review();
+    assert_eq!(findings, 1);
+    assert!(request["carried_elsewhere"].is_array());
+    // Two are, and there is none.
+    change(&["b.rs", "other.rs"], 40);
+    let (findings, request) = review();
+    assert_eq!(findings, 1);
+    assert!(request.get("carried_elsewhere").is_none());
+}
+
 /// #230: a finding of a file that did not change is taken over without anybody
 /// looking at it again, so every output says so.
 #[test]

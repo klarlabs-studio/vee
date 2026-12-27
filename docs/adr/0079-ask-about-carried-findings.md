@@ -62,11 +62,34 @@ counted and checked later; the first ten are checked by hand, and if one
 was closed wrongly, suggesting the closure while leaving the thread open
 is proposed instead.
 
+**Refined on 2026-12-27: the cause may be in another file
+([#230](https://github.com/klarlabs-studio/vee/issues/230)).** A finding on
+a file that did not change was repeated word for word after its cause was
+fixed elsewhere. Now:
+
+- A reviewer that gets any changed file is also asked about the carried
+  findings on unchanged files of its scope (`carried_elsewhere`: the
+  finding and at most 41 lines around it). The files are not sent again and
+  no model call is added.
+- The quote that shows a fix may be on a changed line of any file reviewed
+  now, if the reviewer that quotes it was asked about the finding and was
+  sent that line. All other rules stay.
+- "Changed" is measured against the commit of the earlier review, so a line
+  that was there already proves nothing. When the repository does not have
+  that commit, as in a shallow clone or after an amended push, nobody is asked
+  about other files and the finding stays; in its own file the rule above
+  applies.
+- Every output names the findings that were taken over, and says that a full
+  review settles them.
+
 ## Consequences
 
-- A fix in another file than the finding's leaves the thread open, as
-  before; a person resolves it, or a later push that changes the
-  finding's hunk has it judged again.
+- A fix that only removes lines cannot be quoted, and one in a file that no
+  reviewer of the finding's file gets is not seen by it. The finding then
+  stays, and blocks if it did before, until its own lines change or a full
+  review (`--full`). That is on purpose: a finding is dropped only when a
+  reviewer says it is settled and a line proves it
+  ([#233](https://github.com/klarlabs-studio/vee/issues/233)).
 - The answer is model output about untrusted code; the quote check keeps
   a planted or invented answer from closing a thread with nothing
   changed, but a reviewer that wrongly says `fixed` about a real change
