@@ -83,7 +83,10 @@ pub fn execute_verification_capture(
         .ok()
         .flatten()
         .and_then(|status| status.code());
-    wait_for_pipes(&[&stdout.pipe, &stderr.pipe]);
+    // Cut output must not count: the missing part may hold the failure.
+    if !closed_in_time(&[&stdout.pipe, &stderr.pipe]) && status != VerificationStatus::TimedOut {
+        return Err(output_still_open("verification", exit_code));
+    }
     let mut stdout = stdout.bytes();
     let mut stderr = stderr.bytes();
     if status == VerificationStatus::Failed
@@ -522,7 +525,9 @@ pub fn execute_provider_reporting_exit(
             .try_wait()
             .map_err(|e| format!("waiting for provider: {e}"))?
         {
-            wait_for_pipes(&pipes);
+            if !closed_in_time(&[&stdout.pipe, &stderr.pipe]) {
+                return Err(output_still_open("provider", status.code()));
+            }
             let stdout = stdout.bytes();
             let stderr = stderr.bytes();
             if stdout.len() + stderr.len() > request.output_limit_bytes {
@@ -689,7 +694,10 @@ pub fn execute_provider_in_turns(
         }
         return Err(error);
     }
-    wait_for_pipes(&[&input, &stdout, &stderr.pipe]);
+    let exit_code = status.and_then(|status| status.code());
+    if !closed_in_time(&[&stdout, &stderr.pipe]) {
+        return Err(output_still_open("provider", exit_code));
+    }
     let stderr = stderr.bytes();
     if output.len() + stderr.len() > limit {
         return Err(format!(
@@ -701,7 +709,7 @@ pub fn execute_provider_in_turns(
     Ok(ProviderResult {
         stdout: output,
         stderr,
-        exit_code: status.and_then(|status| status.code()),
+        exit_code,
         usage: None,
         session_tools: None,
     })
@@ -843,12 +851,19 @@ impl Capture {
     }
 }
 
-/// Wait until the pipes are closed, at most `PIPE_GRACE` for all of them.
-fn wait_for_pipes(pipes: &[&Pipe]) {
+/// Wait until the pipes are closed, at most `PIPE_GRACE` for all of them, and
+/// say whether they were.
+fn closed_in_time(pipes: &[&Pipe]) -> bool {
     let deadline = std::time::Instant::now() + PIPE_GRACE;
-    for pipe in pipes {
-        pipe.ends_by(deadline);
-    }
+    pipes.iter().all(|pipe| pipe.ends_by(deadline))
+}
+
+/// Why the output of a program that has ended is not used.
+fn output_still_open(program: &str, exit_code: Option<i32>) -> String {
+    let code = exit_code.map_or_else(|| "none".to_owned(), |code| code.to_string());
+    format!(
+        "the {program} ended (exit code {code}), but a process it started still holds its output open, so the output may be cut; it is not used"
+    )
 }
 
 /// Stop the child and everything in its process group, and wait for its pipes,
@@ -886,7 +901,7 @@ fn terminate_process_tree(child: &mut std::process::Child, pipes: &[&Pipe]) {
 fn terminate_process_tree(child: &mut std::process::Child, pipes: &[&Pipe]) {
     let _ = child.kill();
     let _ = child.wait();
-    wait_for_pipes(pipes);
+    closed_in_time(pipes);
 }
 
 #[cfg(test)]
@@ -1694,54 +1709,93 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_child_that_gets_away_does_not_hold_vee() {
-        type Run = fn(&str) -> String;
+        type Run = fn(&str) -> Result<String, String>;
         let in_one_go: Run = |script| {
-            let mut request = shell_request(script);
-            request.output_limit_bytes = 1024;
-            match execute_provider_cancellable(&request, None) {
-                Ok(result) => String::from_utf8(result.stdout).unwrap(),
-                Err(error) => error,
-            }
+            let result = execute_provider_cancellable(&shell_request(script), None)?;
+            Ok(String::from_utf8(result.stdout).unwrap())
         };
-        let turns: Run = |script| match in_turns(script, None, &mut |_| Ok(Turn::Wait)) {
-            Ok(result) => String::from_utf8(result.stdout).unwrap(),
-            Err(error) => error,
+        let turns: Run = |script| {
+            let result = in_turns(script, None, &mut |_| Ok(Turn::Wait))?;
+            Ok(String::from_utf8(result.stdout).unwrap())
         };
         let verification: Run = |script| {
             let directory = tempfile::tempdir().unwrap();
-            let done = execute_verification_capture(
-                "snapshot",
-                "profile",
-                directory.path(),
-                &verification_profile(script),
-            )
-            .unwrap();
-            format!(
-                "{:?} {}",
-                done.run.status,
-                String::from_utf8_lossy(&done.stdout)
-            )
+            let profile = verification_profile(script);
+            let done =
+                execute_verification_capture("snapshot", "profile", directory.path(), &profile)?;
+            let stdout = String::from_utf8_lossy(&done.stdout);
+            Ok(format!("{:?} {stdout}", done.run.status))
         };
         let ends = A_CHILD_THAT_GETS_AWAY.to_owned();
         let hangs = format!("{A_CHILD_THAT_GETS_AWAY}; sleep 12");
-        for (name, run, script, expected) in [
-            ("one go, stopped", in_one_go, &hangs, "timed out"),
-            ("one go, ended", in_one_go, &ends, "started"),
-            ("in turns, stopped", turns, &hangs, "timed out"),
-            ("in turns, ended", turns, &ends, "started"),
-            (
-                "verification, stopped",
-                verification,
-                &hangs,
-                "TimedOut started",
-            ),
-            ("verification, ended", verification, &ends, "Passed started"),
-        ] {
-            let started = std::time::Instant::now();
-            let result = run(script);
-            let took = started.elapsed().as_secs_f32();
-            assert!(result.contains(expected), "{name}: {result}");
-            assert!(took < 8.0, "{name}: held for {took:.1} s");
-        }
+        std::thread::scope(|scope| {
+            for (name, run, script, expected) in [
+                ("one go, stopped", in_one_go, &hangs, "timed out"),
+                ("one go, ended", in_one_go, &ends, "may be cut"),
+                ("in turns, stopped", turns, &hangs, "timed out"),
+                ("in turns, ended", turns, &ends, "may be cut"),
+                (
+                    "verification, stopped",
+                    verification,
+                    &hangs,
+                    "TimedOut started",
+                ),
+                ("verification, ended", verification, &ends, "may be cut"),
+            ] {
+                scope.spawn(move || {
+                    let started = std::time::Instant::now();
+                    let result = run(script).unwrap_or_else(|error| error);
+                    let took = started.elapsed().as_secs_f32();
+                    assert!(result.contains(expected), "{name}: {result}");
+                    assert!(took < 8.0, "{name}: held for {took:.1} s");
+                });
+            }
+        });
+    }
+
+    /// The rest of the output comes from a child after the program ended with
+    /// success. The first part alone is a valid, shorter answer: it must not
+    /// be taken for the whole one.
+    #[cfg(unix)]
+    const HALF_AN_ANSWER: &str = "perl -MPOSIX -e 'POSIX::setsid(); sleep 5; print qq(and a finding\\n)' & echo 'no findings'; exit 0";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cut_answer_of_a_provider_is_an_error() {
+        let request = shell_request(HALF_AN_ANSWER);
+        let in_one_go = execute_provider_cancellable(&request, None).unwrap_err();
+        assert!(in_one_go.contains("(exit code 0)"), "{in_one_go}");
+        assert!(in_one_go.contains("not used"), "{in_one_go}");
+
+        let in_turns = in_turns(HALF_AN_ANSWER, None, &mut |_| Ok(Turn::Wait)).unwrap_err();
+        assert_eq!(in_turns, in_one_go);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_verification_with_cut_output_does_not_pass() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut profile = verification_profile(HALF_AN_ANSWER);
+        // Not the time limit: the program ends at once.
+        profile.timeout_seconds = 30;
+        let error =
+            execute_verification("snapshot", "profile", directory.path(), &profile).unwrap_err();
+        assert!(
+            error.contains("verification ended (exit code 0)"),
+            "{error}"
+        );
+        assert!(error.contains("not used"), "{error}");
+    }
+
+    /// A child that closes the output in time does not disturb: the answer is
+    /// whole.
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_that_is_whole_in_time_counts() {
+        let script = "(sleep 1; echo second) & echo first";
+        let result = in_turns(script, None, &mut |_| Ok(Turn::Wait)).unwrap();
+        assert_eq!(result.stdout, b"first\nsecond\n");
+        let result = execute_provider_cancellable(&shell_request(script), None).unwrap();
+        assert_eq!(result.stdout, b"first\nsecond\n");
     }
 }
