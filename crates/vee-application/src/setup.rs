@@ -1611,9 +1611,39 @@ pub struct DoctorReport {
     pub offline: bool,
     pub reviewers: Vec<ReviewerCheck>,
     pub detection: DetectionReport,
-    /// True when the configuration is valid and every required reviewer can run.
+    /// True when the configuration is valid and every required reviewer can run,
+    /// as far as that shows without a request (see `unchecked_sessions`).
     pub ready: bool,
     pub next_steps: Vec<String>,
+}
+
+impl DoctorReport {
+    /// The reviewers whose session Vee refuses or accepts by its start report,
+    /// and that gave no live answer: whether they pass is not known.
+    pub fn unchecked_sessions(&self) -> Vec<&str> {
+        self.reviewers
+            .iter()
+            .filter(|check| {
+                check.usable
+                    && check.live.is_none()
+                    && check.kind == kind_name(ProviderKind::ClaudeCli)
+            })
+            .map(|check| check.reviewer_id.as_str())
+            .collect()
+    }
+}
+
+const SESSION_NOT_CHECKED: &str = "Session not checked";
+
+/// Says which sessions were not checked. Claude Code prints its start report
+/// only with a request that costs something (#224).
+fn note_unchecked_sessions(report: &mut DoctorReport) {
+    let reviewers = report.unchecked_sessions().join(", ");
+    if !reviewers.is_empty() {
+        report.next_steps.push(format!(
+            "{SESSION_NOT_CHECKED} ({reviewers}): a review stops before the change is sent if the Claude session starts with something Vee does not allow. `vee doctor --live` checks it with one small paid request."
+        ));
+    }
 }
 
 /// For `vee doctor`: the tools a reviewer's session may have, how they
@@ -1646,7 +1676,7 @@ fn session_tools_summary(
                 tools.extend(["WebSearch".to_owned(), "WebFetch".to_owned()]);
             }
             format!(
-                "allowed: {}; kept to that by --restricted, --disable-slash-commands, --tools, --strict-mcp-config and --allowedTools; checked: the session's start report, before the change is sent, and every call; a tool, connector, plugin, skill or hook of the account stops the review",
+                "allowed: {}; kept to that by --restricted, --disable-slash-commands, --tools, --strict-mcp-config and --allowedTools; checked: the session's start report, before the change is sent, and every call; an agent, tool, connector, plugin, skill or hook of the account stops the review",
                 list(&tools)
             )
         }
@@ -1889,6 +1919,7 @@ pub fn doctor(probe: &dyn SystemProbe, root: &Path, user_config: Option<&Path>) 
             ));
         }
     }
+    note_unchecked_sessions(&mut report);
     report
 }
 
@@ -1900,6 +1931,10 @@ pub fn apply_live_checks(
     report: &mut DoctorReport,
     request: &mut dyn FnMut(&str) -> Result<String, String>,
 ) {
+    // Every usable reviewer is asked now.
+    report
+        .next_steps
+        .retain(|step| !step.starts_with(SESSION_NOT_CHECKED));
     let mut answers: std::collections::BTreeMap<String, Result<String, String>> =
         std::collections::BTreeMap::new();
     for check in report.reviewers.iter_mut().filter(|check| check.usable) {
@@ -2157,6 +2192,33 @@ mod tests {
             Some("answered with a valid review (0 findings)")
         );
         assert_eq!(report.reviewers[2].live, None);
+    }
+
+    /// Only a live answer shows that a Claude session starts with nothing Vee
+    /// refuses (#224); without one, doctor says so instead of promising it.
+    #[test]
+    fn doctor_says_when_a_claude_session_was_not_checked() {
+        let mut report = live_check_report();
+        assert_eq!(report.unchecked_sessions(), Vec::<&str>::new());
+        note_unchecked_sessions(&mut report);
+        assert!(report.next_steps.is_empty(), "{:?}", report.next_steps);
+
+        for check in &mut report.reviewers {
+            check.kind = "claude_cli".into();
+        }
+        // The disabled reviewer starts no session.
+        assert_eq!(report.unchecked_sessions(), ["correctness", "security"]);
+        note_unchecked_sessions(&mut report);
+        let [step] = report.next_steps.as_slice() else {
+            panic!("{:?}", report.next_steps);
+        };
+        for part in ["correctness, security", "not checked", "vee doctor --live"] {
+            assert!(step.contains(part), "{part}: {step}");
+        }
+
+        apply_live_checks(&mut report, &mut |_| Ok("answered".into()));
+        assert!(report.ready && report.unchecked_sessions().is_empty());
+        assert!(report.next_steps.is_empty(), "{:?}", report.next_steps);
     }
 
     #[test]

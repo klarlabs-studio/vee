@@ -132,7 +132,7 @@
     },
     "ready": {
       "type": "boolean",
-      "description": "The configuration is valid and every required reviewer can run."
+      "description": "The configuration is valid and every required reviewer can run, as far as that shows without a request. A claude_cli reviewer without live was not asked, so its session was not checked; next_steps says so."
     },
     "next_steps": {
       "type": "array",

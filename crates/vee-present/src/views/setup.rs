@@ -67,10 +67,12 @@ impl ToView for DoctorReport {
         let mut view = View::new()
             .title(
                 "Vee setup",
-                Some(if self.ready {
+                Some(if !self.ready {
+                    Cell::badge(Tone::Danger, "not ready")
+                } else if self.unchecked_sessions().is_empty() {
                     Cell::badge(Tone::Success, "ready to review")
                 } else {
-                    Cell::badge(Tone::Danger, "not ready")
+                    Cell::badge(Tone::Warning, "set up, session not checked")
                 }),
             )
             .fields(vec![
