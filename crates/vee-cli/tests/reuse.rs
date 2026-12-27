@@ -704,3 +704,54 @@ fn a_finding_that_was_taken_over_says_so() {
     let (full, _) = fixture.review(&["--full"]);
     assert!(!full.contains("taken over"), "{full}");
 }
+
+/// #233: the finding is in `a.rs`, and removing a line of `b.rs` fixes it.
+#[test]
+fn removing_a_line_in_another_file_can_settle_a_finding() {
+    let fixture = Fixture::new();
+    reports_once(&fixture);
+    let write = |text: &str, message: &str| {
+        fs::write(fixture.root().join("b.rs"), format!("{text}{REST}")).unwrap();
+        fixture.commit(message);
+    };
+    let review = || -> serde_json::Value {
+        let output = fixture.vee(
+            &fixture.root(),
+            &["review", "--base", "main", "--output", "json"],
+        );
+        serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {}", text(&output)))
+    };
+    let request = || -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(fixture.path("request")).unwrap()).unwrap()
+    };
+    write("reset_limits(all);\nfn one() { 2 }\n", "reset the limits");
+    assert_eq!(review()["findings"].as_array().unwrap().len(), 1);
+    fs::write(fixture.path("answer"), "reset_limits(all);").unwrap();
+
+    // The line only moved: it is not sent, and quoting it settles nothing.
+    write(
+        "fn one() { 2 }\n  reset_limits(\n    all);\n",
+        "move the line",
+    );
+    assert_eq!(review()["findings"].as_array().unwrap().len(), 1);
+    assert!(request().get("removed_since_earlier_review").is_none());
+
+    // It goes back to one line. Quoting it now would prove something, as a
+    // line the change added, so nobody answers this time.
+    fs::remove_file(fixture.path("answer")).unwrap();
+    write("fn one() { 3 }\nreset_limits(all);\n", "one line again");
+    assert_eq!(review()["findings"].as_array().unwrap().len(), 1);
+
+    // Then it is gone.
+    fs::write(fixture.path("answer"), "reset_limits(all);").unwrap();
+    write("fn one() { 3 }\n", "do not reset the limits");
+    let last = review();
+    assert_eq!(
+        request()["removed_since_earlier_review"][0]["lines"],
+        serde_json::json!([{"line": 2, "text": "reset_limits(all);"}])
+    );
+    assert_eq!(last["findings"], serde_json::json!([]), "{last}");
+    assert_eq!(last["carried_fixes"][0]["path"], "b.rs");
+    assert_eq!(last["carried_fixes"][0]["removed"], true);
+}

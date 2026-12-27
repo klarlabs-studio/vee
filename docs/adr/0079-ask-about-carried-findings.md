@@ -82,14 +82,19 @@ fixed elsewhere. Now:
 - Every output names the findings that were taken over, and says that a full
   review settles them.
 
+**Refined on 2026-12-27: a removed line can prove a fix too ([#233](https://github.com/klarlabs-studio/vee/issues/233)).** A fix that only removes lines had no line to quote, so its finding stayed until a full review.
+
+- A reviewer that is asked about carried findings is also sent the lines that were removed from its changed files since the earlier review, within the usual size limits.
+- It may quote one of them as the fix. Vee accepts it only when it sent this line to this reviewer, the line stood in the earlier review's commit, and it stands in no changed file any more. White space and line breaks do not count, so a line that only moved or was wrapped proves nothing.
+- A finding is still dropped only when a reviewer says it is fixed and a line proves it. Without the earlier commit nothing is sent, and the finding stays.
+
 ## Consequences
 
-- A fix that only removes lines cannot be quoted, and one in a file that no
-  reviewer of the finding's file gets is not seen by it. The finding then
+- A fix in a file that no reviewer of the finding's file gets, or that is no
+  longer part of the change, is not seen by it. The finding then
   stays, and blocks if it did before, until its own lines change or a full
   review (`--full`). That is on purpose: a finding is dropped only when a
-  reviewer says it is settled and a line proves it
-  ([#233](https://github.com/klarlabs-studio/vee/issues/233)).
+  reviewer says it is settled and a line proves it.
 - The answer is model output about untrusted code; the quote check keeps
   a planted or invented answer from closing a thread with nothing
   changed, but a reviewer that wrongly says `fixed` about a real change
