@@ -6,8 +6,26 @@ change configuration and output contracts.
 
 ## Unreleased
 
+## 0.2.0-alpha.9 — 2026-12-27
+
+**Do you review with Claude Code (`claude_cli`)?** Update: with 0.2.0-alpha.8,
+every review can end as incomplete ("agent web-fetch").
+
+### Moving to this version
+
+- From 0.2.0-alpha.8 there is nothing to do, and the review store stays as it
+  is. Each open pull request gets one full review, because Vee does not reuse
+  reviews of another version.
+- From an older version, read the notes of 0.2.0-alpha.8 first.
+- `vee doctor` says "set up, session not checked" instead of "ready to review"
+  for a Claude Code reviewer. Its exit code and `ready` in its JSON stay as
+  they were. `vee doctor --live` checks the session with one small paid
+  request.
+
 ### Fixes
 
+- A review with Claude Code no longer stops because Claude Code brings an agent of its own that Vee does not know ([#224](https://github.com/klarlabs-studio/vee/issues/224)). Which agents it brings depends on its version and the account. Vee now turns them all off and refuses any agent that is still listed, also one of the repository that carries the name of a built-in one.
+- `vee doctor` no longer promises a review from a Claude session that it did not check ([#224](https://github.com/klarlabs-studio/vee/issues/224)).
 - Stopping a program also stops a child that it was starting at that moment. On macOS such a child could get away, and Vee then waited until it ended by itself: in 39 of 1,200 runs measured, for up to 6 s ([#220](https://github.com/klarlabs-studio/vee/issues/220)). Vee now waits at most 2 s for output that is still open and reports it as an error, so cut output is never taken for a complete answer or a passed check.
 - The GitHub Action and the GitLab template install the version they belong to, never `latest`. An action pinned to a commit, and a GitLab pipeline without `VEE_VERSION`, got 0.1.0, which is affected by [GHSA-3qh6-hm5w-65g9](https://github.com/klarlabs-studio/vee/security/advisories/GHSA-3qh6-hm5w-65g9). When the version cannot be told, they stop and say so.
 

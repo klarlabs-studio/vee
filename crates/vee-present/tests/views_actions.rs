@@ -157,6 +157,24 @@ fn doctor_view_still_reports_a_failing_enabled_reviewer() {
     assert!(correctness.contains("fails"), "{correctness}");
 }
 
+/// "Ready to review" is a promise only a live answer can keep for a Claude
+/// session (#224).
+#[test]
+fn doctor_view_promises_no_review_from_a_session_it_did_not_check() {
+    let mut check = reviewer_check("correctness", true, true, true);
+    check.kind = "claude_cli".into();
+    let plain = text(&doctor(vec![check]));
+    assert!(!plain.contains("ready to review"), "{plain}");
+    assert!(plain.contains("set up, session not checked"), "{plain}");
+
+    let mut answered = reviewer_check("correctness", true, true, true);
+    answered.kind = "claude_cli".into();
+    answered.live = Some("answered with a valid review (0 finding(s))".into());
+    assert!(text(&doctor(vec![answered])).contains("ready to review"));
+    let other = reviewer_check("correctness", true, true, true);
+    assert!(text(&doctor(vec![other])).contains("ready to review"));
+}
+
 fn pack(pinned: bool, warnings: Vec<String>) -> PackSummary {
     PackSummary {
         schema_version: 1,
