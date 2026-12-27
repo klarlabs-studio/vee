@@ -11,7 +11,7 @@ For the version and a first draft of the notes, run `relicta plan`, then `relict
 3. Run `python3 scripts/verify-clean-build.py` from the repository root with Rust stable, Git, Node.js/npm, and the Playwright Chromium browser available. It stages the current source tree in a temporary directory without `.git`, `.vee`, `target`, or `node_modules`, runs `npm ci`, rebuilds and verifies generated UI assets, runs all browser workflows, checks formatting and strict workspace Clippy, runs the locked Rust workspace tests and build, installs the CLI into a temporary prefix, and checks the installed executable.
 4. Run `python3 scripts/benchmark-review.py --vee target/debug/vee --output docs/performance-baseline-YYYY-MM-DD.json`. Keep the recorded OS, Rust, Python, Vee version, and binary digest with the measurements. Compare only with a baseline from equivalent hardware and tool versions.
 5. Inspect the acceptance output and `git diff --check`; confirm the web job and every Linux/macOS/Windows Rust CI job passed for the exact candidate revision. The clean-source script runs formatting and strict Clippy locally, but local checks do not replace the hosted matrix.
-6. Review installation and upgrade instructions in `README.md`, then tag the exact tested commit.
+6. Review installation and upgrade instructions in `README.md`, then tag the exact tested commit. Homebrew and `releases/latest` follow stable releases only: while the newest version is a prerelease, the README and the examples in `docs/guides/pull-requests.md` and `integrations/gitlab/vee.gitlab-ci.yml` name it.
 
 ## Supported installation and upgrade
 

@@ -4,7 +4,7 @@ Vee reviews code changes with the AI model you choose, on your machine or your C
 
 **Start in three steps** (on GitHub; [other hosts](docs/guides/pull-requests.md)):
 
-1. Install: `brew install klarlabs-studio/tap/vee` ([other ways](#install)).
+1. [Install 0.2.0-alpha.8](#install).
 2. In your repository, run `vee init`, then `vee init --ci github --provider anthropic-api --model <model>`.
 3. Add the model key as a repository secret (`ANTHROPIC_API_KEY`) and commit `.github/workflows/vee.yml`. The next pull request gets a "Vee" check and a thread per finding.
 
@@ -29,25 +29,29 @@ For reviewer-quality evaluation without a hosted service, see the [local histori
 
 ## Install
 
-With Homebrew, on macOS or Linux:
+**Install 0.2.0-alpha.8, from its [release page](https://github.com/klarlabs-studio/vee/releases/tag/v0.2.0-alpha.8).** Homebrew and `releases/latest` still give 0.1.0, which has a [security problem of severity High](https://github.com/klarlabs-studio/vee/security/advisories/GHSA-3qh6-hm5w-65g9), like every version before 0.2.0-alpha.8. They follow stable releases only, and there is no newer one yet.
+
+On Linux or macOS:
 
 ```sh
-brew install klarlabs-studio/tap/vee
-```
-
-Each release also attaches binaries for Linux (x86_64, arm64), macOS (arm64, x86_64) and Windows (x86_64), with a checksum and build provenance for each archive, and an installer for each platform. On Linux or macOS:
-
-```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/klarlabs-studio/vee/releases/latest/download/vee-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/klarlabs-studio/vee/releases/download/v0.2.0-alpha.8/vee-installer.sh | sh
 ```
 
 On Windows (PowerShell):
 
 ```powershell
-irm https://github.com/klarlabs-studio/vee/releases/latest/download/vee-installer.ps1 | iex
+irm https://github.com/klarlabs-studio/vee/releases/download/v0.2.0-alpha.8/vee-installer.ps1 | iex
 ```
 
-The installers put `vee` in `~/.local/bin` (set `VEE_INSTALL_DIR` to change it) and refuse an archive whose checksum does not match. To check where an archive was built, run `gh attestation verify <archive> --repo klarlabs-studio/vee`. To check that a maintainer signed the release, run `python3 scripts/release-signature.py verify --tag vX.Y.Z <archive>` from a checkout: it checks the release's `sha256.sum.sig` against the keys in `.github/release-signers` with `ssh-keygen`, then the archive's digest. The macOS binaries are signed with a Developer ID and notarized by Apple. The Linux binaries need glibc 2.35 or later; on musl systems such as Alpine, build from source or use the container image. For CI runners there is a container image, `ghcr.io/klarlabs-studio/vee`, built from the same release binaries. It runs as a non-root user and holds Vee and Git, which suits API providers; a reviewer that uses an agent CLI needs that CLI added in a derived image.
+As a container image:
+
+```sh
+docker pull ghcr.io/klarlabs-studio/vee:v0.2.0-alpha.8
+```
+
+If you installed Vee with Homebrew, remove it first (`brew uninstall vee`), so that the old version is not found before the new one.
+
+Each release attaches binaries for Linux (x86_64, arm64), macOS (arm64, x86_64) and Windows (x86_64), with a checksum and build provenance for each archive, and an installer for each platform. The installers put `vee` in `~/.local/bin` (set `VEE_INSTALL_DIR` to change it) and refuse an archive whose checksum does not match. To check where an archive was built, run `gh attestation verify <archive> --repo klarlabs-studio/vee`. To check that a maintainer signed the release, run `python3 scripts/release-signature.py verify --tag vX.Y.Z <archive>` from a checkout: it checks the release's `sha256.sum.sig` against the keys in `.github/release-signers` with `ssh-keygen`, then the archive's digest. The macOS binaries of a stable release are signed with a Developer ID and notarized by Apple; a prerelease has neither, nor a maintainer signature. The Linux binaries need glibc 2.35 or later; on musl systems such as Alpine, build from source or use the container image. For CI runners there is a container image, `ghcr.io/klarlabs-studio/vee`, built from the same release binaries. It runs as a non-root user and holds Vee and Git, which suits API providers; a reviewer that uses an agent CLI needs that CLI added in a derived image.
 
 ## Reviews on pull requests
 
