@@ -31,6 +31,16 @@ new directory, a file added after the reviewers were split.
    when either side sets it, as for `on_incomplete`.
 4. The review queue's next action for such a review is `cover_unreviewed`.
 
+5. **Refined on 2026-12-27 ([#228](https://github.com/klarlabs-studio/vee/issues/228)).**
+   Files the repository filter leaves out are still out of scope and do not
+   make a review incomplete: with `include: ["src/**"]`, every change to the
+   documentation would otherwise be stuck. But every result now counts and
+   names them, because an `include` list goes stale unnoticed. Vee's own
+   missed its scripts, its CI templates and its list of release keys. Files
+   that `review.exclude` names are only counted. Such a file never counts as
+   covered by an earlier review, and a change that holds one is not approved
+   without a person ([ADR 0015](0015-layered-approval-eligibility.md)).
+
 ## Consequences
 
 - A gate can no longer pass on a changed source file that no reviewer saw,

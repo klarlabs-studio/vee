@@ -3619,6 +3619,10 @@ fn gerrit_publish_fixture(
         "change_set": change_set,
         "effective_config_digest": config_digest.clone(),
         "selected_reviewers": [],
+        "reviewer_context": [{
+            "reviewer_id": "correctness",
+            "files": [{"path": "src/lib.rs", "role": "changed_file", "status": "full_source"}]
+        }],
         "policy_profile": null,
         "work_item": null
     });
@@ -12345,6 +12349,133 @@ fn changed_files_no_reviewer_received_leave_the_gate_incomplete() {
     assert!(reported.contains("on_unreviewed"), "{reported}");
 }
 
+/// A pass must never stand for files nobody looked at (#228): what
+/// `review.include` leaves out is named wherever the result is read, and such
+/// a change is not approved without a person.
+#[cfg(unix)]
+#[test]
+fn a_result_names_every_changed_file_nobody_looked_at() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git")
+            .args(args)
+            .current_dir(root)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-qb", "main"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    let provider = root.join("provider");
+    fs::write(
+        &provider,
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"schema_version\":1,\"findings\":[]}'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        root.join(".vee.yaml"),
+        format!(
+            "version: 1\nreview:\n  include: ['src/**']\n  exclude: ['src/generated/**']\nproviders:\n  fake: {{ kind: cli, executable: '{}' }}\nreviewers:\n  api: {{ provider: fake, instructions_file: reviewer.md }}\npolicy:\n  required_reviewers: [api]\n",
+            provider.display()
+        ),
+    )
+    .unwrap();
+    fs::write(root.join("reviewer.md"), "Review the changed code.\n").unwrap();
+    for directory in ["src/generated", "scripts"] {
+        fs::create_dir_all(root.join(directory)).unwrap();
+    }
+    let files = ["src/lib.rs", "src/generated/api.rs", "scripts/deploy.sh"];
+    for file in files {
+        fs::write(root.join(file), "one\n").unwrap();
+    }
+    git(&["add", "."]);
+    git(&["commit", "-qm", "baseline"]);
+    for file in files {
+        fs::write(root.join(file), "two\n").unwrap();
+    }
+    let run_with = |code: i32, args: &[&str]| {
+        let output = vee().args(args).current_dir(root).output().unwrap();
+        assert_eq!(output.status.code(), Some(code), "{args:?}");
+        (
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let run = |args: &[&str]| run_with(0, args);
+    let line =
+        "2 of 3 changed files were not reviewed: scripts/deploy.sh; 1 excluded by review.exclude";
+
+    let (text, _) = run(&["review", "--working-tree"]);
+    assert!(text.contains("pass"), "{text}");
+    assert!(text.contains(line), "{text}");
+    assert!(!text.contains("No findings were reported."), "{text}");
+
+    let report = root.join("report.md");
+    let (json, stderr) = run(&[
+        "review",
+        "--working-tree",
+        "--full",
+        "--output",
+        "json",
+        "--markdown",
+        report.to_str().unwrap(),
+    ]);
+    assert!(stderr.contains(line), "{stderr}");
+    assert!(fs::read_to_string(&report)
+        .unwrap()
+        .contains("scripts/deploy.sh"));
+    fs::remove_file(&report).unwrap();
+    let review: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(review["status"], "pass");
+    let id = review["review_id"].as_str().unwrap();
+
+    let (gate, _) = run(&["gate", "check", "--review", id]);
+    assert!(gate.contains(line), "{gate}");
+    let (approval, _) = run_with(1, &["gate", "approval", "--review", id, "--output", "json"]);
+    let approval: serde_json::Value = serde_json::from_str(&approval).unwrap();
+    assert_eq!(approval["eligible"], false, "{approval:#}");
+    let coverage = approval["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|stage| stage["id"] == "coverage")
+        .unwrap_or_else(|| panic!("{approval:#}"));
+    assert_eq!(coverage["passed"], false);
+    assert!(coverage["detail"].as_str().unwrap().contains(line));
+    assert_matches_schema(
+        &approval,
+        include_str!("../../../schemas/approval-eligibility-v1.schema.json"),
+        "approval of a change with unreviewed files",
+    );
+
+    // Reviewed again, the file does not turn into a reviewed one.
+    let (text, _) = run(&["review", "--working-tree"]);
+    assert!(text.contains(line), "{text}");
+    assert!(text.contains("no reviewer got the rest"), "{text}");
+    assert!(!text.contains("this change was reviewed"), "{text}");
+
+    // A change with nothing in scope is no silent pass either.
+    git(&["checkout", "-q", "src"]);
+    let (text, _) = run(&["review", "--working-tree"]);
+    assert!(
+        text.contains(
+            "Nothing was reviewed: no reviewer got the 1 changed file: scripts/deploy.sh"
+        ),
+        "{text}"
+    );
+
+    // Without such a file, nothing is said.
+    git(&["checkout", "-q", "."]);
+    fs::write(root.join("src/lib.rs"), "three\n").unwrap();
+    let (text, _) = run(&["review", "--working-tree"]);
+    assert!(!text.contains("not reviewed"), "{text}");
+    assert!(text.contains("No findings were reported."), "{text}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_finding_task_shows_the_reviewed_source_after_the_file_changes() {
@@ -12673,7 +12804,7 @@ fn gate_approval_layers_snapshot_path_author_risk_and_gate_guards() {
         .collect();
     assert_eq!(
         order,
-        ["snapshot", "paths", "authors", "owners", "policy", "risk", "gate"]
+        ["snapshot", "paths", "authors", "owners", "policy", "risk", "gate", "coverage"]
     );
 
     fs::write(

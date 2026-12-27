@@ -1251,12 +1251,17 @@ pub fn gate_check(
     token_env_override: Option<&str>,
 ) -> Result<GateCheckResult> {
     let reevaluated = reevaluate_gate(workspace, review_id, token_env_override)?;
-    Ok(GateCheckResult::from_decision(
+    let not_reviewed = crate::review_scope::NotReviewed::of(&reevaluated.review);
+    let mut result = GateCheckResult::from_decision(
         review_id.to_owned(),
         reevaluated.review.snapshot_id,
         reevaluated.current.digest,
         reevaluated.decision,
-    ))
+    );
+    result
+        .reasons
+        .extend(not_reviewed.map(|files| files.line()));
+    Ok(result)
 }
 
 pub enum VerifyTarget {

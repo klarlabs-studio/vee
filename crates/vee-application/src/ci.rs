@@ -1610,8 +1610,7 @@ fn publish_summary(
         review_id: review.review_id.clone(),
         config_digest: review.effective_config_digest.clone(),
         standards_digest: review.standards_digest.clone(),
-        files: crate::incremental::reviewed_files(root, &review.change_set)
-            .map_err(anyhow::Error::msg)?,
+        files: crate::incremental::files_for_record(root, review).map_err(anyhow::Error::msg)?,
         findings: review
             .policy_findings
             .clone()
@@ -1734,6 +1733,13 @@ pub(crate) fn summary_text(
         review.findings.len(),
         review.gate.blocking_findings.len()
     );
+    // The verdict says nothing about these files (#228).
+    if let Some(files) = crate::review_scope::NotReviewed::of(review) {
+        text.push_str(&format!(
+            "\n\n**Not everything was reviewed.** {}.",
+            files.markdown()
+        ));
+    }
     // Directly under the verdict, never collapsed: a right finding that lost
     // its weight must be easy to notice (#212).
     if let Some(held) = crate::cited_lines::held_section(&review.held_by_citations) {

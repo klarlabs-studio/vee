@@ -1419,11 +1419,26 @@ fn publish_to_provider(
 /// `check` with what the review sent to the model and what it carried over
 /// as its summary's first line (#144): counts first, since a host may cut
 /// the summary.
-fn scoped_check(
+pub fn scoped_check(
     mut check: vee_hosting::CheckRun,
     reviewed: &crate::ReviewResult,
 ) -> vee_hosting::CheckRun {
-    let scope = crate::review_scope::ReviewScope::of(reviewed).line();
+    let mut scope = crate::review_scope::ReviewScope::of(reviewed).line();
+    if let Some(files) = crate::review_scope::NotReviewed::of(reviewed) {
+        // The title is all that many hosts show: a green check must not look
+        // like a review of the whole change (#228).
+        check.title = if files.is_everything() {
+            format!("{}, nothing was reviewed", check.title)
+        } else {
+            format!(
+                "{}, {} of {} changed files not reviewed",
+                check.title,
+                files.count(),
+                files.changed
+            )
+        };
+        scope = format!("{scope}\n\n{}", files.markdown());
+    }
     check.summary = format!("{scope}\n\n{}", check.summary);
     check
 }

@@ -2257,11 +2257,14 @@ impl vee_http::WebhookEventHandler for HostingWebhookReviewer {
             &review.snapshot_id,
             &delivery_key,
         );
-        let check = vee_application::publication::gate_check_run(
-            &review.gate,
-            pull_request,
-            format!("webhook:{delivery_key}"),
-            &review.snapshot_id,
+        let check = vee_application::hosting::scoped_check(
+            vee_application::publication::gate_check_run(
+                &review.gate,
+                pull_request,
+                format!("webhook:{delivery_key}"),
+                &review.snapshot_id,
+            ),
+            &review,
         );
         vee_application::publication::publish_with_thread_ledger(
             &mut store,
@@ -3127,8 +3130,8 @@ fn run() -> Result<u8> {
                         eprintln!("Incomplete: {cause}");
                     }
                     eprintln!("Snapshot: {}", out.snapshot_id);
-                    if !out.unreviewed_paths.is_empty() {
-                        eprintln!("Not reviewed: {}", out.unreviewed_paths.join(", "));
+                    if let Some(files) = vee_application::review_scope::NotReviewed::of(&out) {
+                        eprintln!("{}", files.line());
                     }
                     if let Some(line) = nothing_reviewed {
                         eprintln!("{line}");

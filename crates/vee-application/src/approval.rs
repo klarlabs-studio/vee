@@ -166,6 +166,18 @@ pub fn evaluate_approval(
         ),
     });
 
+    // The gate judges only what reviewers saw. Without a person, that has to
+    // be the whole change (#228).
+    stages.push(match crate::review_scope::NotReviewed::of(review) {
+        None if !crate::review_scope::coverage_is_recorded(review) => stage(
+            "coverage",
+            false,
+            "The review does not say which files its reviewers got; review the change again.",
+        ),
+        None => stage("coverage", true, "Every changed file was reviewed."),
+        Some(files) => stage("coverage", false, format!("{}.", files.line())),
+    });
+
     ApprovalEligibility {
         schema_version: APPROVAL_SCHEMA_VERSION,
         review_id: review.review_id.clone(),

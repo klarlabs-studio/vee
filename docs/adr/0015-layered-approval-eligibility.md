@@ -29,7 +29,7 @@ lessons:
 ## Decision
 
 `vee gate approval --review <id>` (MCP: `check_approval_eligibility`,
-schema `approval-eligibility-v1`) evaluates five stages in order and reports
+schema `approval-eligibility-v1`) evaluates these stages in order and reports
 every one with its reason. A change is eligible only when all pass.
 
 | Stage | Passes when |
@@ -39,6 +39,7 @@ every one with its reason. A change is eligible only when all pass.
 | `authors` | No commit in the change has an author whose name or email matches `approval.never_authors`. |
 | `risk` | The change-risk tier ([ADR 0014](0014-change-risk-as-explained-tiers.md)) is within `approval.max_risk` (`low` by default, or `elevated`). Missing risk fails. |
 | `gate` | The gate passes when evaluated now, against the current snapshot, configuration and verification runs. The decision is not recorded, so approval stays read-only, and a verification run since the last `gate check` counts. |
+| `coverage` | Every changed file was reviewed, now or in an earlier review of the same content. The gate judges only what reviewers saw, so a file outside `review.include` needs a person (added on 2026-12-27, [#228](https://github.com/klarlabs-studio/vee/issues/228)). |
 
 **Output:**
 - The command exits 0 when the change is eligible and 1 otherwise, like

@@ -1242,6 +1242,96 @@ fn a_finding_blocks_only_when_the_lines_it_cites_hold() {
     }
 }
 
+/// Whoever reads a verdict without the terminal output learns too which files
+/// it says nothing about (#228): in the pull request, the check, the agent's
+/// hook and SARIF. And no record calls such a file reviewed.
+#[test]
+fn a_verdict_names_the_files_no_reviewer_got_wherever_it_is_read() {
+    let directory = repository_with_every_kind_of_change();
+    let cited =
+        serde_json::json!([{"path": "core/panic_test.go", "quote": "if visible(path) != want {"}]);
+    let whole = review_of_a_finding_that_cites(directory.path(), cited);
+    let mut part = whole.clone();
+    for file in part
+        .reviewer_context
+        .iter_mut()
+        .flat_map(|manifest| &mut manifest.files)
+        .filter(|file| file.path == "core/panic_test.go")
+    {
+        file.status = "excluded_by_review_filter".into();
+    }
+    let summary = |review: &ReviewResult| {
+        crate::ci::summary_text(
+            review,
+            review.gate.status,
+            "0123456789",
+            None,
+            None,
+            Default::default(),
+        )
+    };
+    let pull_request = vee_hosting::PullRequestRef {
+        repository: vee_hosting::RepositoryRef {
+            host: "github.com".into(),
+            full_name: "team/repo".into(),
+        },
+        number: 4,
+    };
+    let check = |review: &ReviewResult| {
+        crate::hosting::scoped_check(
+            crate::publication::gate_check_run(
+                &review.gate,
+                &pull_request,
+                "key".into(),
+                "snapshot",
+            ),
+            review,
+        )
+    };
+    let hook = |review: &ReviewResult| {
+        let response = crate::hooks::AgentHookResponse {
+            system_message: Some("Vee review r passed.".into()),
+            ..Default::default()
+        };
+        crate::hooks::with_unreviewed_files(response, review)
+            .system_message
+            .unwrap()
+    };
+    let sarif = |review: &ReviewResult| {
+        crate::sarif::review_log(review)["runs"][0]["invocations"][0]["toolExecutionNotifications"]
+            .to_string()
+    };
+    let changed = part.change_set.files.len();
+    let line = format!("1 of {changed} changed files was not reviewed: ");
+    assert!(summary(&part).contains(&format!(
+        "**Not everything was reviewed.** {line}`core/panic_test.go`."
+    )));
+    assert_eq!(
+        check(&part).title,
+        format!("Vee passed, 1 of {changed} changed files not reviewed")
+    );
+    assert!(check(&part)
+        .summary
+        .contains(&format!("{line}`core/panic_test.go`")));
+    assert_eq!(
+        hook(&part),
+        format!("Vee review r passed. {line}core/panic_test.go.")
+    );
+    assert!(sarif(&part).contains(&format!("{line}core/panic_test.go")));
+
+    assert!(!summary(&whole).contains("Not everything was reviewed"));
+    assert_eq!(check(&whole).title, "Vee passed");
+    assert_eq!(hook(&whole), "Vee review r passed.");
+    assert_eq!(sarif(&whole), "[]");
+
+    let recorded = |review: &ReviewResult| {
+        crate::incremental::files_for_record(directory.path(), review)
+            .unwrap()
+            .contains_key("core/panic_test.go")
+    };
+    assert!(recorded(&whole) && !recorded(&part));
+}
+
 /// Which citations keep a finding from blocking. Vee cannot tell which of
 /// several lines a finding rests on, so one that holds is enough.
 #[test]
