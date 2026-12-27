@@ -1909,6 +1909,9 @@ pub(crate) fn claude_cli_invocation(
         request.exploration.as_ref(),
         &request.mcp_servers,
     ));
+    let mut environment = with_cli_login_environment(&request.environment);
+    environment.retain(|(name, _)| name != CLAUDE_NO_OWN_AGENTS);
+    environment.push((CLAUDE_NO_OWN_AGENTS.into(), "1".into()));
     // The prompt carries the whole review payload. As an argument it hits the
     // OS limit (128 KiB per argument on Linux, 1 MiB in total on macOS);
     // `claude --print` reads it from stdin instead, as `prompt_message`.
@@ -1923,7 +1926,7 @@ pub(crate) fn claude_cli_invocation(
         output_limit_bytes: request.output_limit_bytes,
         context_window_tokens: request.context_window_tokens,
         max_output_tokens: request.max_output_tokens,
-        environment: with_cli_login_environment(&request.environment),
+        environment,
         reasoning_effort: None,
         sample: None,
         exploration: None,
@@ -2164,15 +2167,12 @@ fn claude_refusal(outside: &[String]) -> String {
     )
 }
 
-/// The agents that are part of Claude Code itself. None can start without the
-/// agent tool; any other is the account's or the repository's.
-const CLAUDE_OWN_AGENTS: [&str; 5] = [
-    "claude",
-    "Explore",
-    "general-purpose",
-    "Plan",
-    "statusline-setup",
-];
+/// Turns off the agents Claude Code brings itself. Which ones it brings
+/// changes with its version and the account (#224), and its start report gives
+/// only names; so Vee knows none of them and refuses every agent still listed.
+/// One of the repository can be the session's main agent: its text is then in
+/// the prompt without the agent tool, and the start report does not say so.
+pub(crate) const CLAUDE_NO_OWN_AGENTS: &str = "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS";
 
 /// The Claude CLI's own tool that carries the answer under `--json-schema`:
 /// Vee's answer channel, not a tool the configuration grants.
@@ -2300,6 +2300,7 @@ impl ClaudeSession {
             "--tools",
             "--strict-mcp-config",
             "--mcp-config",
+            CLAUDE_NO_OWN_AGENTS,
         ]
         .map(str::to_owned)
         .to_vec();
@@ -2388,9 +2389,7 @@ fn claude_outside(
     );
     add("skill", claude_names(init, "skills"));
     add("command", claude_names(init, "slash_commands"));
-    let mut agents = claude_names(init, "agents");
-    agents.retain(|agent| !CLAUDE_OWN_AGENTS.contains(&agent.as_str()));
-    add("agent", agents);
+    add("agent", claude_names(init, "agents"));
     match init.get("output_style").and_then(serde_json::Value::as_str) {
         Some("default") => {}
         style => add(

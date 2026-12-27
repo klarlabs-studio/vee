@@ -3059,7 +3059,7 @@ fn claude_init(tools: &[&str], mcp_servers: &[&str]) -> serde_json::Value {
         "plugins": [{"name": "own-plugin", "path": "builtin", "source": "own-plugin@builtin"}],
         "skills": [],
         "slash_commands": [],
-        "agents": ["claude", "general-purpose"]
+        "agents": []
     })
 }
 
@@ -3110,7 +3110,7 @@ fn a_claude_session_records_what_it_started_with_and_called() {
     assert_eq!(tools.calls, ["WebSearch"]);
     let observed = tools.observed.unwrap();
     assert_eq!(observed.plugins, ["own-plugin"]);
-    assert_eq!(observed.agents, ["claude", "general-purpose"]);
+    assert!(observed.agents.is_empty());
     assert!(tools
         .enforced_by
         .iter()
@@ -3605,6 +3605,70 @@ fn an_earlier_clean_claude_start_does_not_count() {
     assert!(!fake_claude_input(directory.path()).1);
 }
 
+/// Claude Code brings agents of its own, and which ones changes with the
+/// version and the account (#224). Vee turns them off, so none it does not
+/// know by name can stop every review; what is still listed is not its own.
+#[cfg(unix)]
+#[test]
+fn an_agent_that_claude_code_brings_itself_stops_no_review() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut init = claude_init(&["StructuredOutput"], &[]);
+    init["agents"] = serde_json::json!(["web-fetch", "of-a-later-version"]);
+    let turn = json_lines(&[init, claude_result()]);
+    write_fake_claude(directory.path(), &turn, CLAUDE_NO_SERVERS, &turn);
+    // As the real program does: with the switch, it lists none of its own.
+    let executable = directory.path().join("fake-claude");
+    let script = std::fs::read_to_string(&executable).unwrap();
+    let with_switch = script.replace(
+        "turn=0\n",
+        "own='\"agents\":\\[\"web-fetch\",\"of-a-later-version\"\\]'\n[ \"$CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS\" = 1 ] || own=nothing-to-remove\nturn=0\n",
+    ).replace(
+        "cat '",
+        "sed \"s/$own/\\\"agents\\\":[]/\" '",
+    );
+    assert_ne!(script, with_switch);
+    std::fs::write(&executable, with_switch).unwrap();
+
+    let result = ask_fake_claude(directory.path(), false, Vec::new(), 5).unwrap();
+    let observed = result.session_tools.unwrap().observed.unwrap();
+    assert!(observed.agents.is_empty(), "{:?}", observed.agents);
+    assert!(fake_claude_input(directory.path()).1);
+}
+
+/// The operator's environment cannot turn Claude Code's own agents on again.
+#[test]
+fn a_claude_session_always_starts_without_claude_codes_own_agents() {
+    let request = ProviderRequest {
+        kind: vee_core::ProviderKind::ClaudeCli,
+        executable: "claude".into(),
+        args: Vec::new(),
+        model: None,
+        working_directory: ".".into(),
+        stdin: Vec::new(),
+        timeout_seconds: 5,
+        output_limit_bytes: 1,
+        context_window_tokens: None,
+        max_output_tokens: None,
+        environment: vec![(CLAUDE_NO_OWN_AGENTS.into(), "0".into())],
+        reasoning_effort: None,
+        sample: None,
+        exploration: None,
+        web_search: false,
+        mcp_servers: Vec::new(),
+        unchecked_session_allowed: false,
+    };
+    let input = serde_json::json!({ "output_schema": {} });
+    let environment = claude_cli_invocation(&request, &input, String::new())
+        .unwrap()
+        .environment;
+    let values: Vec<&str> = environment
+        .iter()
+        .filter(|(name, _)| name == "CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(values, ["1"]);
+}
+
 /// Anything of the account, or a report that leaves something open, ends the
 /// session before the change is sent, and is named.
 #[cfg(unix)]
@@ -3651,6 +3715,12 @@ fn a_claude_session_with_anything_of_the_account_never_gets_the_change() {
         (
             vec![init("agents", json(r#"["claude","helper"]"#))],
             "agent helper",
+        ),
+        // A name of Claude Code's own proves nothing: an agent of the
+        // repository may carry it.
+        (
+            vec![init("agents", json(r#"["Explore"]"#))],
+            "agent Explore",
         ),
         (
             vec![init("output_style", json(r#""pirate""#))],
