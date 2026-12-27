@@ -4,6 +4,12 @@ All notable changes to Vee are recorded here. Vee follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change configuration and output contracts.
 
+## Unreleased
+
+### Fixes
+
+- The GitHub Action and the GitLab template install the version they belong to, never `latest`. An action pinned to a commit, and a GitLab pipeline without `VEE_VERSION`, got 0.1.0, which is affected by [GHSA-3qh6-hm5w-65g9](https://github.com/klarlabs-studio/vee/security/advisories/GHSA-3qh6-hm5w-65g9). When the version cannot be told, they stop and say so.
+
 ## 0.2.0-alpha.8 — 2026-12-27
 
 **Copy `.vee/vee.sqlite` before you update** (with `VEE_STORE=main`: the one in

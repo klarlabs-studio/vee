@@ -119,8 +119,8 @@ inputs:
     default: ${{ github.token }}
   version:
     description: >-
-      Vee release to install, such as v0.1.0. Defaults to the release this
-      action is pinned to, or the latest release when it is pinned to a branch.
+      Vee release to install, such as v1.2.3. Defaults to the version of the
+      commit, tag or branch this action is pinned to.
     default: ""
 
 outputs:
@@ -138,7 +138,6 @@ runs:
       shell: bash
       env:
         VEE_REQUESTED_VERSION: ${{ inputs.version }}
-        VEE_ACTION_REF: ${{ github.action_ref }}
       run: |
         set -euo pipefail
         if [ "$RUNNER_OS" = "Windows" ]; then
@@ -146,15 +145,20 @@ runs:
           exit 2
         fi
         version="$VEE_REQUESTED_VERSION"
-        if [ -z "$version" ] && [[ "$VEE_ACTION_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
-          version="$VEE_ACTION_REF"
-        fi
+        # Never "latest": it follows stable releases only, and can be older than
+        # this commit and hold a known security problem.
         if [ -z "$version" ]; then
-          url="https://github.com/klarlabs-studio/vee/releases/latest/download/vee-installer.sh"
-        elif [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+          carried="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$GITHUB_ACTION_PATH/Cargo.toml" 2>/dev/null | head -n 1 || true)"
+          if [ -z "$carried" ]; then
+            echo "::error::Could not read which version of Vee this action belongs to. Set the version input." >&2
+            exit 2
+          fi
+          version="v$carried"
+        fi
+        if [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
           url="https://github.com/klarlabs-studio/vee/releases/download/$version/vee-installer.sh"
         else
-          echo "::error::version must look like v0.1.0, not '$version'." >&2
+          echo "::error::version must look like v1.2.3, not '$version'." >&2
           exit 2
         fi
         # The installer checks the archive against the checksum built into it.

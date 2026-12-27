@@ -22,7 +22,9 @@
 # comment itself back from the API before acting on it.
 
 variables:
-  VEE_VERSION: latest
+  # The version this template belongs to. "latest" is refused: it follows stable
+  # releases only, and can hold a known security problem.
+  VEE_VERSION: v0.2.0-alpha.8
   VEE_PROVIDER: anthropic-api
   VEE_MODEL: ""
   VEE_EFFORT: medium  # low, medium, high, or auto (by the change's risk)
@@ -47,6 +49,10 @@ variables:
 .vee-setup: &vee-setup
   - |
     set -eu
+    case "$VEE_VERSION" in
+      v[0-9]*) ;;
+      *) echo "VEE_VERSION must name a release such as v1.2.3, not '$VEE_VERSION'." >&2; exit 2 ;;
+    esac
     if [ -z "$VEE_MODEL" ]; then echo "Set VEE_MODEL to the model Vee reviews with." >&2; exit 2; fi
     vee init --provider "$VEE_PROVIDER" --model "$VEE_MODEL" --effort "$VEE_EFFORT" --no-input
     # The job's script lines share one shell, so later lines see VEE_ARGS.
