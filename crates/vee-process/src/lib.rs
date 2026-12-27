@@ -1500,12 +1500,8 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn in_turns(
-        script: &str,
-        cancellation: Option<&tokio_util::sync::CancellationToken>,
-        next: &mut dyn FnMut(&str) -> Result<Turn, String>,
-    ) -> Result<ProviderResult, String> {
-        let request = ProviderRequest {
+    fn shell_request(script: &str) -> ProviderRequest {
+        ProviderRequest {
             kind: ProviderKind::Cli,
             executable: "/bin/sh".into(),
             args: vec!["-c".into(), script.into()],
@@ -1523,7 +1519,16 @@ mod tests {
             web_search: false,
             mcp_servers: Vec::new(),
             unchecked_session_allowed: false,
-        };
+        }
+    }
+
+    #[cfg(unix)]
+    fn in_turns(
+        script: &str,
+        cancellation: Option<&tokio_util::sync::CancellationToken>,
+        next: &mut dyn FnMut(&str) -> Result<Turn, String>,
+    ) -> Result<ProviderResult, String> {
+        let request = shell_request(script);
         execute_provider_in_turns(&request, cancellation, next)
     }
 
@@ -1594,5 +1599,80 @@ mod tests {
         let error = in_turns(&script, None, &mut |_| Err("not this one".into())).unwrap_err();
         assert_eq!(error, "not this one");
         assert!(!marker.exists());
+    }
+
+    /// A child in a session of its own: no signal to the provider's process
+    /// group reaches it, and it holds the provider's output open.
+    #[cfg(unix)]
+    const A_CHILD_THAT_GETS_AWAY: &str =
+        "perl -MPOSIX -e 'POSIX::setsid(); sleep 12' & echo started";
+
+    #[cfg(unix)]
+    fn verification_profile(script: &str) -> VerificationProfile {
+        VerificationProfile {
+            egress: Default::default(),
+            executable: "/bin/sh".into(),
+            args: vec!["-c".into(), script.into()],
+            env_allowlist: Vec::new(),
+            timeout_seconds: 1,
+            output_limit_bytes: 1024,
+            sarif: None,
+        }
+    }
+
+    /// Vee waits only a short time for the output of a program that was
+    /// stopped or has ended, whoever still holds it open.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_gets_away_does_not_hold_vee() {
+        type Run = fn(&str) -> String;
+        let in_one_go: Run = |script| {
+            let mut request = shell_request(script);
+            request.output_limit_bytes = 1024;
+            match execute_provider_cancellable(&request, None) {
+                Ok(result) => String::from_utf8(result.stdout).unwrap(),
+                Err(error) => error,
+            }
+        };
+        let turns: Run = |script| match in_turns(script, None, &mut |_| Ok(Turn::Wait)) {
+            Ok(result) => String::from_utf8(result.stdout).unwrap(),
+            Err(error) => error,
+        };
+        let verification: Run = |script| {
+            let directory = tempfile::tempdir().unwrap();
+            let done = execute_verification_capture(
+                "snapshot",
+                "profile",
+                directory.path(),
+                &verification_profile(script),
+            )
+            .unwrap();
+            format!(
+                "{:?} {}",
+                done.run.status,
+                String::from_utf8_lossy(&done.stdout)
+            )
+        };
+        let ends = A_CHILD_THAT_GETS_AWAY.to_owned();
+        let hangs = format!("{A_CHILD_THAT_GETS_AWAY}; sleep 12");
+        for (name, run, script, expected) in [
+            ("one go, stopped", in_one_go, &hangs, "timed out"),
+            ("one go, ended", in_one_go, &ends, "started"),
+            ("in turns, stopped", turns, &hangs, "timed out"),
+            ("in turns, ended", turns, &ends, "timed out"),
+            (
+                "verification, stopped",
+                verification,
+                &hangs,
+                "TimedOut started",
+            ),
+            ("verification, ended", verification, &ends, "Passed started"),
+        ] {
+            let started = std::time::Instant::now();
+            let result = run(script);
+            let took = started.elapsed().as_secs_f32();
+            assert!(result.contains(expected), "{name}: {result}");
+            assert!(took < 8.0, "{name}: held for {took:.1} s");
+        }
     }
 }
