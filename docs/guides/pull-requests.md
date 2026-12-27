@@ -134,7 +134,7 @@ history and add the action:
   with:
     ref: ${{ github.event.pull_request.head.sha }}
     fetch-depth: 0
-- uses: klarlabs-studio/vee@v0.2.0-alpha.8
+- uses: klarlabs-studio/vee@v0.2.0-alpha.9
   with:
     provider: anthropic-api        # or openai-api, gemini-api
     model: <model>
@@ -175,7 +175,7 @@ steps:
     with:
       role-to-assume: ${{ vars.VEE_AWS_ROLE_ARN }}
       aws-region: eu-central-1
-  - uses: klarlabs-studio/vee@v0.2.0-alpha.8
+  - uses: klarlabs-studio/vee@v0.2.0-alpha.9
     with:
       provider: bedrock
       model: eu.anthropic.claude-sonnet-4-5-20250929-v1:0   # a model ID or inference profile ID
@@ -231,7 +231,7 @@ steps:
       workload_identity_provider: ${{ vars.VEE_GCP_WORKLOAD_IDENTITY_PROVIDER }}
       service_account: ${{ vars.VEE_GCP_SERVICE_ACCOUNT }}
       token_format: access_token
-  - uses: klarlabs-studio/vee@v0.2.0-alpha.8
+  - uses: klarlabs-studio/vee@v0.2.0-alpha.9
     env:
       GOOGLE_CLOUD_LOCATION: europe-west4   # optional; default global
     with:
@@ -274,7 +274,7 @@ it gets 30 seconds to answer. In a workflow:
       workload_identity_provider: ${{ vars.VEE_GCP_WORKLOAD_IDENTITY_PROVIDER }}
       service_account: ${{ vars.VEE_GCP_SERVICE_ACCOUNT }}
   - uses: google-github-actions/setup-gcloud@v2
-  - uses: klarlabs-studio/vee@v0.2.0-alpha.8
+  - uses: klarlabs-studio/vee@v0.2.0-alpha.9
     env:
       VEE_VERTEX_TOKEN_FROM_GCLOUD: "true"
     with:
@@ -293,7 +293,7 @@ pass the resource key, the deployment name and the resource endpoint
 ([ADR 0069](../adr/0069-azure-openai-through-the-v1-api.md)):
 
 ```yaml
-- uses: klarlabs-studio/vee@v0.2.0-alpha.8
+- uses: klarlabs-studio/vee@v0.2.0-alpha.9
   env:
     AZURE_OPENAI_ENDPOINT: https://<resource>.openai.azure.com
   with:
