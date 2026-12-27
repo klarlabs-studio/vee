@@ -5,9 +5,9 @@
 # Include it from .gitlab-ci.yml, pinned to a release:
 #
 #   include:
-#     - remote: https://raw.githubusercontent.com/klarlabs-studio/vee/v0.1.0/integrations/gitlab/vee.gitlab-ci.yml
+#     - remote: https://raw.githubusercontent.com/klarlabs-studio/vee/v0.2.0-alpha.8/integrations/gitlab/vee.gitlab-ci.yml
 #   variables:
-#     VEE_VERSION: v0.1.0
+#     VEE_VERSION: v0.2.0-alpha.8
 #     VEE_PROVIDER: anthropic-api      # or openai-api, gemini-api
 #     VEE_MODEL: <model>
 #
