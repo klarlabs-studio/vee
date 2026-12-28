@@ -6,6 +6,7 @@ change configuration and output contracts.
 
 ## Unreleased
 
+- Answers of one reviewer that name different problems at one place are different findings ([#237](https://github.com/klarlabs-studio/vee/issues/237)). A reviewer with `effort: medium`, or with more than one sample, had its answers joined by place, whatever they said, and only one text was kept. Now they are joined only when they share at least 15% of their wording, and a joined text that says it in other words stays readable. `review.sample_same_wording` changes the limit; the result shows it under `sample_joining`, with the number of reports kept apart. A review can list more findings than before, and a problem that only one of three answers named no longer blocks on the agreement of the other two.
 - A release no longer fails when the registry takes a moment to show the new image ([#242](https://github.com/klarlabs-studio/vee/issues/242)).
 
 ## 0.2.0-alpha.10 — 2026-12-28

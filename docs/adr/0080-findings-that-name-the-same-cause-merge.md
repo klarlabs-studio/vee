@@ -35,6 +35,14 @@ In the same data, nearness did not separate restatements from distinct defects: 
 - Otherwise each is a finding of its own. The most severe one keeps the identity of the place; every other gets one made from the place and its own wording.
 - **Price:** when a reviewer words such a second finding differently next time, it appears as new. Counting them instead ("the second at this place") could swap two findings, and accepting one would hide the other.
 
+**Refined on 2026-12-28: answers of one reviewer about one place ([#237](https://github.com/klarlabs-studio/vee/issues/237)).** A reviewer that is asked several times had its answers joined by place, whatever they said, and all texts but one were dropped. Of 1,068 texts dropped in 206 recorded runs, the 45 that shared less than 20% of their wording with the text that stayed were read by hand: under 15%, 29 of 31 named a different problem; from 15 to 20%, 2 of 14 did, and 4 were unclear.
+
+- Two answers about one place are joined only when they share at least 15% of their wording. A third one has to share it with both, so a text that names two problems does not join them. The 40% above would keep too much apart here: in a sample of 15 texts between 20 and 30%, most named the same problem.
+- The limit is the setting `review.sample_same_wording`, a whole number from 0 to 100. On a pull request it comes from the base, like the rest of the configuration, and it is part of the configuration's digest, so a review made with another value is not reused.
+- A joined text that shares less than 40% with the shown one stays readable below it. So the setting cannot make a problem disappear without a trace.
+- The result records the limit and how many reports were kept apart. The 15% was chosen on the data it was measured on, so it is checked again on the next 50 runs. `crates/vee-core/examples/join_samples.rs` joins saved answers with another limit, without a new run.
+- **Price:** a problem that only one answer named now counts one answer, where it borrowed the others before. It can fall below the quorum and then does not block.
+
 ## Consequences
 
 - The default review shows fewer restatements: 10 of the 38 judged duplicates on the measured data.
