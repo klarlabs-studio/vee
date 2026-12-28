@@ -4,10 +4,19 @@ All notable changes to Vee are recorded here. Vee follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change configuration and output contracts.
 
-## Unreleased
+## 0.2.0-alpha.10 — 2026-12-28
+
+A review now says what it did not look at, and findings that were fixed no
+longer stay until a full review.
 
 ### Moving to this version
 
+- From 0.2.0-alpha.9 or 0.2.0-alpha.8 there is nothing to do, and the review
+  store stays as it is. Each open pull request gets one full review, because
+  Vee does not reuse reviews of another version.
+- From an older version, read the notes of 0.2.0-alpha.8 first.
+- A review can list more findings than before: two different problems at one
+  place are now two.
 - `vee gate approval` has a new stage, `coverage`. With `approval.mode:
   enforce`, Vee no longer approves a change without a person when no reviewer
   got one of its files, also when `review.include` or `review.exclude` leaves
