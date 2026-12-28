@@ -4,6 +4,10 @@ All notable changes to Vee are recorded here. Vee follows
 [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change configuration and output contracts.
 
+## Unreleased
+
+- A release no longer fails when the registry takes a moment to show the new image ([#242](https://github.com/klarlabs-studio/vee/issues/242)).
+
 ## 0.2.0-alpha.10 — 2026-12-28
 
 A review now says what it did not look at, and findings that were fixed no
