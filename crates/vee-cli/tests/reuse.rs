@@ -422,6 +422,37 @@ fn an_api_provider_sends_nothing_without_its_key_and_nothing_twice() {
     assert_eq!(requests(), 2, "{}", text(&output));
 }
 
+/// #225: two problems at one place are two findings, whatever they share.
+#[test]
+fn two_problems_at_one_line_are_two_findings() {
+    let fixture = Fixture::new();
+    let provider = fixture.path("provider");
+    let at_line = |rationale: &str| {
+        format!(
+            r#"{{"category":"security","severity":"high","confidence":95,"rationale":"{rationale}","path":"a.rs","line":1}}"#
+        )
+    };
+    fs::write(
+        &provider,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo fake 1.0; exit 0; }}\ncat >/dev/null\nprintf '%s' '{{\"schema_version\":1,\"findings\":[{},{}]}}'\n",
+            at_line("The log writer blocks forever when the destination is a named pipe without a reader, because the open has no cancellation."),
+            at_line("An existing symbolic link at that path lets an untrusted step overwrite another file with command output and change its permissions."),
+        ),
+    )
+    .unwrap();
+    executable(&provider);
+    let output = fixture.vee(
+        &fixture.root(),
+        &["review", "--base", "main", "--output", "json"],
+    );
+    let review: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", text(&output)));
+    let findings = review["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 2, "{review}");
+    assert_ne!(findings[0]["id"], findings[1]["id"]);
+}
+
 /// A provider that reports a finding in `a.rs` once, resting on `b.rs`, and
 /// then only answers what it is asked: `fixed`, with the quote in `answer`, or
 /// nothing. It keeps its last request.
