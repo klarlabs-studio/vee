@@ -886,7 +886,8 @@ pub fn publish_review(
 fn ensure_publishable(root: &Path, reviewed: &crate::ReviewResult) -> Result<()> {
     anyhow::ensure!(
         reviewed.analysis_complete,
-        "cannot publish an incomplete review"
+        "cannot publish an incomplete review: {}",
+        crate::incomplete_causes(reviewed).join("; ")
     );
     anyhow::ensure!(
         reviewed.snapshot_id == reviewed.change_set.digest,

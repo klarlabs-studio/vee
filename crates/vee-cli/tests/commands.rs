@@ -1416,6 +1416,14 @@ fn a_review_with_a_failed_reviewer_leaves_no_record() {
         state.lock().unwrap().conversation.is_empty(),
         "an incomplete review left a comment"
     );
+    // It says why, in the error the CI job shows (#238).
+    let failed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let message = failed["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("cannot publish an incomplete review: reviewer ")
+            && message.contains("did not complete (failed): "),
+        "{message}"
+    );
     std::fs::remove_file(&down).unwrap();
     let (output, sent) = run_ci(&first_head, &[]);
     assert_eq!(output.status.code(), Some(1));
@@ -1442,6 +1450,21 @@ fn a_review_with_a_failed_reviewer_leaves_no_record() {
         ))
     );
     assert_eq!(rounds(), [(first_head, 1), (third_head, 0)]);
+
+    // A file no reviewer can read is known before the request: the job says
+    // so, and nobody is asked (#238).
+    let unreadable_head = commit(None, Some("\0"));
+    let (output, sent) = run_ci(&unreadable_head, &[]);
+    assert!(!output.status.success());
+    assert!(sent.is_empty(), "{sent:?}");
+    let failed: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let message = failed["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("no model was asked")
+            && message.contains("src/b.rs")
+            && message.contains("binary or non-UTF-8 content"),
+        "{message}"
+    );
 
     stop.store(true, Ordering::SeqCst);
     server.join().unwrap();

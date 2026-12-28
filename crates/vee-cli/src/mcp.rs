@@ -548,6 +548,7 @@ fn run_review(
             pull_request_text: None,
             linked_items: Vec::new(),
             context_pages: Vec::new(),
+            only_if_completable: false,
         },
         Some(cancellation),
     )

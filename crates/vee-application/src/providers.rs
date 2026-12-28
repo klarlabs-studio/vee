@@ -474,6 +474,9 @@ pub struct ReviewRunOptions<'a> {
     pub linked_items: Vec<vee_hosting::WorkItemSnapshot>,
     /// Documentation pages named with `--context-page` (ADR 0055).
     pub documentation_pages: Vec<vee_hosting::documents::DocumentPage>,
+    /// Fail before any model is asked when the review can already not be
+    /// completed, for a caller that only uses complete reviews (#238).
+    pub only_if_completable: bool,
 }
 
 #[derive(Clone)]

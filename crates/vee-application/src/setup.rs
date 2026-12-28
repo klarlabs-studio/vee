@@ -2670,6 +2670,64 @@ mod tests {
         );
     }
 
+    /// The check's summary says why there is no review, as plain text: file
+    /// names in it come from the change (#238).
+    #[cfg(unix)]
+    #[test]
+    fn the_action_writes_why_there_is_no_review_to_the_summary() {
+        use std::os::unix::fs::PermissionsExt as _;
+        if std::process::Command::new("jq")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            assert!(std::env::var_os("CI").is_none(), "CI has to have jq");
+            return;
+        }
+        let action = concat!(env!("CARGO_MANIFEST_DIR"), "/../../action.yml");
+        let action: serde_yaml::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(action).unwrap()).unwrap();
+        let run = action["runs"]["steps"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .filter_map(|step| step["run"].as_str())
+            .find(|run| run.contains("vee-ci-run.json"))
+            .unwrap();
+        let publish = &run[run.find("result=").unwrap()..];
+        let summary = |answer: &str, exit: i32| {
+            let directory = tempfile::tempdir().unwrap();
+            let path = |name: &str| directory.path().join(name);
+            std::fs::write(path("answer"), answer).unwrap();
+            std::fs::write(
+                path("vee"),
+                format!(
+                    "#!/bin/sh\ncat '{}'\nexit {exit}\n",
+                    path("answer").display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(path("vee"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            let system = std::env::var("PATH").unwrap_or_default();
+            let output = std::process::Command::new("bash")
+                .args(["-c", &format!("set -uo pipefail\nargs=(ci run)\n{publish}")])
+                .env("PATH", format!("{}:{system}", directory.path().display()))
+                .env("RUNNER_TEMP", directory.path())
+                .env("GITHUB_OUTPUT", path("output"))
+                .env("GITHUB_STEP_SUMMARY", path("summary"))
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(exit));
+            std::fs::read_to_string(path("summary")).unwrap()
+        };
+        let error = r#"{"error":{"message":"cannot publish an incomplete review: a.rs\n# <b>x</b> max_context_bytes (524288 bytes)"}}"#;
+        assert_eq!(
+            summary(error, 2),
+            "Vee published no review:\n\n    cannot publish an incomplete review: a.rs # <b>x</b> max_context_bytes (524288 bytes)\n"
+        );
+        assert_eq!(summary(r#"{"gate":"pass"}"#, 0), "");
+    }
+
     /// What the action downloads, given its inputs and the `Cargo.toml` of the
     /// commit it is pinned to: the address, or why it stopped. `curl` and the
     /// installer are stand-ins.

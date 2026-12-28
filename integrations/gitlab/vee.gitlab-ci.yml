@@ -5,9 +5,9 @@
 # Include it from .gitlab-ci.yml, pinned to a release:
 #
 #   include:
-#     - remote: https://raw.githubusercontent.com/klarlabs-studio/vee/v0.2.0-alpha.9/integrations/gitlab/vee.gitlab-ci.yml
+#     - remote: https://raw.githubusercontent.com/klarlabs-studio/vee/v0.2.0-alpha.10/integrations/gitlab/vee.gitlab-ci.yml
 #   variables:
-#     VEE_VERSION: v0.2.0-alpha.9
+#     VEE_VERSION: v0.2.0-alpha.10
 #     VEE_PROVIDER: anthropic-api      # or openai-api, gemini-api
 #     VEE_MODEL: <model>
 #
@@ -24,7 +24,7 @@
 variables:
   # The version this template belongs to. "latest" is refused: it follows stable
   # releases only, and can hold a known security problem.
-  VEE_VERSION: v0.2.0-alpha.9
+  VEE_VERSION: v0.2.0-alpha.10
   VEE_PROVIDER: anthropic-api
   VEE_MODEL: ""
   VEE_EFFORT: medium  # low, medium, high, or auto (by the change's risk)

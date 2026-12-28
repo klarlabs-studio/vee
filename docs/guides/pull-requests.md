@@ -134,7 +134,7 @@ history and add the action:
   with:
     ref: ${{ github.event.pull_request.head.sha }}
     fetch-depth: 0
-- uses: klarlabs-studio/vee@v0.2.0-alpha.9
+- uses: klarlabs-studio/vee@v0.2.0-alpha.10
   with:
     provider: anthropic-api        # or openai-api, gemini-api
     model: <model>
@@ -175,7 +175,7 @@ steps:
     with:
       role-to-assume: ${{ vars.VEE_AWS_ROLE_ARN }}
       aws-region: eu-central-1
-  - uses: klarlabs-studio/vee@v0.2.0-alpha.9
+  - uses: klarlabs-studio/vee@v0.2.0-alpha.10
     with:
       provider: bedrock
       model: eu.anthropic.claude-sonnet-4-5-20250929-v1:0   # a model ID or inference profile ID
@@ -231,7 +231,7 @@ steps:
       workload_identity_provider: ${{ vars.VEE_GCP_WORKLOAD_IDENTITY_PROVIDER }}
       service_account: ${{ vars.VEE_GCP_SERVICE_ACCOUNT }}
       token_format: access_token
-  - uses: klarlabs-studio/vee@v0.2.0-alpha.9
+  - uses: klarlabs-studio/vee@v0.2.0-alpha.10
     env:
       GOOGLE_CLOUD_LOCATION: europe-west4   # optional; default global
     with:
@@ -274,7 +274,7 @@ it gets 30 seconds to answer. In a workflow:
       workload_identity_provider: ${{ vars.VEE_GCP_WORKLOAD_IDENTITY_PROVIDER }}
       service_account: ${{ vars.VEE_GCP_SERVICE_ACCOUNT }}
   - uses: google-github-actions/setup-gcloud@v2
-  - uses: klarlabs-studio/vee@v0.2.0-alpha.9
+  - uses: klarlabs-studio/vee@v0.2.0-alpha.10
     env:
       VEE_VERTEX_TOKEN_FROM_GCLOUD: "true"
     with:
@@ -293,7 +293,7 @@ pass the resource key, the deployment name and the resource endpoint
 ([ADR 0069](../adr/0069-azure-openai-through-the-v1-api.md)):
 
 ```yaml
-- uses: klarlabs-studio/vee@v0.2.0-alpha.9
+- uses: klarlabs-studio/vee@v0.2.0-alpha.10
   env:
     AZURE_OPENAI_ENDPOINT: https://<resource>.openai.azure.com
   with:
@@ -811,6 +811,27 @@ Revert buttons open, and in `git revert` commits on the checked-out branch
 when you run it in a clone. Use a full clone (`fetch-depth: 0`) in CI so
 the history is there
 ([ADR 0037](../adr/0037-detecting-reverted-merges.md)).
+
+## Large pull requests
+
+Vee sends one request per reviewer. Files that do not fit whole are sent as
+a diff with 40 lines around each change. When even the diffs do not fit into
+`review.max_context_bytes` (default 524288), some files are left out, the
+review is incomplete, and nothing is published: Vee does not pass what it did
+not see. The error names the limit and the files, and
+the job stops before any model is asked, so it costs nothing. Then:
+
+- **raise the limit**, if the model takes a request of that size (about one
+  token for every three bytes):
+
+  ```yaml
+  review:
+    max_context_bytes: 1048576
+  ```
+
+- **or split the pull request**, which also helps the people who read it;
+- **or name files that need no review** in `review.exclude`, such as generated
+  code.
 
 ## Pull requests with screenshots
 

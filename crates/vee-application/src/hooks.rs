@@ -200,6 +200,7 @@ fn try_agent_stop(
             pull_request_text: None,
             linked_items: Vec::new(),
             context_pages: Vec::new(),
+            only_if_completable: false,
         },
         None,
     );
@@ -511,6 +512,7 @@ pub fn pre_push(workspace: &Workspace, remote: &str, updates: &[PushUpdate]) -> 
                 pull_request_text: None,
                 linked_items: Vec::new(),
                 context_pages: Vec::new(),
+                only_if_completable: false,
             },
             None,
         );

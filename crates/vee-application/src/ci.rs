@@ -704,6 +704,7 @@ pub(crate) fn review(
             pull_request_text: pull_request_text.clone(),
             linked_items,
             context_pages: Vec::new(),
+            only_if_completable: true,
         },
         None,
     )?;

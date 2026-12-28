@@ -4,7 +4,7 @@ Vee reviews code changes with the AI model you choose, on your machine or your C
 
 **Start in three steps** (on GitHub; [other hosts](docs/guides/pull-requests.md)):
 
-1. [Install 0.2.0-alpha.9](#install).
+1. [Install 0.2.0-alpha.10](#install).
 2. In your repository, run `vee init`, then `vee init --ci github --provider anthropic-api --model <model>`.
 3. Add the model key as a repository secret (`ANTHROPIC_API_KEY`) and commit `.github/workflows/vee.yml`. The next pull request gets a "Vee" check and a thread per finding.
 
@@ -29,24 +29,24 @@ For reviewer-quality evaluation without a hosted service, see the [local histori
 
 ## Install
 
-**Install 0.2.0-alpha.9, from its [release page](https://github.com/klarlabs-studio/vee/releases/tag/v0.2.0-alpha.9).** Homebrew and `releases/latest` still give 0.1.0, which has a [security problem of severity High](https://github.com/klarlabs-studio/vee/security/advisories/GHSA-3qh6-hm5w-65g9), like every version before 0.2.0-alpha.8. They follow stable releases only, and there is no newer one yet.
+**Install 0.2.0-alpha.10, from its [release page](https://github.com/klarlabs-studio/vee/releases/tag/v0.2.0-alpha.10).** Homebrew and `releases/latest` still give 0.1.0, which has a [security problem of severity High](https://github.com/klarlabs-studio/vee/security/advisories/GHSA-3qh6-hm5w-65g9), like every version before 0.2.0-alpha.8. They follow stable releases only, and there is no newer one yet.
 
 On Linux or macOS:
 
 ```sh
-curl --proto '=https' --tlsv1.2 -LsSf https://github.com/klarlabs-studio/vee/releases/download/v0.2.0-alpha.9/vee-installer.sh | sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/klarlabs-studio/vee/releases/download/v0.2.0-alpha.10/vee-installer.sh | sh
 ```
 
 On Windows (PowerShell):
 
 ```powershell
-irm https://github.com/klarlabs-studio/vee/releases/download/v0.2.0-alpha.9/vee-installer.ps1 | iex
+irm https://github.com/klarlabs-studio/vee/releases/download/v0.2.0-alpha.10/vee-installer.ps1 | iex
 ```
 
 As a container image:
 
 ```sh
-docker pull ghcr.io/klarlabs-studio/vee:v0.2.0-alpha.9
+docker pull ghcr.io/klarlabs-studio/vee:v0.2.0-alpha.10
 ```
 
 If you installed Vee with Homebrew, remove it first (`brew uninstall vee`), so that the old version is not found before the new one.
