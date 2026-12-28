@@ -279,5 +279,8 @@ runs:
           echo "gate=$(jq -r '.gate // .run.gate // empty' "$result")" >> "$GITHUB_OUTPUT"
           echo "review-id=$(jq -r '.review_id // .run.review_id // empty' "$result")" >> "$GITHUB_OUTPUT"
           jq -r 'if .outcome then "Vee command: \(.command // "none") \(.outcome): \(.message)" else "Vee gate: \(.gate // "error")\(if .error then " — " + .error.message else "" end)" end' "$result" || true
+          # Why there is no review, on the check's summary page too (#238). File
+          # names come from the change, so the text stays one line of plain text.
+          jq -r 'select(.error) | "Vee published no review:\n\n    " + (.error.message | gsub("[\r\n]+"; " "))' "$result" >> "$GITHUB_STEP_SUMMARY" || true
         fi
         exit "$status"

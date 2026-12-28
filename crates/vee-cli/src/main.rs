@@ -3112,6 +3112,7 @@ fn run() -> Result<u8> {
                     pull_request_text: None,
                     linked_items: Vec::new(),
                     context_pages,
+                    only_if_completable: false,
                 },
                 None,
             );

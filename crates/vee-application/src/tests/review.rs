@@ -2661,11 +2661,159 @@ fn an_incomplete_review_names_the_changed_files_no_reviewer_received() {
         "{:?}",
         review.reasons
     );
+    // The limit, its value and what helps, not a list of what it may have
+    // been (#238).
+    let causes = crate::incomplete_causes(&review).join("\n");
+    for part in [
+        "Cause: max_context_file_bytes (1024 bytes), file and bounded diff. What helps:",
+        "raise review.max_context_file_bytes (at most 4194304), or split the change, or name files that need no review in review.exclude",
+    ] {
+        assert!(causes.contains(part), "{part}: {causes}");
+    }
+    assert!(!causes.contains("max_context_files"), "{causes}");
+    // A review can block and be incomplete: the causes are named then too,
+    // and why it blocks is none of them.
+    let mut blocks = review.clone();
+    blocks.status = "block".into();
+    blocks.gate.status = GateStatus::Block;
+    blocks.gate.reasons = vec!["unwaived findings meet blocking policy".into()];
+    blocks.reasons = [blocks.gate.reasons.clone(), review.reasons[1..].to_vec()].concat();
+    let causes = crate::incomplete_causes(&blocks);
+    assert!(
+        causes.len() == 1 && causes[0].contains("src/big.rs"),
+        "{causes:?}"
+    );
     assert_eq!(review.findings.len(), 1, "findings produced are kept");
     assert_eq!(
         review.gate.blocking_findings,
         [review.findings[0].id.clone()]
     );
+}
+
+/// Issue #238: the reason is printed to a log, and a file name comes from the
+/// change, so it cannot add a line of its own.
+#[test]
+fn a_file_name_adds_no_line_to_the_reason() {
+    let reason = unreviewed_reason(&["a.rs\n::error::b".into()], &LeftOut::new());
+    assert_eq!(reason.lines().count(), 1, "{reason}");
+    assert!(reason.contains("a.rs"), "{reason}");
+}
+
+/// Issue #238: a file no reviewer reads is not blamed on a limit that left
+/// out something else.
+#[test]
+fn a_file_no_reviewer_reads_is_not_blamed_on_a_limit() {
+    let directory = context_budget_repository(false);
+    let root = directory.path();
+    std::fs::create_dir_all(root.join("web")).unwrap();
+    std::fs::write(root.join("web/app.js"), "start();\n").unwrap();
+    let config = std::fs::read_to_string(root.join(".vee.yaml")).unwrap();
+    let config = config.replace(
+        "    context_files: [support.md]\n",
+        "    context_files: [support.md]\n    include: [\"src/**\"]\n",
+    );
+    std::fs::write(
+        root.join(".vee.yaml"),
+        config.replace(
+            "review:\n",
+            "review:\n  include: [\"src/**\", \"web/**\"]\n",
+        ),
+    )
+    .unwrap();
+    let review = review_of(root);
+
+    let detail = review.reviewer_outcomes[0].detail.as_deref();
+    assert!(detail.unwrap().contains("max_context_file_bytes"));
+    assert_eq!(review.unreviewed_paths, ["web/app.js"]);
+    let causes = crate::incomplete_causes(&review).join("\n");
+    assert!(
+        causes.contains("no reviewer in this review reads some of them")
+            && causes.contains("let a reviewer read them"),
+        "{causes}"
+    );
+    assert!(!causes.contains("max_context"), "{causes}");
+}
+
+/// Issue #238: vee knows before the request what does not fit. A caller that
+/// only uses complete reviews gets the reason, and no model is asked.
+#[test]
+fn a_review_that_cannot_be_completed_asks_no_model_when_only_a_complete_one_is_wanted() {
+    struct Counting(std::sync::atomic::AtomicUsize);
+    impl ReviewProvider for Counting {
+        fn execute(
+            &self,
+            request: &ProviderRequest,
+            cancellation: Option<&tokio_util::sync::CancellationToken>,
+        ) -> Result<ProviderResult, String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            OneFindingProvider.execute(request, cancellation)
+        }
+    }
+    // (a file does not fit, a required reviewer is off, only complete, asked)
+    for (large_change, reviewer_off, only_if_completable, asked) in [
+        (true, false, true, 0),
+        (true, false, false, 1),
+        (false, true, true, 0),
+        (false, true, false, 1),
+        (false, false, true, 1),
+    ] {
+        let directory = context_budget_repository(large_change);
+        let root = directory.path();
+        if reviewer_off {
+            let config = std::fs::read_to_string(root.join(".vee.yaml")).unwrap();
+            let config = config.replace(
+                "policy:\n",
+                "  security: { provider: p, instructions_file: reviewer.md, enabled: false }\npolicy:\n  required_reviewers: [security]\n",
+            );
+            std::fs::write(root.join(".vee.yaml"), config).unwrap();
+        }
+        let config = RepositoryConfig::load(&root.join(".vee.yaml")).unwrap();
+        let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
+        std::fs::create_dir_all(root.join(".vee")).unwrap();
+        let mut store = ReviewStore::open(&root.join(".vee/vee.sqlite")).unwrap();
+        let provider = Counting(Default::default());
+        let review = run_review_with_provider_and_selection_context(
+            root,
+            snapshot,
+            &config,
+            &mut store,
+            ReviewRunOptions {
+                provider_adapter: &provider,
+                requested_reviewers: None,
+                cancellation: None,
+                work_item: None,
+                work_item_token_env: None,
+                progress: None,
+                carried: None,
+                pull_request_history: None,
+                judged_earlier: Vec::new(),
+                pull_request_text: None,
+                linked_items: Vec::new(),
+                documentation_pages: Vec::new(),
+                only_if_completable,
+            },
+        );
+        assert_eq!(
+            provider.0.into_inner(),
+            asked,
+            "{large_change} {reviewer_off}"
+        );
+        if asked == 0 {
+            let error = review.unwrap_err();
+            let causes: &[&str] = if reviewer_off {
+                &["required reviewer security took no part"]
+            } else {
+                &["src/big.rs", "max_context_file_bytes (1024 bytes)"]
+            };
+            assert!(error.contains("no model was asked"), "{error}");
+            for cause in causes {
+                assert!(error.contains(cause), "{cause}: {error}");
+            }
+        } else {
+            let complete = review.unwrap().analysis_complete;
+            assert_eq!(complete, !large_change && !reviewer_off);
+        }
+    }
 }
 
 #[test]
@@ -3232,6 +3380,7 @@ fn work_item_context_reaches_reviewers_and_binds_effective_configuration() {
             }),
             linked_items: Vec::new(),
             documentation_pages: Vec::new(),
+            only_if_completable: false,
         },
     )
     .unwrap();
@@ -3686,6 +3835,7 @@ fn review_progress_reports_each_reviewer_run_as_it_finishes() {
             pull_request_text: None,
             linked_items: Vec::new(),
             documentation_pages: Vec::new(),
+            only_if_completable: false,
         },
     )
     .unwrap();
@@ -3796,6 +3946,7 @@ fn a_reviewer_without_a_changed_file_in_scope_is_not_asked() {
             pull_request_text: None,
             linked_items: Vec::new(),
             documentation_pages: Vec::new(),
+            only_if_completable: false,
         },
     )
     .unwrap();
@@ -3909,6 +4060,7 @@ fn a_review_records_how_long_each_stage_took() {
             pull_request_text: None,
             linked_items: Vec::new(),
             documentation_pages: Vec::new(),
+            only_if_completable: false,
         },
     )
     .unwrap();
@@ -4030,6 +4182,7 @@ fn a_provider_usage_limit_skips_its_remaining_runs() {
             pull_request_text: None,
             linked_items: Vec::new(),
             documentation_pages: Vec::new(),
+            only_if_completable: false,
         },
     )
     .unwrap();

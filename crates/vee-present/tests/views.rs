@@ -277,7 +277,7 @@ fn an_incomplete_review_names_each_cause() {
     reviewer.reviewer_outcomes[0].status = "rate_limited".into();
     assert_eq!(
         vee_application::incomplete_causes(&reviewer),
-        ["reviewer correctness did not complete (rate_limited)"]
+        ["reviewer correctness did not complete (rate_limited); run the review again when the provider allows more requests"]
     );
 
     let mut both = reviewer.clone();
@@ -288,7 +288,7 @@ fn an_incomplete_review_names_each_cause() {
     assert_eq!(
         vee_application::incomplete_causes(&both),
         [
-            "reviewer correctness did not complete (rate_limited)",
+            "reviewer correctness did not complete (rate_limited); run the review again when the provider allows more requests",
             "verification profile lint has not run on this snapshot (vee verify --profile lint)",
             "verification profile security has not run on this snapshot (vee verify --profile security)",
         ]

@@ -812,6 +812,27 @@ when you run it in a clone. Use a full clone (`fetch-depth: 0`) in CI so
 the history is there
 ([ADR 0037](../adr/0037-detecting-reverted-merges.md)).
 
+## Large pull requests
+
+Vee sends one request per reviewer. Files that do not fit whole are sent as
+a diff with 40 lines around each change. When even the diffs do not fit into
+`review.max_context_bytes` (default 524288), some files are left out, the
+review is incomplete, and nothing is published: Vee does not pass what it did
+not see. The error names the limit and the files, and
+the job stops before any model is asked, so it costs nothing. Then:
+
+- **raise the limit**, if the model takes a request of that size (about one
+  token for every three bytes):
+
+  ```yaml
+  review:
+    max_context_bytes: 1048576
+  ```
+
+- **or split the pull request**, which also helps the people who read it;
+- **or name files that need no review** in `review.exclude`, such as generated
+  code.
+
 ## Pull requests with screenshots
 
 Vee reviews text. A changed image inside the review scope cannot be read,

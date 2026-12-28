@@ -314,6 +314,9 @@ pub struct ReviewRequest<'a> {
     pub linked_items: Vec<vee_hosting::WorkItemSnapshot>,
     /// Confluence or Notion page, or Figma frame, URLs to read as context (ADR 0055).
     pub context_pages: Vec<String>,
+    /// Fail before any model is asked when the review can already not be
+    /// completed: `vee ci run` publishes only complete reviews (#238).
+    pub only_if_completable: bool,
 }
 
 /// Capture the requested scope, run the configured reviewers, and persist the review.
@@ -394,6 +397,7 @@ pub fn review(
             pull_request_text: request.pull_request_text.clone(),
             linked_items: request.linked_items,
             documentation_pages,
+            only_if_completable: request.only_if_completable,
         },
     )
     .map_err(anyhow::Error::msg)
