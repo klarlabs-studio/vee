@@ -11,7 +11,8 @@ pub use lifecycle::{ActorName, FindingStatusChange, Reason, RuleApprovalStatus};
 pub use packs::{PackReference, PolicyPack};
 pub use sampling::{
     group_findings, group_restatements, merge_sampled_findings, merge_sampled_findings_by,
-    separate_problems, FindingGrouping, SampleAgreement, SampleGrouping,
+    separate_problems, FindingGrouping, SampleAgreement, SampleGrouping, SampledFindings,
+    ADDITIONAL_RATIONALE, DEFAULT_SAMPLE_SAME_WORDING,
 };
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -4365,6 +4366,33 @@ policy_profiles:
     }
 
     #[test]
+    fn sample_same_wording_takes_whole_percents_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join(".vee.yaml");
+        let load = |review: &str| {
+            std::fs::write(&file, format!("version: 1\n{review}")).unwrap();
+            RepositoryConfig::load(&file)
+        };
+        let with = |value: &str| load(&format!("review:\n  sample_same_wording: {value}\n"));
+        for percent in [0, 15, 100] {
+            let config = with(&percent.to_string()).unwrap();
+            assert_eq!(config.review.sample_same_wording(), percent);
+        }
+        for wrong in ["101", "-1", "15.5", "15%", "'15'", "true", "null", "[15]"] {
+            let error = with(wrong).unwrap_err();
+            assert!(
+                error.contains("review.sample_same_wording must be a whole number from 0 to 100"),
+                "{wrong}: {error}"
+            );
+        }
+        let unset = load("").unwrap();
+        assert_eq!(unset.review.sample_same_wording(), 15);
+        assert!(!serde_json::to_string(&unset)
+            .unwrap()
+            .contains("sample_same_wording"));
+    }
+
+    #[test]
     fn sample_grouping_parses_and_defaults_to_location() {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join(".vee.yaml");
@@ -5314,6 +5342,16 @@ pub struct ReviewConfig {
     /// `meaning` also merges findings that restate one defect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finding_grouping: Option<FindingGrouping>,
+    /// The wording, in percent, that two answers of a sampled reviewer about
+    /// one place have to share to be joined (#237);
+    /// [`DEFAULT_SAMPLE_SAME_WORDING`] when unset, 0 joins by place alone.
+    /// Left out when unset, so existing configurations keep their digest.
+    #[serde(
+        default,
+        deserialize_with = "sample_same_wording",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sample_same_wording: Option<u8>,
     /// What reviewers receive of the change and around it (#164). Left out
     /// of the configuration when unset, so existing configurations keep
     /// their digest.
@@ -5326,7 +5364,27 @@ pub struct ReviewConfig {
 /// measured.
 pub const DEFAULT_MAX_REFERENCE_BYTES: usize = 64 * 1024;
 
+/// Reads `review.sample_same_wording`, naming the setting and its range when
+/// the value is anything but a whole number from 0 to 100.
+fn sample_same_wording<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u8>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    match value.as_u64() {
+        Some(percent @ 0..=100) => Ok(Some(percent as u8)),
+        _ => Err(serde::de::Error::custom(format!(
+            "review.sample_same_wording must be a whole number from 0 to 100, not {value}"
+        ))),
+    }
+}
+
 impl ReviewConfig {
+    /// The wording in percent that joins two answers about one place.
+    pub fn sample_same_wording(&self) -> u8 {
+        self.sample_same_wording
+            .unwrap_or(DEFAULT_SAMPLE_SAME_WORDING)
+    }
+
     /// How changed files are sent; a bounded diff unless configured.
     pub fn changed_files(&self) -> ChangedFilesContext {
         self.context
@@ -5500,6 +5558,7 @@ impl Default for ReviewConfig {
             max_standards_bytes: default_standards_bytes(),
             standards: Vec::new(),
             finding_grouping: None,
+            sample_same_wording: None,
             context: None,
         }
     }

@@ -11232,6 +11232,17 @@ fn sampled_reviewer_merges_runs_and_blocks_only_findings_at_quorum() {
         serde_json::json!([repeated["id"]]),
         "only the finding at quorum blocks"
     );
+    // The two answers say it in other words, so both can be read (#237).
+    let rationale = repeated["rationale"].as_str().unwrap();
+    assert!(
+        rationale.contains("a returns the wrong value")
+            && rationale.contains("the result of a is wrong"),
+        "{rationale}"
+    );
+    assert_eq!(
+        review["sample_joining"],
+        serde_json::json!({"same_wording": 15, "kept_apart": 0})
+    );
     assert_eq!(review["reviewer_outcomes"][0]["status"], "completed");
 }
 

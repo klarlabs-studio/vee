@@ -79,6 +79,10 @@ pub struct ReviewResult {
     /// from reviews saved before it was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_runs: Option<u32>,
+    /// How the answers of reviewers that were asked several times were joined
+    /// (#237). Absent when no reviewer was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sample_joining: Option<SampleJoining>,
     /// How long each stage of the review took (#164). Absent from reviews
     /// saved before it was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,6 +95,16 @@ pub struct ReviewResult {
     /// recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vee_version: Option<String>,
+}
+
+/// The wording that joined a reviewer's answers about one place, and what it
+/// kept apart.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SampleJoining {
+    /// `review.sample_same_wording`, in percent.
+    pub same_wording: u8,
+    /// Reports at the place of another one that stayed findings of their own.
+    pub kept_apart: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -2458,14 +2472,26 @@ pub fn run_review_with_provider_and_selection_context(
             }
         }
     }
+    let same_wording = config.review.sample_same_wording();
+    let mut sample_joining = None;
     for (index, samples) in sample_findings.into_iter().enumerate() {
         let reviewer = enabled_reviewers[index].1;
-        findings_by_reviewer[index].extend(vee_core::merge_sampled_findings_by(
+        let joined = vee_core::merge_sampled_findings_by(
             samples,
             reviewer.sample_count(),
             reviewer.effective_sample_quorum(),
             reviewer.sample_grouping.unwrap_or_default(),
-        ));
+            same_wording,
+        );
+        if reviewer.sample_count() > 1 {
+            sample_joining
+                .get_or_insert(SampleJoining {
+                    same_wording,
+                    kept_apart: 0,
+                })
+                .kept_apart += joined.kept_apart;
+        }
+        findings_by_reviewer[index].extend(joined.findings);
     }
     let carried_texts: std::collections::BTreeMap<String, String> = carried_findings
         .iter()
@@ -2887,6 +2913,7 @@ pub fn run_review_with_provider_and_selection_context(
         work_item_token_env,
         carried: carried_summary,
         model_runs: Some(u32::try_from(model_runs).unwrap_or(u32::MAX)),
+        sample_joining,
         stage_timings: Some(clock.finish()),
         standards_digest,
         vee_version: Some(crate::incremental::VEE_VERSION.into()),
@@ -3397,8 +3424,27 @@ pub(crate) fn changed_line_anchor(
     nearest.and_then(|anchor| u32::try_from(anchor).ok())
 }
 
+/// The texts of the reports of one finding, each once. Their own texts come
+/// first: the further ones a reviewer's answers were joined with say it in
+/// other words, and findings are compared by the first text.
+fn joined_rationale(rationales: &[String]) -> String {
+    let mut own = std::collections::BTreeSet::new();
+    let mut further = std::collections::BTreeSet::new();
+    for rationale in rationales {
+        let mut texts = rationale.split(vee_core::ADDITIONAL_RATIONALE);
+        own.extend(texts.next());
+        further.extend(texts);
+    }
+    own.iter()
+        .chain(further.difference(&own))
+        .copied()
+        .collect::<Vec<_>>()
+        .join(vee_core::ADDITIONAL_RATIONALE)
+}
+
 pub(crate) fn deduplicate_findings(findings: Vec<vee_core::Finding>) -> Vec<vee_core::Finding> {
     let mut merged = Vec::<vee_core::Finding>::new();
+    let mut rationales = Vec::<Vec<String>>::new();
     let mut index_by_fingerprint = std::collections::HashMap::<String, usize>::new();
     for finding in findings {
         if let Some(index) = index_by_fingerprint.get(&finding.fingerprint).copied() {
@@ -3430,26 +3476,19 @@ pub(crate) fn deduplicate_findings(findings: Vec<vee_core::Finding>) -> Vec<vee_
             } else if existing.suggestion.is_none() {
                 existing.suggestion = finding.suggestion;
             }
-            let mut rationales = existing
-                .rationale
-                .split("\n\nAdditional reviewer rationale: ")
-                .map(str::to_owned)
-                .collect::<std::collections::BTreeSet<_>>();
-            rationales.insert(finding.rationale);
-            let mut rationales = rationales.into_iter();
-            existing.rationale = rationales.next().unwrap_or_default();
-            for rationale in rationales {
-                existing
-                    .rationale
-                    .push_str("\n\nAdditional reviewer rationale: ");
-                existing.rationale.push_str(&rationale);
-            }
+            rationales[index].push(finding.rationale);
         } else {
             let mut finding = finding;
             finding.reviewer_ids.sort();
             finding.reviewer_ids.dedup();
             index_by_fingerprint.insert(finding.fingerprint.clone(), merged.len());
+            rationales.push(vec![finding.rationale.clone()]);
             merged.push(finding);
+        }
+    }
+    for (finding, rationales) in merged.iter_mut().zip(rationales) {
+        if rationales.len() > 1 {
+            finding.rationale = joined_rationale(&rationales);
         }
     }
     merged
@@ -3801,6 +3840,23 @@ mod finding_deduplication_tests {
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].severity, vee_core::Severity::High);
         assert_eq!(findings[0].confidence, Some(40));
+    }
+
+    /// #237: a further text must not become the one findings are compared by.
+    #[test]
+    fn joined_reports_keep_their_own_texts_first() {
+        let more = vee_core::ADDITIONAL_RATIONALE;
+        let mut reports = vec![
+            format!("m own{more}a further"),
+            format!("k own{more}a further{more}m own"),
+            "z own".to_owned(),
+        ];
+        let expected = format!("k own{more}m own{more}z own{more}a further");
+        for _ in 0..reports.len() {
+            assert_eq!(joined_rationale(&reports), expected, "in any order");
+            reports.rotate_left(1);
+        }
+        assert_eq!(joined_rationale(&["same".into(), "same".into()]), "same");
     }
 
     /// #225: the second problem at one place was only an additional rationale.

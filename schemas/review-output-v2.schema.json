@@ -556,6 +556,16 @@
       "minimum": 0,
       "description": "Provider runs this review started: each reviewer sample counts once; answers from Vee's cache and carried files count none (#144). Absent from reviews saved before it was recorded."
     },
+    "sample_joining": {
+      "type": "object",
+      "description": "How the answers of reviewers that were asked several times were joined (#237). Absent when no reviewer was, and from reviews saved before it was recorded.",
+      "required": ["same_wording", "kept_apart"],
+      "additionalProperties": false,
+      "properties": {
+        "same_wording": { "type": "integer", "minimum": 0, "maximum": 100, "description": "review.sample_same_wording: the wording in percent that two answers about one place had to share." },
+        "kept_apart": { "type": "integer", "minimum": 0, "description": "Reports at the place of another one that stayed findings of their own, because they share less." }
+      }
+    },
     "carried": {
       "type": "object",
       "description": "What this review took from an earlier review of the same change, on the pull request (ADR 0022) or saved locally (ADR 0083): changed files whose base and head content were the same as then were not sent to reviewers again, and the earlier findings on them are carried over.",

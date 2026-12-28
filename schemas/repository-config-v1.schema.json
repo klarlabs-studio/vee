@@ -55,6 +55,13 @@
           "default": "subject",
           "description": "How the findings of all reviewers are combined: subject (default) also merges findings in one file and category whose wording names the same subject (ADR 0080); fingerprint merges identical findings only; meaning also merges findings that restate one defect nearby (ADR 0064)."
         },
+        "sample_same_wording": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 15,
+          "description": "The wording, in percent, that two answers of a reviewer that is asked several times have to share to be joined when they are about one place (#237). Below it they are two findings; 0 joins them by place alone."
+        },
         "context": {
           "type": "object",
           "additionalProperties": false,

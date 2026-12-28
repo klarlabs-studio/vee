@@ -28,6 +28,16 @@ const SAME_MEANING: f64 = 0.5;
 /// Rationale word overlap below which two reports say different things.
 const DIFFERENT_MEANING: f64 = 0.15;
 
+/// The wording, in percent, that two answers about one place have to share to
+/// be joined, unless `review.sample_same_wording` says otherwise (#237). Of 45
+/// joined texts read by hand, 29 of 31 below it named a different problem, and
+/// 2 of 14 between 15 and 20%.
+pub const DEFAULT_SAMPLE_SAME_WORDING: u8 = 15;
+
+/// What stands between the text of a finding and the further texts joined with
+/// it. Wording is compared without them.
+pub const ADDITIONAL_RATIONALE: &str = "\n\nAdditional reviewer rationale: ";
+
 /// Shared wording from which two findings in one file and category name the
 /// same subject. On judged reviews, 0.4 merged findings judged duplicates
 /// and joined no two findings judged distinct real defects; 0.35 already
@@ -73,20 +83,43 @@ pub fn merge_sampled_findings(
     sample_count: u32,
     quorum: u32,
 ) -> Vec<Finding> {
-    merge_sampled_findings_by(samples, sample_count, quorum, SampleGrouping::Location)
+    merge_sampled_findings_by(
+        samples,
+        sample_count,
+        quorum,
+        SampleGrouping::Location,
+        DEFAULT_SAMPLE_SAME_WORDING,
+    )
+    .findings
 }
 
-/// [`merge_sampled_findings`] with a chosen grouping.
+/// The joined findings of one reviewer's samples.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SampledFindings {
+    pub findings: Vec<Finding>,
+    /// Reports at the place of an earlier one that were kept as findings of
+    /// their own, because the two share too little of their wording.
+    pub kept_apart: usize,
+}
+
+/// [`merge_sampled_findings`] with a chosen grouping, and with the wording in
+/// percent that two reports at one place have to share to be joined; 0 joins
+/// them by place alone.
 pub fn merge_sampled_findings_by(
     samples: Vec<Vec<Finding>>,
     sample_count: u32,
     quorum: u32,
     grouping: SampleGrouping,
-) -> Vec<Finding> {
+    same_wording: u8,
+) -> SampledFindings {
     if sample_count <= 1 {
-        return samples.into_iter().flatten().collect();
+        return SampledFindings {
+            findings: samples.into_iter().flatten().collect(),
+            kept_apart: 0,
+        };
     }
     let mut groups: Vec<Group> = Vec::new();
+    let mut kept_apart = 0;
     for (sample_index, findings) in samples.into_iter().enumerate() {
         let mut ordered = findings;
         ordered.sort_by(representative_order);
@@ -94,10 +127,16 @@ pub fn merge_sampled_findings_by(
         // one report cannot take a group that a nearer report of the same sample
         // belongs to. Ties go to the earlier group and the earlier report.
         let mut pairs = Vec::new();
+        let mut other_words = vec![Vec::new(); ordered.len()];
         for (group_index, group) in groups.iter().enumerate() {
             for (finding_index, finding) in ordered.iter().enumerate() {
-                if let Some(distance) = group.distance(finding, grouping) {
-                    pairs.push((distance, group_index, finding_index));
+                match group.distance(finding, grouping, same_wording) {
+                    Some(distance) => pairs.push((distance, group_index, finding_index)),
+                    None => {
+                        if group.distance(finding, grouping, 0).is_some() {
+                            other_words[finding_index].push(group_index);
+                        }
+                    }
                 }
             }
         }
@@ -110,10 +149,16 @@ pub fn merge_sampled_findings_by(
                 target[finding_index] = Some(group_index);
             }
         }
-        for (finding, target) in ordered.into_iter().zip(target) {
+        for ((finding, target), other_words) in ordered.into_iter().zip(target).zip(other_words) {
             match target {
                 Some(group_index) => groups[group_index].add(sample_index, finding),
-                None => groups.push(Group::new(sample_index, finding)),
+                None => {
+                    // A group another report of this sample belongs to was
+                    // never open to this one, whatever it says.
+                    kept_apart +=
+                        usize::from(other_words.iter().any(|group| !assigned_group[*group]));
+                    groups.push(Group::new(sample_index, finding));
+                }
             }
         }
     }
@@ -122,7 +167,10 @@ pub fn merge_sampled_findings_by(
         .map(|group| group.into_finding(sample_count, quorum))
         .collect();
     merged.sort_by(|left, right| left.fingerprint.cmp(&right.fingerprint));
-    merged
+    SampledFindings {
+        findings: merged,
+        kept_apart,
+    }
 }
 
 struct Group {
@@ -140,7 +188,21 @@ impl Group {
 
     /// The closest line distance to a report in this group that describes the same
     /// defect, or `None` when no report does. Fingerprint matches count as distance 0.
-    fn distance(&self, finding: &Finding, grouping: SampleGrouping) -> Option<u32> {
+    fn distance(
+        &self,
+        finding: &Finding,
+        grouping: SampleGrouping,
+        same_wording: u8,
+    ) -> Option<u32> {
+        // With every report, not with any: a text that holds two problems must
+        // not join the reports of either one.
+        if !self
+            .reports
+            .iter()
+            .all(|report| shares_wording(report, finding, same_wording))
+        {
+            return None;
+        }
         self.reports
             .iter()
             .filter_map(|report| match grouping {
@@ -158,8 +220,19 @@ impl Group {
     fn into_finding(mut self, samples: u32, quorum: u32) -> Finding {
         self.reports.sort_by(representative_order);
         let reported = self.samples.len() as u32;
-        let mut representative = self.reports.swap_remove(0);
+        let mut representative = self.reports.remove(0);
+        // A joined text that says it in other words stays readable.
+        let mut shown = vec![representative.rationale.clone()];
         for report in &self.reports {
+            if shown
+                .iter()
+                .all(|text| rationale_similarity(text, &report.rationale) < SAME_SUBJECT)
+                && !shown.contains(&report.rationale)
+            {
+                representative.rationale.push_str(ADDITIONAL_RATIONALE);
+                representative.rationale.push_str(&report.rationale);
+                shown.push(report.rationale.clone());
+            }
             representative.merge_cited_lines(report);
             for evidence_id in &report.evidence_ids {
                 if !representative.evidence_ids.contains(evidence_id) {
@@ -174,6 +247,26 @@ impl Group {
         });
         representative
     }
+}
+
+/// Whether two reports share at least `percent` of their wording. Texts without
+/// a word to compare, such as `x < 0`, have to be the same.
+fn shares_wording(left: &Finding, right: &Finding, percent: u8) -> bool {
+    if percent == 0 {
+        return true;
+    }
+    let (left_words, right_words) = (
+        rationale_words(&left.rationale),
+        rationale_words(&right.rationale),
+    );
+    let (shared, all) = (
+        left_words.intersection(&right_words).count(),
+        left_words.union(&right_words).count(),
+    );
+    if all == 0 {
+        return own_text(&left.rationale) == own_text(&right.rationale);
+    }
+    shared * 100 >= usize::from(percent) * all
 }
 
 fn reported_defect_distance(left: &Finding, right: &Finding) -> Option<u32> {
@@ -425,8 +518,14 @@ const COMMON_WORDS: &[&str] = &[
     "than", "then", "there", "here", "also", "any", "all", "only", "line", "code", "function",
 ];
 
+/// A finding's own text, without the further ones joined with it.
+fn own_text(text: &str) -> &str {
+    text.split(ADDITIONAL_RATIONALE).next().unwrap_or(text)
+}
+
 fn rationale_words(text: &str) -> std::collections::BTreeSet<String> {
-    text.split(|character: char| !(character.is_alphanumeric() || character == '_'))
+    own_text(text)
+        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
         .map(str::to_lowercase)
         .filter(|word| word.chars().count() >= 3 && !COMMON_WORDS.contains(&word.as_str()))
         .collect()
@@ -525,7 +624,14 @@ mod tests {
             2,
             "location keeps them apart"
         );
-        let merged = merge_sampled_findings_by(samples(), 2, 2, SampleGrouping::Meaning);
+        let merged = merge_sampled_findings_by(
+            samples(),
+            2,
+            2,
+            SampleGrouping::Meaning,
+            DEFAULT_SAMPLE_SAME_WORDING,
+        )
+        .findings;
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].sample_agreement.unwrap().reported, 2);
     }
@@ -549,12 +655,23 @@ mod tests {
             ]
         };
         assert_eq!(
-            merge_sampled_findings(samples(), 2, 2).len(),
+            merge_sampled_findings_by(samples(), 2, 2, SampleGrouping::Location, 0)
+                .findings
+                .len(),
             1,
-            "location merges them"
+            "place alone joins them"
         );
+        assert_eq!(merge_sampled_findings(samples(), 2, 2).len(), 2);
         assert_eq!(
-            merge_sampled_findings_by(samples(), 2, 2, SampleGrouping::Meaning).len(),
+            merge_sampled_findings_by(
+                samples(),
+                2,
+                2,
+                SampleGrouping::Meaning,
+                DEFAULT_SAMPLE_SAME_WORDING
+            )
+            .findings
+            .len(),
             2
         );
     }
@@ -576,7 +693,15 @@ mod tests {
             )],
         ];
         assert_eq!(
-            merge_sampled_findings_by(far, 2, 2, SampleGrouping::Meaning).len(),
+            merge_sampled_findings_by(
+                far,
+                2,
+                2,
+                SampleGrouping::Meaning,
+                DEFAULT_SAMPLE_SAME_WORDING
+            )
+            .findings
+            .len(),
             2
         );
         let mut other = said(
@@ -596,7 +721,15 @@ mod tests {
             vec![other],
         ];
         assert_eq!(
-            merge_sampled_findings_by(files, 2, 2, SampleGrouping::Meaning).len(),
+            merge_sampled_findings_by(
+                files,
+                2,
+                2,
+                SampleGrouping::Meaning,
+                DEFAULT_SAMPLE_SAME_WORDING
+            )
+            .findings
+            .len(),
             2
         );
     }
@@ -1087,5 +1220,136 @@ mod tests {
             group_findings(findings, FindingGrouping::Fingerprint).len(),
             2
         );
+    }
+
+    const LOCK: &str = "The cache map is read without holding the lock, a data race";
+    const LEAK: &str = "Every failed request leaves its temporary file behind on disk";
+    const LOCK_AGAIN: &str =
+        "Two threads can race on the cache map because nobody takes the lock before the lookup";
+
+    fn joined(texts: &[&str], grouping: SampleGrouping, same_wording: u8) -> SampledFindings {
+        let samples = texts
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                vec![said(
+                    &format!("f{index}"),
+                    10 + index as u32,
+                    "correctness",
+                    text,
+                )]
+            })
+            .collect::<Vec<_>>();
+        let count = samples.len() as u32;
+        merge_sampled_findings_by(samples, count, 2, grouping, same_wording)
+    }
+
+    /// #237: the second of two problems at one place was dropped.
+    #[test]
+    fn different_problems_at_one_place_stay_two_findings() {
+        for grouping in [SampleGrouping::Location, SampleGrouping::Meaning] {
+            let result = joined(&[LOCK, LEAK, LEAK], grouping, DEFAULT_SAMPLE_SAME_WORDING);
+            let reported = |text: &str| {
+                let of_text: Vec<_> = result
+                    .findings
+                    .iter()
+                    .filter(|finding| finding.rationale == text)
+                    .map(|finding| finding.sample_agreement.unwrap().reported)
+                    .collect();
+                assert_eq!(of_text.len(), 1, "{grouping:?} {text}");
+                of_text[0]
+            };
+            assert_eq!((reported(LOCK), reported(LEAK)), (1, 2), "{grouping:?}");
+            assert_eq!(result.kept_apart, 1, "{grouping:?}");
+        }
+    }
+
+    #[test]
+    fn a_shared_fingerprint_does_not_join_different_problems() {
+        let samples = vec![
+            vec![said("same", 10, "correctness", LOCK)],
+            vec![said("same", 10, "correctness", LEAK)],
+        ];
+        let result = merge_sampled_findings_by(samples, 2, 2, SampleGrouping::Location, 15);
+        assert_eq!((result.findings.len(), result.kept_apart), (2, 1));
+    }
+
+    #[test]
+    fn a_joined_text_in_other_words_stays_readable() {
+        let result = joined(&[LOCK, LOCK_AGAIN], SampleGrouping::Location, 15);
+        assert_eq!((result.findings.len(), result.kept_apart), (1, 0));
+        let finding = &result.findings[0];
+        assert_eq!(finding.sample_agreement.unwrap().reported, 2);
+        assert_eq!(
+            finding.rationale,
+            format!("{LOCK}{ADDITIONAL_RATIONALE}{LOCK_AGAIN}")
+        );
+        // The further text is for reading; it does not blur what is compared.
+        assert_eq!(rationale_words(&finding.rationale), rationale_words(LOCK));
+        // The same in nearly the same words is not repeated.
+        let close = "The cache map is read without holding the lock: a data race here";
+        let result = joined(&[LOCK, close, LOCK], SampleGrouping::Location, 15);
+        assert_eq!(result.findings.len(), 1);
+        assert!(!result.findings[0].rationale.contains(ADDITIONAL_RATIONALE));
+    }
+
+    #[test]
+    fn the_limit_decides_and_zero_joins_by_place_alone() {
+        let by_place = joined(&[LOCK, LEAK], SampleGrouping::Location, 0);
+        assert_eq!((by_place.findings.len(), by_place.kept_apart), (1, 0));
+        assert!(by_place.findings[0].rationale.contains(LEAK));
+        let strict = joined(&[LOCK, LOCK_AGAIN], SampleGrouping::Location, 100);
+        assert_eq!((strict.findings.len(), strict.kept_apart), (2, 1));
+        let same = joined(&[LOCK, LOCK], SampleGrouping::Location, 100);
+        assert_eq!((same.findings.len(), same.kept_apart), (1, 0));
+    }
+
+    #[test]
+    fn a_place_taken_by_the_same_answer_is_not_counted_as_kept_apart() {
+        for same_wording in [0, 15] {
+            let samples = vec![
+                vec![said("a", 10, "correctness", LOCK)],
+                vec![
+                    said("b", 10, "correctness", LOCK),
+                    said("c", 11, "correctness", LEAK),
+                ],
+            ];
+            let grouping = SampleGrouping::Location;
+            let result = merge_sampled_findings_by(samples, 2, 2, grouping, same_wording);
+            assert_eq!((result.findings.len(), result.kept_apart), (2, 0));
+        }
+    }
+
+    #[test]
+    fn a_text_that_names_both_problems_does_not_join_them() {
+        let both = format!("{LOCK}. {LEAK}");
+        for texts in [[LOCK, &both, LEAK], [&both, LOCK, LEAK]] {
+            let result = joined(&texts, SampleGrouping::Location, 15);
+            assert_eq!((result.findings.len(), result.kept_apart), (2, 1));
+            assert!(result.findings.iter().all(|finding| finding
+                .sample_agreement
+                .unwrap()
+                .reported
+                < 3));
+        }
+    }
+
+    #[test]
+    fn texts_without_words_have_to_be_the_same() {
+        let different = joined(&["x < 0", "y > 1"], SampleGrouping::Location, 15);
+        assert_eq!((different.findings.len(), different.kept_apart), (2, 1));
+        let with_more = format!("x < 0{ADDITIONAL_RATIONALE}{LEAK}");
+        let same = joined(&["x < 0", &with_more], SampleGrouping::Location, 15);
+        assert_eq!((same.findings.len(), same.kept_apart), (1, 0));
+    }
+
+    #[test]
+    fn reports_at_different_places_are_not_counted_as_kept_apart() {
+        let samples = vec![
+            vec![said("a", 10, "correctness", LOCK)],
+            vec![said("b", 90, "correctness", LEAK)],
+        ];
+        let result = merge_sampled_findings_by(samples, 2, 2, SampleGrouping::Location, 15);
+        assert_eq!((result.findings.len(), result.kept_apart), (2, 0));
     }
 }

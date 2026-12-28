@@ -69,6 +69,18 @@ jobs:
           push: true
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.image.outputs.tags }}
+      # The registry can take a moment to show an image it has just accepted, and
+      # the next step asks for it only once.
+      - name: Wait until the registry shows the image
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}@${{ steps.push.outputs.digest }}
+        run: |
+          for wait in 2 4 8 16 30 30 30; do
+            if docker buildx imagetools inspect "$IMAGE" > /dev/null; then exit 0; fi
+            echo "$IMAGE is not there yet; asking again in $wait seconds"
+            sleep "$wait"
+          done
+          docker buildx imagetools inspect "$IMAGE" > /dev/null
       - name: Attest image provenance
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
