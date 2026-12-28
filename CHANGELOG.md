@@ -22,6 +22,7 @@ change configuration and output contracts.
 - Two different problems at one place are two findings ([#225](https://github.com/klarlabs-studio/vee/issues/225)). Findings with the same category, file and line became one, whatever they said, and the second was shown only as an additional rationale, without an ID. Now they are joined only when they share at least 40% of their wording.
 - A fix that only removes lines can settle an earlier finding too ([#233](https://github.com/klarlabs-studio/vee/issues/233)). It had no line to quote, so the finding stayed until a full review. Now a reviewer that is asked about earlier findings also gets the lines removed from its files since then, and may quote one. A line that still stands in a changed file, moved or wrapped, is not sent and proves nothing.
 - Release archives and the container image hold `THIRD-PARTY-NOTICES.txt` ([#217](https://github.com/klarlabs-studio/vee/issues/217)): every package built into Vee and its web page, with its licence. CI fails when it is out of date or when a package has a licence nobody has accepted.
+- On Windows, stopping a provider or a verification also stops the programs it started ([#221](https://github.com/klarlabs-studio/vee/issues/221)). A tool installed with npm runs as the child of a shell, so it went on after Vee had reported a timeout. Only what a program starts in the very instant of its own start can still get away.
 
 ## 0.2.0-alpha.9 — 2026-12-27
 
