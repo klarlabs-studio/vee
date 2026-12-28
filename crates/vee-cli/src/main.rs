@@ -207,9 +207,11 @@ enum Command {
     },
     /// Check whether this repository's reviewers can run on this machine (exit 0 when ready, 2 when not).
     Doctor {
-        /// Also send each configured provider one small real review request
-        /// (a one-line sample and the reviewer's instructions), so "ready"
-        /// means a review can run. It uses the provider's quota or key.
+        /// Also have each provider that a usable reviewer names review a small
+        /// sample, so "ready" means a review can run. That is two small requests
+        /// with Claude Code and one with any other provider, paid by the
+        /// provider's quota or key. They hold the sample and the reviewer's
+        /// instructions, never the change.
         #[arg(long)]
         live: bool,
         /// Output format.
@@ -2751,7 +2753,8 @@ fn run() -> Result<u8> {
             let workspace = operations::Workspace::discover(crate::local_stores())?;
             let report = if live {
                 eprintln!(
-                    "note: --live sends each configured provider one small review request (a one-line sample and the reviewer's instructions); it uses the provider's quota or key"
+                    "note: --live sends {}. They hold a small sample and the reviewer's instructions, never the change",
+                    vee_application::setup::LIVE_REQUESTS
                 );
                 operations::doctor_live(&workspace)?
             } else {

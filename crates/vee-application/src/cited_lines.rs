@@ -112,10 +112,10 @@ fn read(
 
 impl Shown<'_> {
     fn files<'b>(&'b self, path: &'b str) -> impl Iterator<Item = &'b serde_json::Value> {
-        self.request
-            .get("context_files")
-            .and_then(serde_json::Value::as_array)
+        // `carried_elsewhere` shows the code around earlier findings (#230).
+        ["context_files", "carried_elsewhere"]
             .into_iter()
+            .filter_map(|part| self.request.get(part)?.as_array())
             .flatten()
             .filter(move |file| file.get("path").and_then(serde_json::Value::as_str) == Some(path))
     }
@@ -125,7 +125,7 @@ impl Shown<'_> {
         self.maybe_more
             || self.read_files.contains(path)
             || self.files(path).any(|file| {
-                ["content", "base_content", "diff", "excerpts"]
+                ["content", "base_content", "diff", "excerpts", "source"]
                     .iter()
                     .any(|key| file.get(key).is_some_and(|text| !text.is_null()))
             })
@@ -152,8 +152,10 @@ impl Shown<'_> {
                 }
             }
             if cited.version == CitedVersion::After {
-                if let Some(excerpts) = file.get("excerpts") {
-                    collect_text(excerpts, &mut text);
+                for part in ["excerpts", "source"] {
+                    if let Some(shown) = file.get(part) {
+                        collect_text(shown, &mut text);
+                    }
                 }
             }
             holds(&text, &cited.quote)
@@ -385,7 +387,7 @@ mod tests {
             {"path": "diff.go", "content": null, "diff": "@@ -1,2 +1,2 @@\n same()\n-old()\n+new()"},
             {"path": "part.go", "content": null, "excerpts": [{"start_line": 4, "text": "call()\n"}]},
             {"path": "left_out.go", "content": null, "base_content": null, "note": "omitted new()"},
-        ]});
+        ], "carried_elsewhere": [{"path": "earlier.go", "line": 5, "source": "limit()\n"}]});
         let shown = Shown {
             request: &request,
             read_files: BTreeSet::from(["read.go".to_owned()]),
@@ -403,6 +405,8 @@ mod tests {
             ("diff.go", "new()", Before, false),
             ("part.go", "call()", After, true),
             ("left_out.go", "new()", After, false),
+            ("earlier.go", "limit()", After, true),
+            ("earlier.go", "limit()", Before, false),
         ] {
             assert_eq!(
                 shown.has_line(&cited(path, quote, version)),
@@ -413,6 +417,7 @@ mod tests {
         for (path, expected) in [
             ("whole.go", true),
             ("part.go", true),
+            ("earlier.go", true),
             ("read.go", true),
             ("left_out.go", false),
             ("other.go", false),

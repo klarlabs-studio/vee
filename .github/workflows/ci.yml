@@ -78,6 +78,11 @@ jobs:
         run: npm run build
       - name: Check generated assets are current
         run: git diff --exit-code -- web/dist
+      - name: Check the notices of the packages built in
+        if: runner.os == 'Linux'
+        run: |
+          scripts/install-pinned-tool.sh cargo-about
+          PATH="$HOME/.cargo/bin:$PATH" scripts/third-party-notices.py --check
       - name: Install Playwright browser
         working-directory: web
         if: runner.os == 'Linux'

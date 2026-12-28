@@ -20,6 +20,9 @@ publish-jobs = ["homebrew"]
 install-path = "~/.local/bin"
 # Where to host releases
 hosting = "github"
+# What the archives hold besides the program, README, CHANGELOG and LICENSE:
+# the licences of the packages built in (scripts/third-party-notices.py).
+include = ["./THIRD-PARTY-NOTICES.txt"]
 # Whether to install an updater program
 install-updater = false
 # Sign the macOS binaries with the Developer ID certificate in the CODESIGN_*

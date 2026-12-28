@@ -541,8 +541,19 @@ fn resolved_body(review: &PublishedReview<'_>, fingerprint: &str) -> String {
 /// file, the line and the bounded quote, each in a safe code span (#194).
 fn shown_fixed_body(fix: &crate::incremental::CarriedFix, snapshot_id: &str) -> String {
     let quote: String = fix.quote.chars().take(MAX_QUOTED_FIX_CHARS).collect();
+    let (by, proof) = if fix.removed {
+        (
+            "removing",
+            "A reviewer quoted this line. It stood there at the earlier review and stands in no changed file now.",
+        )
+    } else {
+        (
+            "by",
+            "A reviewer quoted this line, and Vee found it among the lines changed since the earlier review.",
+        )
+    };
     format!(
-        "**Resolved finding**\n\nShown fixed at the reviewed head by {}: {}\n\nA reviewer quoted this line, and Vee found it among the lines changed since the earlier review. Reopen the thread if it does not fix the finding.\n\nSnapshot `{}`",
+        "**Resolved finding**\n\nShown fixed at the reviewed head {by} {}: {}\n\n{proof} Reopen the thread if it does not fix the finding.\n\nSnapshot `{}`",
         crate::posted_text::code_span(&format!("{}:{}", fix.path, fix.line)),
         crate::posted_text::code_span(&quote),
         snapshot_id
@@ -677,6 +688,7 @@ mod tests {
                 "case KindAdded: return \"added\" // @alice `x`\n<!-- vee:record:AAAA -->{}",
                 "y".repeat(400)
             ),
+            removed: false,
         }];
         let review = PublishedReview {
             review_id: "rev",
@@ -1254,6 +1266,7 @@ mod tests {
             path: "src/kind.go".into(),
             line: 98,
             quote: "case KindAdded: return \"added\" // @alice".into(),
+            removed: false,
         }];
         let threads = build_resolved_hosting_threads(
             &[fixed, other],

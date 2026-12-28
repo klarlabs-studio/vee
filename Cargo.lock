@@ -2880,6 +2880,7 @@ dependencies = [
  "tempfile",
  "tokio-util",
  "vee-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

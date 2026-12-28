@@ -956,7 +956,7 @@ impl ReviewStore {
     }
 
     fn load_occurrences(&self, finding_id: &str) -> Result<Vec<FindingOccurrence>, String> {
-        let mut statement = self.connection.prepare("SELECT review_id,snapshot_id,observed_at FROM finding_occurrences WHERE finding_id=?1 ORDER BY observed_at,review_id").map_err(|e| e.to_string())?;
+        let mut statement = self.connection.prepare("SELECT review_id,snapshot_id,observed_at FROM finding_occurrences WHERE finding_id=?1 ORDER BY observed_at,rowid").map_err(|e| e.to_string())?;
         let rows = statement
             .query_map([finding_id], |row| {
                 Ok(FindingOccurrence {
@@ -1014,9 +1014,11 @@ impl ReviewRepository for ReviewStore {
     }
 
     fn list_reviews(&self) -> Result<Vec<ReviewSummary>, String> {
+        // The time has whole seconds and an id starts with a hash, so only the
+        // order of saving tells which of two reviews in one second is newer.
         let mut statement = self
             .connection
-            .prepare("SELECT id,snapshot_id,status,created_at FROM reviews ORDER BY created_at DESC,id DESC")
+            .prepare("SELECT id,snapshot_id,status,created_at FROM reviews ORDER BY created_at DESC,rowid DESC")
             .map_err(|error| error.to_string())?;
         let rows = statement
             .query_map([], |row| {
@@ -3741,6 +3743,55 @@ mod tests {
             version, 16,
             "an older Vee refuses a store newer than it knows"
         );
+    }
+
+    /// The saved time has whole seconds, and an id starts with a hash: sorted
+    /// by id, an earlier review of the same second could count as the newest.
+    #[test]
+    fn reviews_saved_in_the_same_second_keep_the_order_they_were_saved_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = ReviewStore::open(&dir.path().join("order.sqlite")).unwrap();
+        for id in ["rev_5_1", "rev_9_2", "rev_1_3", "rev_7_4"] {
+            store
+                .save_review(
+                    id,
+                    id,
+                    "cfg",
+                    "pass",
+                    "{}",
+                    &[finding("id-one", Severity::High, Some(95))],
+                )
+                .unwrap();
+        }
+        store
+            .connection
+            .execute_batch(
+                "UPDATE reviews SET created_at='2026-12-28 07:00:00';
+                 UPDATE finding_occurrences SET observed_at='2026-12-28 07:00:00';
+                 UPDATE reviews SET created_at='2026-12-28 08:00:00' WHERE id='rev_5_1';",
+            )
+            .unwrap();
+        let assert_order = |store: &ReviewStore| {
+            let newest_first: Vec<_> = store
+                .list_reviews()
+                .unwrap()
+                .into_iter()
+                .map(|review| review.review_id)
+                .collect();
+            // Another second still decides first.
+            assert_eq!(newest_first, ["rev_5_1", "rev_7_4", "rev_1_3", "rev_9_2"]);
+            let seen: Vec<_> = store
+                .load_occurrences("id-one")
+                .unwrap()
+                .into_iter()
+                .map(|occurrence| occurrence.review_id)
+                .collect();
+            assert_eq!(seen, ["rev_5_1", "rev_9_2", "rev_1_3", "rev_7_4"]);
+        };
+        assert_order(&store);
+        // Numbered anew, as in a copy of the database, the rows keep it.
+        store.connection.execute_batch("VACUUM").unwrap();
+        assert_order(&store);
     }
 
     #[test]

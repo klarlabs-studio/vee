@@ -271,6 +271,76 @@ fn same_subject(left: &Finding, right: &Finding) -> bool {
             && rationale_similarity(&left.rationale, &right.rationale) >= SAME_SUBJECT)
 }
 
+/// Give each different problem at one place an identity of its own (#225).
+///
+/// Findings with the same category, file and line share a fingerprint,
+/// whatever they say. Those that share less than [`SAME_SUBJECT`] of their
+/// wording name different problems: the first one, a carried finding before the
+/// most severe, keeps the fingerprint of the place, and every other gets one
+/// made from the place and its own words. Counting them instead could swap two
+/// findings between reviews, and a decision about one would hide the other.
+pub fn separate_problems(
+    findings: Vec<Finding>,
+    is_carried: impl Fn(&Finding) -> bool,
+) -> Vec<Finding> {
+    let mut places = std::collections::BTreeMap::<String, Vec<usize>>::new();
+    for (index, finding) in findings.iter().enumerate() {
+        places
+            .entry(finding.fingerprint.clone())
+            .or_default()
+            .push(index);
+    }
+    let mut findings = findings;
+    for (place, mut at_place) in places {
+        at_place.sort_by(|left, right| {
+            let (left, right) = (&findings[*left], &findings[*right]);
+            is_carried(right)
+                .cmp(&is_carried(left))
+                .then_with(|| representative_order(left, right))
+                .then_with(|| left.rationale.cmp(&right.rationale))
+        });
+        // The first finding of each problem, with the problem's fingerprint.
+        let mut problems: Vec<(usize, String)> = Vec::new();
+        for index in at_place {
+            let known = problems
+                .iter()
+                .find(|(first, _)| same_words(&findings[*first], &findings[index]))
+                .map(|(_, fingerprint)| fingerprint.clone());
+            let fingerprint = known.unwrap_or_else(|| {
+                let fingerprint = if problems.is_empty() {
+                    place.clone()
+                } else {
+                    let words: Vec<_> = rationale_words(&findings[index].rationale)
+                        .into_iter()
+                        .collect();
+                    crate::digest(format!("{place}\0{}", words.join(" ")).as_bytes())
+                };
+                problems.push((index, fingerprint.clone()));
+                fingerprint
+            });
+            if fingerprint != place {
+                let finding = &mut findings[index];
+                finding.id = crate::finding_id(&fingerprint);
+                finding.fingerprint = fingerprint;
+            }
+        }
+    }
+    findings
+}
+
+/// Whether two findings at one place say the same. Too few words to compare
+/// have to be the same ones.
+fn same_words(left: &Finding, right: &Finding) -> bool {
+    let (left_words, right_words) = (
+        rationale_words(&left.rationale),
+        rationale_words(&right.rationale),
+    );
+    if left_words.len().min(right_words.len()) < SUBJECT_MIN_WORDS {
+        return left_words == right_words;
+    }
+    rationale_similarity(&left.rationale, &right.rationale) >= SAME_SUBJECT
+}
+
 /// Merge the findings that `same` links, transitively; see
 /// [`group_restatements`] for how a group is merged and ordered.
 fn group_by(findings: Vec<Finding>, same: impl Fn(&Finding, &Finding) -> bool) -> Vec<Finding> {
@@ -938,6 +1008,51 @@ mod tests {
             );
             assert_eq!(merged.len(), 2, "line {line}, {category}: {merged:?}");
         }
+    }
+
+    /// #225: a second problem at one place disappeared under the first.
+    #[test]
+    fn different_problems_at_one_place_get_their_own_identity() {
+        const PIPE: &str = "The log writer blocks forever when the destination is a named pipe without a reader, because the open has no cancellation";
+        const LINK: &str = "An existing symbolic link at that path lets an untrusted step overwrite another file with command output and change its permissions";
+        const PIPE_AGAIN: &str = "Opening the destination blocks forever when it is a named pipe without a reader; the log writer has no cancellation";
+        let at = |severity, rationale: &str| Finding {
+            severity,
+            ..said(&"5".repeat(64), 80, "correctness", rationale)
+        };
+        let separate = |findings| separate_problems(findings, |_| false);
+        let place = "5".repeat(64);
+        let found = separate(vec![
+            at(Severity::Medium, LINK),
+            at(Severity::High, PIPE),
+            at(Severity::Low, PIPE_AGAIN),
+        ]);
+        assert_eq!(found[1].fingerprint, place, "the most severe keeps it");
+        assert_eq!(found[2].fingerprint, place, "the same problem, reworded");
+        assert_ne!(found[0].fingerprint, place);
+        assert_eq!(found[0].id, crate::finding_id(&found[0].fingerprint));
+
+        // The same words give the same identity, in any order of the findings.
+        let again = separate(vec![at(Severity::High, PIPE), at(Severity::Medium, LINK)]);
+        assert_eq!(again[1].fingerprint, found[0].fingerprint);
+        assert_eq!(group_findings(again, FindingGrouping::Subject).len(), 2);
+
+        // A carried finding keeps the identity it had, also below another.
+        let carried = separate_problems(
+            vec![at(Severity::High, PIPE), at(Severity::Low, LINK)],
+            |finding| finding.rationale == LINK,
+        );
+        assert_eq!(carried[1].fingerprint, place);
+        assert_ne!(carried[0].fingerprint, place);
+
+        // Few words are the same only when all are.
+        let short = separate(vec![
+            at(Severity::High, "The first bug drops a result."),
+            at(Severity::High, "the FIRST bug drops a result"),
+            at(Severity::High, "The second bug drops a result."),
+        ]);
+        assert_eq!(short[0].fingerprint, short[1].fingerprint);
+        assert_ne!(short[0].fingerprint, short[2].fingerprint);
     }
 
     #[test]

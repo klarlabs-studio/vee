@@ -118,7 +118,7 @@
           },
           "live": {
             "type": "string",
-            "description": "What the provider answered to one small real request, with `vee doctor --live`; absent without it."
+            "description": "What the provider answered when it reviewed a small sample, with `vee doctor --live`; absent without it."
           },
           "session_tools": {
             "type": "string",

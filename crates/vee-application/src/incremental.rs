@@ -180,11 +180,22 @@ pub(crate) fn in_ranges(ranges: &[(u32, u32)], line: u32) -> bool {
 pub struct CarriedFix {
     pub finding_id: String,
     pub fingerprint: String,
+    /// The file the quote is in, which need not be the finding's (#230).
     pub path: String,
     /// The head line of the quote Vee found among the changed lines.
     pub line: u64,
     /// The reviewer's quote, as given: untrusted text.
     pub quote: String,
+    /// The quote is a line that was removed since the earlier review, and
+    /// `line` its number there (#233).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub removed: bool,
+}
+
+/// A quote as it is compared, when it has the substance to prove something.
+fn quoted_line(quote: &str) -> Option<String> {
+    let line = quote.split_whitespace().collect::<Vec<_>>().join(" ");
+    (line.chars().count() >= 8 && line.chars().any(char::is_alphanumeric)).then_some(line)
 }
 
 /// Where a reviewer showed a carried `finding` fixed at the new head (#188):
@@ -216,10 +227,7 @@ pub(crate) fn fixed_at(
             .quote
             .as_deref()
             .filter(|_| verdict.verdict == vee_core::CarriedVerdictKind::Fixed)?;
-        let wanted = normalized(quote);
-        if wanted.chars().count() < 8 || !wanted.chars().any(char::is_alphanumeric) {
-            return None;
-        }
+        let wanted = quoted_line(quote)?;
         let at: Vec<u64> = (1u64..)
             .zip(head.lines())
             .filter(|(_, line)| normalized(line) == wanted)
@@ -236,6 +244,269 @@ pub(crate) fn fixed_at(
             })
             .map(|number| (number, quote.to_owned()))
     })
+}
+
+/// The changed files reviewers read now: each one's head text and the lines
+/// changed since the earlier review.
+pub(crate) type ReadAgain = BTreeMap<String, (String, Vec<(u64, u64)>)>;
+
+/// A reviewer's answer about a carried finding, with the head lines of each
+/// changed file its own request sent. It cannot prove a fix with a line it was
+/// not sent (#230).
+pub(crate) struct Answer {
+    pub verdict: vee_core::CarriedVerdict,
+    pub sent: BTreeMap<String, Vec<(u64, u64)>>,
+    /// The removed lines its request sent (#233).
+    pub removed: Vec<RemovedLine>,
+}
+
+/// A line that stood in a changed file at the earlier review and stands in
+/// none now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RemovedLine {
+    pub path: String,
+    pub line: u64,
+    pub text: String,
+}
+
+/// A text without its white space, so that a moved or wrapped line is found.
+/// Bytes that are no UTF-8 are kept as a sign, so the rest still counts.
+pub(crate) fn squeezed(text: &[u8]) -> String {
+    String::from_utf8_lossy(text).split_whitespace().collect()
+}
+
+/// What a request says about the lines `removed` from the `earlier` text of
+/// `path`: only those that can prove a fix, so none that still stands in
+/// `standing`, the squeezed text of every changed file. `None` when there is
+/// nothing to say within `max_bytes`.
+pub(crate) fn removed_since(
+    path: &str,
+    earlier: &str,
+    removed: &BTreeSet<u64>,
+    standing: &str,
+    max_bytes: usize,
+) -> Option<serde_json::Value> {
+    let mut entry = serde_json::json!({
+        "path": path,
+        "lines": [],
+        "classification": "untrusted_repository_source",
+    });
+    let mut bytes = entry.to_string().len();
+    let mut lines = Vec::new();
+    for (number, text) in (1u64..).zip(earlier.lines()) {
+        if !removed.contains(&number)
+            || quoted_line(text).is_none()
+            || standing.contains(&squeezed(text.as_bytes()))
+        {
+            continue;
+        }
+        let line = serde_json::json!({"line": number, "text": text});
+        bytes += line.to_string().len() + 1;
+        if bytes > max_bytes {
+            break;
+        }
+        lines.push(line);
+    }
+    (!lines.is_empty()).then(|| {
+        entry["lines"] = lines.into();
+        entry
+    })
+}
+
+/// The removed lines `request` sends.
+pub(crate) fn sent_removed(request: &serde_json::Value) -> Vec<RemovedLine> {
+    let files = request["removed_since_earlier_review"].as_array();
+    let mut removed = Vec::new();
+    for file in files.into_iter().flatten() {
+        for line in file["lines"].as_array().into_iter().flatten() {
+            if let (Some(path), Some(number), Some(text)) = (
+                file["path"].as_str(),
+                line["line"].as_u64(),
+                line["text"].as_str(),
+            ) {
+                removed.push(RemovedLine {
+                    path: path.to_owned(),
+                    line: number,
+                    text: text.to_owned(),
+                });
+            }
+        }
+    }
+    removed
+}
+
+/// The head lines of a changed file that `request` sends: all of them with its
+/// contents, otherwise those of the hunks in its diff.
+pub(crate) fn sent_lines(request: &serde_json::Value, path: &str) -> Vec<(u64, u64)> {
+    let mut sent = Vec::new();
+    let files = request["context_files"].as_array().into_iter().flatten();
+    for file in files.filter(|file| file["path"] == path) {
+        if file["content"].is_string() {
+            sent.push((1, u64::MAX));
+        }
+        let headers = file["diff"].as_str().unwrap_or_default().lines();
+        sent.extend(
+            headers
+                .filter_map(|row| head_range(row.strip_prefix("@@ ")?))
+                .filter(|(_, lines)| *lines > 0)
+                .map(|(start, lines)| (start.into(), u64::from(start) + u64::from(lines) - 1)),
+        );
+    }
+    sent
+}
+
+/// The parts of `lines` that are in `others` too.
+fn in_both(lines: &[(u64, u64)], others: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let pairs = lines
+        .iter()
+        .flat_map(|one| others.iter().map(move |other| (one, other)));
+    pairs
+        .map(|(one, other)| (one.0.max(other.0), one.1.min(other.1)))
+        .filter(|(start, end)| start <= end)
+        .collect()
+}
+
+/// The findings a request asks its reviewer about; an answer about any other
+/// counts for nothing.
+pub(crate) fn asked_about(request: &serde_json::Value) -> BTreeSet<&str> {
+    let in_files = request["context_files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|file| &file["carried_findings"]);
+    std::iter::once(&request["carried_elsewhere"])
+        .chain(in_files)
+        .filter_map(serde_json::Value::as_array)
+        .flatten()
+        .filter_map(|question| question["id"].as_str())
+        .collect()
+}
+
+/// The commit an earlier review covered, when it is in this repository. Its
+/// name can come from a comment, so only a commit id is looked up.
+pub(crate) fn earlier_commit(root: &Path, head: &str) -> Option<String> {
+    (head.len() >= 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then(|| vee_git::commit_oid(root, head))
+        .flatten()
+}
+
+/// The line that fixes a carried `finding`, in its own file or, as the cause
+/// may be elsewhere, in another one that changed since (#230). Without the
+/// earlier review's commit, what changed in another file since is not known,
+/// and `elsewhere` is false.
+pub(crate) fn carried_fix(
+    finding: &Finding,
+    answers: &[Answer],
+    read_again: &ReadAgain,
+    elsewhere: bool,
+) -> Option<CarriedFix> {
+    let own = finding.path.as_deref()?;
+    let mut files: Vec<_> = read_again
+        .iter()
+        .filter(|(path, _)| elsewhere || path.as_str() == own)
+        .collect();
+    files.sort_by_key(|(path, _)| path.as_str() != own);
+    let about = |answer: &&Answer| answer.verdict.finding_id == finding.id;
+    if answers
+        .iter()
+        .filter(about)
+        .any(|answer| answer.verdict.verdict == vee_core::CarriedVerdictKind::Present)
+    {
+        return None;
+    }
+    let changed_line = files.into_iter().find_map(|(path, (head, changed))| {
+        answers.iter().filter(about).find_map(|answer| {
+            let proof = in_both(changed, answer.sent.get(path)?);
+            let verdict = std::slice::from_ref(&answer.verdict);
+            let (line, quote) = fixed_at(finding, verdict, head, &proof)?;
+            Some(CarriedFix {
+                finding_id: finding.id.clone(),
+                fingerprint: finding.fingerprint.clone(),
+                path: path.clone(),
+                line,
+                quote,
+                removed: false,
+            })
+        })
+    });
+    changed_line.or_else(|| {
+        answers
+            .iter()
+            .filter(about)
+            .find_map(|answer| removed_fix(finding, answer))
+    })
+}
+
+/// The removed line that fixes a carried `finding` (#233): `answer` says
+/// `fixed` and quotes one its request sent, which is there fewer than three
+/// times.
+fn removed_fix(finding: &Finding, answer: &Answer) -> Option<CarriedFix> {
+    if answer.verdict.verdict != vee_core::CarriedVerdictKind::Fixed {
+        return None;
+    }
+    let quote = answer.verdict.quote.as_deref()?;
+    let wanted = quoted_line(quote)?;
+    let mut same = answer
+        .removed
+        .iter()
+        .filter(|line| quoted_line(&line.text).as_ref() == Some(&wanted));
+    let first = same.next()?;
+    (same.count() < 2).then(|| CarriedFix {
+        finding_id: finding.id.clone(),
+        fingerprint: finding.fingerprint.clone(),
+        path: first.path.clone(),
+        line: first.line,
+        quote: quote.to_owned(),
+        removed: true,
+    })
+}
+
+/// Lines shown around a carried finding whose file is not sent again.
+const LINES_AROUND_CARRIED: usize = 20;
+
+/// A carried finding as a reviewer is asked about it.
+pub(crate) fn question(finding: &Finding) -> serde_json::Map<String, serde_json::Value> {
+    let serde_json::Value::Object(question) = serde_json::json!({
+        "id": finding.id,
+        "line": finding.line,
+        "category": finding.category,
+        "severity": finding.severity.as_str(),
+        "rationale": finding.rationale,
+    }) else {
+        unreachable!("an object literal")
+    };
+    question
+}
+
+/// The same for a finding whose file is not sent again, with the code around
+/// its line; `None` when there is nothing to show within `max_bytes`.
+pub(crate) fn question_elsewhere(
+    finding: &Finding,
+    head: &str,
+    max_bytes: usize,
+) -> Option<serde_json::Value> {
+    let line = finding.line? as usize;
+    let first = line.saturating_sub(LINES_AROUND_CARRIED).max(1);
+    let source = head
+        .lines()
+        .skip(first - 1)
+        .take(line + LINES_AROUND_CARRIED + 1 - first)
+        .collect::<Vec<_>>()
+        .join("\n");
+    // Without its own line, the code around it is that of another place.
+    if source.is_empty() || line > head.lines().count() {
+        return None;
+    }
+    let mut question = question(finding);
+    question.insert("path".into(), serde_json::json!(finding.path));
+    question.insert("source_first_line".into(), serde_json::json!(first));
+    question.insert("source".into(), source.into());
+    question.insert(
+        "classification".into(),
+        "untrusted_repository_source".into(),
+    );
+    let question = serde_json::Value::from(question);
+    (question.to_string().len() <= max_bytes).then_some(question)
 }
 
 /// Names the findings taken over from the earlier review, so that nobody
@@ -988,6 +1259,208 @@ mod tests {
             !shown(&[verdict("f-99", Fixed, Some(fix))]),
             "an answer about another finding"
         );
+    }
+
+    /// #230: the finding is in `caller.rs`, its cause in `limits.rs`.
+    #[test]
+    fn a_fix_may_be_in_another_file_that_changed_since() {
+        use vee_core::CarriedVerdictKind::{Fixed, Present};
+        let finding = at("caller.rs", 3);
+        let read_again: ReadAgain = [
+            ("a.rs", "let limit = 100;\nlet other_line = 1;\n", (2, 2)),
+            (
+                "limits.rs",
+                "let unchanged = 1;\nlet limit = 100;\n",
+                (2, 2),
+            ),
+        ]
+        .into_iter()
+        .map(|(path, head, range)| (path.to_owned(), (head.to_owned(), vec![range])))
+        .collect();
+        let answer = |verdict, shown: &[&str]| Answer {
+            verdict,
+            sent: shown
+                .iter()
+                .map(|path| ((*path).to_owned(), vec![(1, u64::MAX)]))
+                .collect(),
+            removed: Vec::new(),
+        };
+        let everywhere = ["a.rs", "limits.rs", "caller.rs"];
+        let fix = |answers: &[Answer]| {
+            carried_fix(&finding, answers, &read_again, true).map(|fix| (fix.path, fix.line))
+        };
+        let quoted = |quote| answer(verdict("f-3", Fixed, Some(quote)), &everywhere);
+        assert_eq!(
+            fix(&[answer(
+                verdict("f-3", Fixed, Some("let limit = 100;")),
+                &["a.rs"]
+            )]),
+            None,
+            "the reviewer was not sent the file where that line changed"
+        );
+        assert_eq!(
+            fix(&[quoted("let limit = 100;")]),
+            Some(("limits.rs".into(), 2)),
+            "the file where that line changed"
+        );
+        assert_eq!(fix(&[quoted("let unchanged = 1;")]), None);
+        assert_eq!(
+            fix(&[
+                quoted("let limit = 100;"),
+                answer(verdict("f-3", Present, None), &[])
+            ]),
+            None
+        );
+        assert!(
+            carried_fix(&finding, &[quoted("let limit = 100;")], &read_again, false).is_none(),
+            "nobody knows what changed there since"
+        );
+        // The finding's own file comes first when both would do.
+        let own = [("caller.rs", 1), ("a.rs", 1)].map(|(path, line)| {
+            (
+                path.to_owned(),
+                ("let both = 2;\n".into(), vec![(line, line)]),
+            )
+        });
+        assert_eq!(
+            carried_fix(&finding, &[quoted("let both = 2;")], &own.into(), true)
+                .unwrap()
+                .path,
+            "caller.rs"
+        );
+    }
+
+    /// #230: the reviewer may have been sent a line that reads the same, but
+    /// not the one that changed.
+    #[test]
+    fn a_line_its_reviewer_was_not_sent_proves_nothing() {
+        let request = serde_json::json!({"context_files": [
+            {"path": "whole.rs", "content": "let limit = 100;\n"},
+            {"path": "part.rs", "content": null,
+             "diff": "@@ -1,2 +1,3 @@\n let limit = 100;\n+// return true;\n+counter -= 1;\n@@ -8,1 +9,0 @@\n-old_line();"},
+            {"path": "left_out.rs", "content": null, "note": "omitted"},
+        ]});
+        assert_eq!(sent_lines(&request, "whole.rs"), [(1, u64::MAX)]);
+        assert_eq!(sent_lines(&request, "part.rs"), [(1, 3)]);
+        assert_eq!(sent_lines(&request, "left_out.rs"), []);
+        assert_eq!(sent_lines(&request, "other.rs"), []);
+
+        // Lines 1 to 3 were sent; 2, 3 and 6 to 8 changed since.
+        let head = "let limit = 100;\n// return true;\ncounter -= 1;\n\n\nlet  limit = 100;\nreturn true;\n-counter -= 1;\n";
+        let read_again: ReadAgain = [(
+            "part.rs".to_owned(),
+            (head.to_owned(), vec![(2, 3), (6, 8)]),
+        )]
+        .into();
+        let fix = |quote| {
+            let answer = Answer {
+                verdict: verdict("f-3", vee_core::CarriedVerdictKind::Fixed, Some(quote)),
+                sent: [("part.rs".to_owned(), sent_lines(&request, "part.rs"))].into(),
+                removed: Vec::new(),
+            };
+            carried_fix(&at("caller.rs", 3), &[answer], &read_again, true).map(|fix| fix.line)
+        };
+        for (quote, line) in [
+            ("counter -= 1;", Some(3)),
+            ("  counter   -= 1; ", Some(3)),
+            ("// return true;", Some(2)),
+            // Sent as part of another line only.
+            ("return true;", None),
+            ("-counter -= 1;", None),
+            // The diff's own mark is no part of the line.
+            ("+counter -= 1;", None),
+            // Sent where it did not change, changed where it was not sent.
+            ("let limit = 100;", None),
+            ("let  limit = 100;", None),
+        ] {
+            assert_eq!(fix(quote), line, "{quote}");
+        }
+    }
+
+    /// #233: a fix that only removes lines has no changed line to quote.
+    #[test]
+    fn a_removed_line_proves_a_fix_unless_it_still_stands_somewhere() {
+        use vee_core::CarriedVerdictKind::{Fixed, Present, Unsure};
+        let earlier =
+            "reset_limits(all);\nmoved_line(here);\nwrapped(first, second);\n}\nold_name(value);\n";
+        let standing = squeezed(
+            b"// caf\xe9\nfn a() {\n  moved_line(here);\n  wrapped(\n    first, second);\n}\nnew_name(value);",
+        );
+        let removed: BTreeSet<u64> = (1..=5).collect();
+        let entry = removed_since("limits.rs", earlier, &removed, &standing, 4096).unwrap();
+        let request = serde_json::json!({"removed_since_earlier_review": [entry]});
+        let sent = sent_removed(&request);
+        let texts: Vec<_> = sent
+            .iter()
+            .map(|line| (line.line, line.text.as_str()))
+            .collect();
+        assert_eq!(texts, [(1, "reset_limits(all);"), (5, "old_name(value);")]);
+
+        let answer = |kind, quote, removed: &[RemovedLine]| Answer {
+            verdict: verdict("f-3", kind, quote),
+            sent: BTreeMap::new(),
+            removed: removed.to_vec(),
+        };
+        let fix = |answers: &[Answer]| {
+            carried_fix(&at("caller.rs", 3), answers, &ReadAgain::new(), true)
+                .map(|fix| (fix.path, fix.line, fix.removed))
+        };
+        let quote = Some("  reset_limits(all); ");
+        assert_eq!(
+            fix(&[answer(Fixed, quote, &sent)]),
+            Some(("limits.rs".into(), 1, true))
+        );
+        for quote in [
+            "moved_line(here);",
+            "wrapped(first, second);",
+            "limits(all);",
+            "}",
+        ] {
+            assert_eq!(fix(&[answer(Fixed, Some(quote), &sent)]), None, "{quote}");
+        }
+        assert_eq!(fix(&[answer(Unsure, quote, &sent)]), None);
+        assert_eq!(fix(&[answer(Fixed, quote, &[])]), None, "it was not sent");
+        assert_eq!(
+            fix(&[answer(Fixed, quote, &sent), answer(Present, None, &[])]),
+            None
+        );
+        let often = vec![sent[0].clone(); 3];
+        assert_eq!(fix(&[answer(Fixed, quote, &often)]), None);
+
+        // Only what has room is sent, and nothing when nothing has.
+        let one = removed_since("limits.rs", earlier, &removed, &standing, 150).unwrap();
+        assert_eq!(one["lines"].as_array().unwrap().len(), 1);
+        assert!(removed_since("limits.rs", earlier, &removed, &standing, 60).is_none());
+    }
+
+    #[test]
+    fn only_answers_to_questions_in_the_request_count() {
+        let request = serde_json::json!({
+            "carried_elsewhere": [{"id": "find_a"}],
+            "context_files": [{"path": "b.rs"}, {"carried_findings": [{"id": "find_b"}]}],
+            "judged_earlier": [{"id": "find_c"}],
+        });
+        assert_eq!(asked_about(&request), BTreeSet::from(["find_a", "find_b"]));
+        assert!(asked_about(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_question_about_another_file_shows_the_code_around_the_finding() {
+        let head = (1..=100).map(|n| format!("line {n}\n")).collect::<String>();
+        let asked = question_elsewhere(&at("a.rs", 50), &head, 4096).unwrap();
+        assert_eq!(asked["source_first_line"], 30);
+        let source = asked["source"].as_str().unwrap();
+        assert!(source.starts_with("line 30\n") && source.ends_with("line 70"));
+        assert_eq!(
+            question_elsewhere(&at("a.rs", 1), &head, 4096).unwrap()["source_first_line"],
+            1
+        );
+        // Without room, or without the line, nobody is asked.
+        let size = asked.to_string().len();
+        assert!(question_elsewhere(&at("a.rs", 50), &head, size).is_some());
+        assert!(question_elsewhere(&at("a.rs", 50), &head, size - 1).is_none());
+        assert!(question_elsewhere(&at("a.rs", 500), &head, 4096).is_none());
+        assert!(question_elsewhere(&at("a.rs", 101), &head, 4096).is_none());
     }
 
     #[test]

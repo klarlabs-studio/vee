@@ -8689,6 +8689,7 @@ fn configured_provider_finding_blocks_gate() {
     assert!(git(&["commit", "-qm", "initial"]).status.success());
     fs::write(root.join("tracked.rs"), "fn main() { unsafe {} }\n").unwrap();
     fs::write(root.join("reviewer.md"), "Look for correctness defects.\n").unwrap();
+    // Both name one problem, so they share most of their wording (#225).
     let provider = root.join("fake-provider");
     fs::write(
         &provider,
@@ -8696,8 +8697,8 @@ fn configured_provider_finding_blocks_gate() {
 request=$(cat)
 reviewer=$(printf '%s' "$request" | sed -n 's/.*"reviewer_id":"\([^" ]*\)".*/\1/p')
 case "$reviewer" in
-  security) printf '%s' '{"schema_version":1,"findings":[{"category":"correctness","severity":"critical","confidence":40,"rationale":"unsafe operation","path":"tracked.rs","line":1}]}' ;;
-  *) printf '%s' '{"schema_version":1,"findings":[{"category":"correctness","severity":"medium","confidence":95,"rationale":"potential defect","path":"tracked.rs","line":1}]}' ;;
+  security) printf '%s' '{"schema_version":1,"findings":[{"category":"correctness","severity":"critical","confidence":40,"rationale":"unsafe operation: the block on this line writes raw memory and nobody checks the length","path":"tracked.rs","line":1}]}' ;;
+  *) printf '%s' '{"schema_version":1,"findings":[{"category":"correctness","severity":"medium","confidence":95,"rationale":"potential defect: the block on this line writes raw memory and nobody checks the length","path":"tracked.rs","line":1}]}' ;;
 esac
 "#,
     )
@@ -9897,12 +9898,13 @@ fn snapshot_waiver_is_auditable_expires_and_only_applies_to_its_review() {
     fs::write(root.join("tracked.rs"), "fn main() { risky(); }\n").unwrap();
     fs::write(root.join("reviewer.md"), "Review correctness.\n").unwrap();
     let provider = root.join("fake-provider");
-    let provider_output = "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"schema_version\":1,\"findings\":[{\"category\":\"correctness\",\"severity\":\"high\",\"confidence\":95,\"rationale\":\"risky call\",\"path\":\"tracked.rs\",\"line\":1}]}'\n";
+    // Both name one problem, so they share most of their wording (#225).
+    let provider_output = "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"schema_version\":1,\"findings\":[{\"category\":\"correctness\",\"severity\":\"high\",\"confidence\":95,\"rationale\":\"risky call: the function on this line runs foreign input and nobody checks the length\",\"path\":\"tracked.rs\",\"line\":1}]}'\n";
     fs::write(&provider, provider_output).unwrap();
     let second_provider = root.join("second-fake-provider");
     fs::write(
         &second_provider,
-        "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"schema_version\":1,\"findings\":[{\"category\":\"correctness\",\"severity\":\"critical\",\"confidence\":90,\"rationale\":\"unchecked dangerous call\",\"path\":\"tracked.rs\",\"line\":1}]}'\n",
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s' '{\"schema_version\":1,\"findings\":[{\"category\":\"correctness\",\"severity\":\"critical\",\"confidence\":90,\"rationale\":\"unchecked dangerous call: the function on this line runs foreign input and nobody checks the length\",\"path\":\"tracked.rs\",\"line\":1}]}'\n",
     )
     .unwrap();
     for executable in [&provider, &second_provider] {

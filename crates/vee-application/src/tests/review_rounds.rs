@@ -47,6 +47,7 @@ fn fix(name: &str) -> CarriedFix {
         path: "a.rs".into(),
         line: 9,
         quote: "case Added:".into(),
+        removed: false,
     }
 }
 

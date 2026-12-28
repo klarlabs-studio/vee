@@ -56,7 +56,7 @@ pub fn execute_verification_capture(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = spawn_retrying_busy_executable(child)
+    let mut child = Program::start(child)
         .map_err(|error| format!("starting verification profile {profile_id}: {error}"))?;
     let limit = profile.output_limit_bytes;
     let stdout = child.stdout.take().expect("piped stdout");
@@ -457,9 +457,7 @@ pub fn redact_provider_output(output: &mut Vec<u8>, environment: &[(String, Stri
 
 /// Starts a provider in its own process group and in an empty directory,
 /// which lasts as long as the returned guard.
-fn start_provider(
-    request: &ProviderRequest,
-) -> Result<(std::process::Child, tempfile::TempDir), String> {
+fn start_provider(request: &ProviderRequest) -> Result<(Program, tempfile::TempDir), String> {
     use std::process::{Command, Stdio};
     if request.executable.trim().is_empty() {
         return Err("provider executable is empty".into());
@@ -490,8 +488,7 @@ fn start_provider(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child =
-        spawn_retrying_busy_executable(started).map_err(|e| format!("starting provider: {e}"))?;
+    let child = Program::start(started).map_err(|e| format!("starting provider: {e}"))?;
     Ok((child, isolated_directory))
 }
 
@@ -781,6 +778,81 @@ pub fn platform_environment() -> Vec<(&'static str, std::ffi::OsString)> {
         .collect()
 }
 
+/// A started program, with what is needed to stop the programs it starts too:
+/// on unix its process group, on Windows a job object.
+struct Program {
+    child: std::process::Child,
+    /// `None` when Windows refused one; then only the program itself is
+    /// stopped.
+    #[cfg(windows)]
+    job: Option<job::Job>,
+}
+
+impl Program {
+    fn start(command: &mut std::process::Command) -> std::io::Result<Self> {
+        let child = spawn_retrying_busy_executable(command)?;
+        Ok(Self {
+            #[cfg(windows)]
+            job: job::Job::of(&child),
+            child,
+        })
+    }
+}
+
+impl std::ops::Deref for Program {
+    type Target = std::process::Child;
+
+    fn deref(&self) -> &Self::Target {
+        &self.child
+    }
+}
+
+impl std::ops::DerefMut for Program {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.child
+    }
+}
+
+#[cfg(windows)]
+mod job {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
+    };
+
+    /// A job object holding a program and every program it starts.
+    ///
+    /// Closing it stops nothing: like on unix, what a program leaves running
+    /// after it ended by itself is its own matter.
+    pub(super) struct Job(OwnedHandle);
+
+    impl Job {
+        /// Put `child` into a job of its own. What it starts from now on
+        /// belongs to the job; what it started in the instant before does not,
+        /// and would go on after a stop.
+        pub(super) fn of(child: &std::process::Child) -> Option<Self> {
+            // SAFETY: both pointers may be null: default security, no name.
+            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            if handle.is_null() {
+                return None;
+            }
+            // SAFETY: the handle was just created, and nothing else owns it.
+            let job = Self(unsafe { OwnedHandle::from_raw_handle(handle) });
+            // SAFETY: both handles are open for as long as this call takes.
+            let assigned =
+                unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), child.as_raw_handle()) };
+            (assigned != 0).then_some(job)
+        }
+
+        pub(super) fn stop(&self) {
+            // SAFETY: the handle is open for as long as `self` lives.
+            unsafe {
+                TerminateJobObject(self.0.as_raw_handle(), 1);
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 fn configure_process_group(command: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;
@@ -874,7 +946,7 @@ fn output_still_open(program: &str, exit_code: Option<i32>) -> String {
 /// closed. The child itself is waited for last, because its process group's
 /// number is not given to anyone else before that.
 #[cfg(unix)]
-fn terminate_process_tree(child: &mut std::process::Child, pipes: &[&Pipe]) {
+fn terminate_process_tree(child: &mut Program, pipes: &[&Pipe]) {
     let process_group = child.id() as i32;
     let started = std::time::Instant::now();
     let step = std::time::Duration::from_millis(10);
@@ -896,9 +968,13 @@ fn terminate_process_tree(child: &mut std::process::Child, pipes: &[&Pipe]) {
     let _ = child.wait();
 }
 
-/// Windows has no process groups: only the child itself is stopped.
+/// Stop the child and, on Windows, everything in its job.
 #[cfg(not(unix))]
-fn terminate_process_tree(child: &mut std::process::Child, pipes: &[&Pipe]) {
+fn terminate_process_tree(child: &mut Program, pipes: &[&Pipe]) {
+    #[cfg(windows)]
+    if let Some(job) = &child.job {
+        job.stop();
+    }
     let _ = child.kill();
     let _ = child.wait();
     closed_in_time(pipes);
@@ -934,6 +1010,57 @@ mod tests {
             resolved.file_name().unwrap().to_ascii_lowercase(),
             "tool.exe"
         );
+    }
+
+    /// #221: tools installed with npm start through a `.cmd` file, so the
+    /// program Vee starts is a shell and the tool its child.
+    #[cfg(windows)]
+    #[test]
+    fn stopping_a_program_stops_what_it_started() {
+        use std::time::Duration;
+        let survives = |with_job: bool| {
+            let directory = tempfile::tempdir().unwrap();
+            let file = |name: &str| directory.path().join(name);
+            let wait = r"%SYSTEMROOT%\System32\ping.exe -n";
+            // The tool says that it runs, and two seconds later that it still does.
+            std::fs::write(
+                file("tool.cmd"),
+                format!("@echo 1> \"%~dp0started\"\r\n@{wait} 3 127.0.0.1 >NUL\r\n@echo 1> \"%~dp0survived\"\r\n"),
+            )
+            .unwrap();
+            std::fs::write(
+                file("shim.cmd"),
+                format!("@start \"\" /B cmd /C \"%~dp0tool.cmd\"\r\n@{wait} 30 127.0.0.1 >NUL\r\n"),
+            )
+            .unwrap();
+            let mut command = std::process::Command::new(file("shim.cmd"));
+            command
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let mut program = Program::start(&mut command).unwrap();
+            assert!(program.job.is_some());
+            if !with_job {
+                program.job = None;
+            }
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            while !file("started").exists() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the tool never started"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            terminate_process_tree(&mut program, &[]);
+            assert!(!file("survived").exists(), "stopped too late to tell");
+            std::thread::sleep(Duration::from_secs(5));
+            file("survived").exists()
+        };
+        assert!(
+            survives(false),
+            "the tool goes on when only its shell is stopped"
+        );
+        assert!(!survives(true), "the job stops the tool too");
     }
 
     #[cfg(windows)]

@@ -1635,13 +1635,17 @@ impl DoctorReport {
 
 const SESSION_NOT_CHECKED: &str = "Session not checked";
 
+/// What `vee doctor --live` sends. A Claude Code session is two requests: the
+/// start check and the sample (#229).
+pub const LIVE_REQUESTS: &str = "two small requests to each Claude Code provider that a usable reviewer names and one to every other, paid by the provider's quota or key";
+
 /// Says which sessions were not checked. Claude Code prints its start report
 /// only with a request that costs something (#224).
 fn note_unchecked_sessions(report: &mut DoctorReport) {
     let reviewers = report.unchecked_sessions().join(", ");
     if !reviewers.is_empty() {
         report.next_steps.push(format!(
-            "{SESSION_NOT_CHECKED} ({reviewers}): a review stops before the change is sent if the Claude session starts with something Vee does not allow. `vee doctor --live` checks it with one small paid request."
+            "{SESSION_NOT_CHECKED} ({reviewers}): a review stops before the change is sent if the Claude session starts with something Vee does not allow. `vee doctor --live` checks it. It sends {LIVE_REQUESTS}."
         ));
     }
 }
@@ -1924,7 +1928,7 @@ pub fn doctor(probe: &dyn SystemProbe, root: &Path, user_config: Option<&Path>) 
 }
 
 /// Ask each provider an enabled, usable reviewer uses one small real
-/// question through `request` (given a reviewer ID), once per provider, so
+/// question (with Claude Code two requests, see [`LIVE_REQUESTS`]) through `request` (given a reviewer ID), once per provider, so
 /// that "ready" means a review can run (#149). A failed answer makes the
 /// provider's reviewers unusable.
 pub fn apply_live_checks(
@@ -2212,7 +2216,12 @@ mod tests {
         let [step] = report.next_steps.as_slice() else {
             panic!("{:?}", report.next_steps);
         };
-        for part in ["correctness, security", "not checked", "vee doctor --live"] {
+        for part in [
+            "correctness, security",
+            "not checked",
+            "vee doctor --live",
+            LIVE_REQUESTS,
+        ] {
             assert!(step.contains(part), "{part}: {step}");
         }
 
