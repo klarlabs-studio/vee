@@ -29,6 +29,7 @@ RUN apt-get update \
     # CI checkouts are owned by another user, and CI may run the container as
     # another user, so this is system configuration rather than the vee user's.
     && git config --system --add safe.directory '*'
+COPY LICENSE THIRD-PARTY-NOTICES.txt /usr/share/doc/vee/
 WORKDIR /work
 ENTRYPOINT ["vee"]
 

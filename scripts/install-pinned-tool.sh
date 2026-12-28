@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install a tool the workflows use, at its pinned version, checked by its sha256.
 #
-#   scripts/install-pinned-tool.sh actionlint|cargo-llvm-cov|coverctl|cargo-dist
+#   scripts/install-pinned-tool.sh actionlint|cargo-llvm-cov|cargo-about|coverctl|cargo-dist
 #
 # It goes to ~/.cargo/bin. To update a tool, change its version and checksums
 # here. The address of a download is written in this file and never given from
@@ -28,6 +28,12 @@ choose() {
     "cargo-llvm-cov Linux/x86_64")
       url=https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
       want=d01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482 program=cargo-llvm-cov ;;
+    "cargo-about Linux/x86_64")
+      url=https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-x86_64-unknown-linux-musl.tar.gz
+      want=3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4 program=cargo-about ;;
+    "cargo-about Darwin/arm64")
+      url=https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-aarch64-apple-darwin.tar.gz
+      want=45520df8680978a6e7c4023ace0e3f311c73efc208cd68e5a7f4ed4822fa0349 program=cargo-about ;;
     "coverctl Linux/x86_64")
       url=https://github.com/klarlabs-studio/coverctl/releases/download/v1.21.0/coverctl-linux-amd64.tar.gz
       want=fc0268a53ef8b5274968a143ed33fd3572f2f0d8b38a3845e76296c61d12af00 program=coverctl-linux-amd64 ;;
@@ -102,6 +108,6 @@ install_tool() {
 
 # The test sources this file to use its functions.
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
-  [ "$#" = 1 ] || fail "usage: scripts/install-pinned-tool.sh actionlint|cargo-llvm-cov|coverctl|cargo-dist"
+  [ "$#" = 1 ] || fail "usage: scripts/install-pinned-tool.sh actionlint|cargo-llvm-cov|cargo-about|coverctl|cargo-dist"
   install_tool "$1"
 fi
