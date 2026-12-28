@@ -40,5 +40,4 @@ In the same data, nearness did not separate restatements from distinct defects: 
 - The default review shows fewer restatements: 10 of the 38 judged duplicates on the measured data.
 - The threshold was chosen on the same data it was measured on, and its margin is thin: at 35% shared wording, one pair of distinct real findings would already merge. New judged reviews should be measured again before the threshold moves.
 - The measurement is `crates/vee-core/tests/measure_grouping.rs`, an ignored test that reads saved, judged reviews from `VEE_JUDGED_REVIEWS` and prints counts only.
-- Clarification of 2026-12-27: a finding taken over from an earlier review keeps its identity, also when a new one at the same place is more severe.
 - A repository that wants the former behavior sets `review.finding_grouping: fingerprint`.
