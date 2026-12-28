@@ -719,8 +719,11 @@ fn removing_a_line_in_another_file_can_settle_a_finding() {
             &fixture.root(),
             &["review", "--base", "main", "--output", "json"],
         );
-        serde_json::from_slice(&output.stdout)
-            .unwrap_or_else(|error| panic!("{error}: {}", text(&output)))
+        let review: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {}", text(&output)));
+        // The next review builds only on one that was completed.
+        assert_eq!(review["analysis_complete"], true, "{}", text(&output));
+        review
     };
     let request = || -> serde_json::Value {
         serde_json::from_str(&fs::read_to_string(fixture.path("request")).unwrap()).unwrap()
