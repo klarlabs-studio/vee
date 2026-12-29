@@ -35,8 +35,8 @@ choose() {
       url=https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/cargo-about-0.9.3-aarch64-apple-darwin.tar.gz
       want=45520df8680978a6e7c4023ace0e3f311c73efc208cd68e5a7f4ed4822fa0349 program=cargo-about ;;
     "coverctl Linux/x86_64")
-      url=https://github.com/klarlabs-studio/coverctl/releases/download/v1.21.0/coverctl-linux-amd64.tar.gz
-      want=fc0268a53ef8b5274968a143ed33fd3572f2f0d8b38a3845e76296c61d12af00 program=coverctl-linux-amd64 ;;
+      url=https://github.com/klarlabs-studio/coverctl/releases/download/v1.22.0/coverctl-linux-amd64.tar.gz
+      want=bc2a9ad4512a53a3699d2714708078de1de9eaf8dccd26fec6a3c2de96b6c8a1 program=coverctl-linux-amd64 ;;
     # The release builds on every platform. The version must be the
     # cargo-dist-version in dist-workspace.toml.
     "cargo-dist Linux/x86_64")
