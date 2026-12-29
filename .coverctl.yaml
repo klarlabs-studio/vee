@@ -1,13 +1,16 @@
 # Coverage per crate, checked by `scripts/rust-checks.sh coverage` and CI.
 #
-# Each minimum is the value measured when the check was added, rounded down,
-# so that coverage does not slip. Raise a minimum when its crate improves;
-# never lower one to get a change through.
+# Only product code counts: coverctl leaves out the #[cfg(test)] modules inside
+# source files, and rust-checks.sh the tests in files of their own.
 #
-# Unit tests inside a source file count as covered lines of that file, so a
-# value is a little higher than the coverage of the product code alone.
+# The minimums were set once, on 2026-12-29, to what this product code then
+# measured, rounded down (owner's decision of 2026-12-28). From there they only
+# rise: raise one when its crate improves, never lower one to get a change
+# through.
 version: 1
 language: rust
+rust:
+  exclude_inline_tests: true
 profile:
   format: lcov
   path: .cover/lcov.info
@@ -20,19 +23,19 @@ policy:
       min: 86
     - name: vee-cli
       match: ["crates/vee-cli/**"]
-      min: 76
+      min: 73
     - name: vee-core
       match: ["crates/vee-core/**"]
-      min: 94
+      min: 91
     - name: vee-git
       match: ["crates/vee-git/**"]
-      min: 89
+      min: 88
     - name: vee-hosting
       match: ["crates/vee-hosting/**"]
-      min: 84
+      min: 79
     - name: vee-http
       match: ["crates/vee-http/**"]
-      min: 92
+      min: 78
     - name: vee-present
       match: ["crates/vee-present/**"]
       min: 89
@@ -41,4 +44,4 @@ policy:
       min: 94
     - name: vee-store-sqlite
       match: ["crates/vee-store-sqlite/**"]
-      min: 84
+      min: 83
