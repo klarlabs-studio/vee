@@ -185,6 +185,10 @@ and `CLAUDE.md`. Teams keep standards elsewhere too.
 
 - [x] A Bitbucket Data Center and Server adapter for context, publication, approval and webhooks ([ADR 0047](adr/0047-bitbucket-data-center.md))
 
+### 17. Reading a change (M–L)
+
+`vee read` leads a person through a change and remembers what they have read ([#246](https://github.com/klarlabs-studio/vee/issues/246)). A change is taken apart, what carries risk first, and each part is marked read, flagged or open. A mark belongs to the content: a part that changes is open again. A mark says somebody read a part, not that it is right, and never makes a gate pass. It needs no model, except to explain a part when asked. Planned after the open bugs.
+
 ## Review quality
 
 Vee's review quality is measured on a public offline benchmark

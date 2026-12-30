@@ -2826,6 +2826,7 @@ pub fn run_review_with_provider_and_selection_context(
             waiver_evaluation: vee_core::WaiverEvaluation {
                 records: &waivers,
                 evaluation_time_unix: waiver_evaluation_time_unix,
+                same_wording: Some(config.review.decision_same_wording()),
             },
             reviewer_policies: &reviewer_policies,
         },

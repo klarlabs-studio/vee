@@ -25,6 +25,10 @@ pub struct ConversationComment {
     pub body: String,
     /// RFC 3339 time the comment was created.
     pub created_at: String,
+    /// RFC 3339 time the comment's text last changed: its creation time when
+    /// it never did. A host that only says when the comment as a whole
+    /// changed gives that, which is no earlier. `None` when it says neither.
+    pub text_changed_at: Option<String>,
     /// For a reply in a review thread, the thread's first comment.
     pub in_reply_to: Option<String>,
     pub path: Option<String>,

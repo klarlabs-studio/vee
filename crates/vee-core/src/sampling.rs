@@ -34,6 +34,10 @@ const DIFFERENT_MEANING: f64 = 0.15;
 /// 2 of 14 between 15 and 20%.
 pub const DEFAULT_SAMPLE_SAME_WORDING: u8 = 15;
 
+/// The wording a finding has to share with a decided one by default (#237):
+/// hiding another problem is silent, so it asks for more than joining does.
+pub const DEFAULT_DECISION_SAME_WORDING: u8 = 30;
+
 /// What stands between the text of a finding and the further texts joined with
 /// it. Wording is compared without them.
 pub const ADDITIONAL_RATIONALE: &str = "\n\nAdditional reviewer rationale: ";
@@ -249,22 +253,74 @@ impl Group {
     }
 }
 
+/// What is still known of the finding a person dismissed or waived.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DecidedFinding {
+    /// Its rationale, as stored with the decision or as posted on the thread.
+    pub text: Option<String>,
+    pub severity: Option<Severity>,
+}
+
+/// Why a decision counts for a finding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecisionMatch {
+    /// The finding says what the decided one said.
+    SameWording,
+    /// The decision is from before its text was stored and none can be read:
+    /// it counts for the same identity and severity, and every output says
+    /// that it is old.
+    Old,
+}
+
+/// Whether a decision still concerns what a thread now shows. A thread that
+/// shows no finding any more shows no other one.
+pub fn decision_covers_shown(
+    decided: &DecidedFinding,
+    shown: &DecidedFinding,
+    percent: u8,
+) -> bool {
+    match (&decided.text, decided.severity, &shown.text, shown.severity) {
+        (Some(decided), _, Some(shown), _) => texts_share_wording(decided, shown, percent),
+        (None, Some(decided), _, Some(shown)) => decided == shown,
+        _ => true,
+    }
+}
+
+/// Whether a decision made about one finding counts for another of the same
+/// identity, which the caller has already matched. The identity is the place,
+/// so the problem reported there later can be another one (#237). `None`
+/// means the finding is reported again: repeating a report costs less than
+/// hiding a problem.
+pub fn decision_covers(
+    decided: &DecidedFinding,
+    finding: &Finding,
+    percent: u8,
+) -> Option<DecisionMatch> {
+    match (&decided.text, decided.severity) {
+        (Some(text), _) => texts_share_wording(text, &finding.rationale, percent)
+            .then_some(DecisionMatch::SameWording),
+        (None, Some(severity)) => (severity == finding.severity).then_some(DecisionMatch::Old),
+        (None, None) => None,
+    }
+}
+
 /// Whether two reports share at least `percent` of their wording. Texts without
 /// a word to compare, such as `x < 0`, have to be the same.
 fn shares_wording(left: &Finding, right: &Finding, percent: u8) -> bool {
+    texts_share_wording(&left.rationale, &right.rationale, percent)
+}
+
+fn texts_share_wording(left: &str, right: &str, percent: u8) -> bool {
     if percent == 0 {
         return true;
     }
-    let (left_words, right_words) = (
-        rationale_words(&left.rationale),
-        rationale_words(&right.rationale),
-    );
+    let (left_words, right_words) = (rationale_words(left), rationale_words(right));
     let (shared, all) = (
         left_words.intersection(&right_words).count(),
         left_words.union(&right_words).count(),
     );
     if all == 0 {
-        return own_text(&left.rationale) == own_text(&right.rationale);
+        return own_text(left) == own_text(right);
     }
     shared * 100 >= usize::from(percent) * all
 }
@@ -599,6 +655,82 @@ mod tests {
             rationale: rationale.into(),
             ..finding(fingerprint, "src/lib.rs", Some(line), Severity::High)
         }
+    }
+
+    fn reported(rationale: &str, severity: Severity) -> Finding {
+        Finding {
+            rationale: rationale.into(),
+            severity,
+            ..finding("sha256:place", "src/lib.rs", Some(4), severity)
+        }
+    }
+
+    const DECIDED: &str =
+        "The retry loop never resets the delay, so a later request waits longest.";
+    const REWORDED: &str =
+        "The delay of the retry loop is never reset, and a later request waits long.";
+    const OTHER: &str = "The response body is logged with the access token still inside it.";
+
+    #[test]
+    fn a_decision_counts_for_the_same_problem_in_other_words() {
+        let decided = DecidedFinding {
+            text: Some(DECIDED.into()),
+            severity: Some(Severity::Medium),
+        };
+        // The wording decides, also when the severity moved.
+        assert_eq!(
+            decision_covers(&decided, &reported(REWORDED, Severity::High), 30),
+            Some(DecisionMatch::SameWording)
+        );
+    }
+
+    #[test]
+    fn a_decision_does_not_hide_another_problem_at_its_place() {
+        let decided = DecidedFinding {
+            text: Some(DECIDED.into()),
+            severity: Some(Severity::Medium),
+        };
+        assert_eq!(
+            decision_covers(&decided, &reported(OTHER, Severity::Medium), 30),
+            None
+        );
+    }
+
+    #[test]
+    fn a_decision_without_a_text_counts_for_its_severity_only_and_says_it_is_old() {
+        let decided = DecidedFinding {
+            text: None,
+            severity: Some(Severity::Medium),
+        };
+        assert_eq!(
+            decision_covers(&decided, &reported(OTHER, Severity::Medium), 30),
+            Some(DecisionMatch::Old)
+        );
+        assert_eq!(
+            decision_covers(&decided, &reported(OTHER, Severity::High), 30),
+            None
+        );
+    }
+
+    #[test]
+    fn a_decision_with_nothing_left_to_read_is_reported_again() {
+        let decided = DecidedFinding::default();
+        assert_eq!(
+            decision_covers(&decided, &reported(DECIDED, Severity::Medium), 30),
+            None
+        );
+    }
+
+    #[test]
+    fn a_text_joined_to_the_decided_one_is_not_what_was_decided() {
+        let decided = DecidedFinding {
+            text: Some(format!("{DECIDED}{ADDITIONAL_RATIONALE}{OTHER}")),
+            severity: None,
+        };
+        assert_eq!(
+            decision_covers(&decided, &reported(OTHER, Severity::Medium), 30),
+            None
+        );
     }
 
     #[test]

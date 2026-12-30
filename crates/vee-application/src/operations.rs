@@ -2765,11 +2765,15 @@ pub fn create_waiver(
     }
     let mut store = workspace.store()?;
     let review = workspace.saved_review(&*store, request.review_id)?;
-    let fingerprint = match review
+    let observed = review
         .findings
         .iter()
-        .find(|finding| finding.id == request.finding_id)
-    {
+        .find(|finding| finding.id == request.finding_id);
+    let decided = observed.map_or_else(Default::default, |finding| vee_core::DecidedFinding {
+        text: Some(finding.rationale.clone()),
+        severity: Some(finding.severity),
+    });
+    let fingerprint = match observed {
         Some(finding) => finding.fingerprint.clone(),
         None => analyzer_finding_fingerprint(&*store, &review, request.finding_id)?.ok_or_else(
             || {
@@ -2788,6 +2792,7 @@ pub fn create_waiver(
         &mut *store,
         RecordedWaiver {
             fingerprint,
+            finding: decided,
             snapshot_id: review.snapshot_id,
             reason: request.reason,
             author: request.author,
@@ -2801,6 +2806,8 @@ pub fn create_waiver(
 /// A waiver whose finding, snapshot and times are already settled.
 pub(crate) struct RecordedWaiver<'a> {
     pub fingerprint: String,
+    /// What the waived finding said.
+    pub finding: vee_core::DecidedFinding,
     pub snapshot_id: String,
     pub reason: &'a str,
     pub author: &'a str,
@@ -2818,16 +2825,23 @@ pub(crate) fn record_waiver(
     let author = vee_core::ActorName::new("author", recorded.author).map_err(usage_failure)?;
     let (created_at_unix, expires_at_unix) = (recorded.created_at_unix, recorded.expires_at_unix);
     let fingerprint = recorded.fingerprint;
+    let mut covered = vec![
+        serde_json::json!(fingerprint.as_str()),
+        serde_json::json!(recorded.snapshot_id.as_str()),
+        serde_json::json!(reason.as_str()),
+        serde_json::json!(author.as_str()),
+        serde_json::json!(created_at_unix),
+        serde_json::json!(expires_at_unix),
+    ];
+    // Two problems at one place are two waivers. Without a finding's text the
+    // ID is the one Vee has always made.
+    if let Some(text) = &recorded.finding.text {
+        covered.push(serde_json::json!(text));
+        covered.push(serde_json::json!(recorded.finding.severity));
+    }
     let id = format!(
         "waiver_{}",
-        &vee_core::digest(&serde_json::to_vec(&(
-            fingerprint.as_str(),
-            recorded.snapshot_id.as_str(),
-            reason.as_str(),
-            author.as_str(),
-            created_at_unix,
-            expires_at_unix,
-        ))?)[..20]
+        &vee_core::digest(&serde_json::to_vec(&covered)?)[..20]
     );
     let waiver = vee_core::Waiver {
         schema_version: 1,
@@ -2839,8 +2853,10 @@ pub(crate) fn record_waiver(
         provenance: recorded.provenance.into(),
         created_at_unix,
         expires_at_unix,
+        finding_text: recorded.finding.text,
+        finding_severity: recorded.finding.severity,
     };
-    // The ID covers every field, so an existing one is this same waiver, as
+    // The ID covers what the person decided, so an existing one is this same waiver, as
     // when a CI run on a reused checkout applies a pull request's waivers again.
     let recorded_before = store
         .waivers_for_snapshot(&waiver.snapshot_id)
@@ -3350,5 +3366,39 @@ mod doctor_tests {
                     .as_str()
             )
         );
+    }
+}
+
+#[cfg(test)]
+mod waiver_record_tests {
+    use super::*;
+
+    /// Two saved reviews can report different problems at one place; waiving
+    /// both in one second must keep both (#237).
+    #[test]
+    fn waivers_of_two_problems_at_one_place_are_two_records() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store =
+            vee_store_sqlite::ReviewStore::open(&directory.path().join("vee.sqlite")).unwrap();
+        for text in ["one problem", "another problem", "another problem"] {
+            record_waiver(
+                &mut store,
+                RecordedWaiver {
+                    fingerprint: "sha256:f".into(),
+                    finding: vee_core::DecidedFinding {
+                        text: Some(text.into()),
+                        severity: Some(vee_core::Severity::High),
+                    },
+                    snapshot_id: "snap".into(),
+                    reason: "accepted",
+                    author: "maintainer",
+                    provenance: "local_cli",
+                    created_at_unix: 10,
+                    expires_at_unix: 20,
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(store.waivers_for_snapshot("snap").unwrap().len(), 2);
     }
 }

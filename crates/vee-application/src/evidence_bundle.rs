@@ -471,6 +471,7 @@ fn replay_gate(review: &ReviewResult) -> Replay {
             waiver_evaluation: vee_core::WaiverEvaluation {
                 records: &inputs.waivers,
                 evaluation_time_unix: inputs.evaluation_time_unix,
+                same_wording: inputs.waiver_same_wording,
             },
             reviewer_policies: &inputs.reviewer_policies,
         },

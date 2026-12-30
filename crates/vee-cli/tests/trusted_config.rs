@@ -732,3 +732,50 @@ fn a_trusted_base_may_be_just_the_name_of_the_branch() {
     assert!(fixture.ran("trusted").is_some(), "{output}");
     assert!(output.contains("refs/heads/main"), "{output}");
 }
+
+/// The wording limits decide what a review joins away and which earlier
+/// decisions hide a finding, so the head under review has no say in them: with
+/// either set to 0 or 100 there, the review is made as without it (#237).
+#[test]
+fn the_branch_cannot_set_the_wording_limits() {
+    let sampled = |extra: &str| {
+        format!(
+            "{}{extra}",
+            config("BIN/trusted.sh", "").replace(
+                "instructions_file: r.md }",
+                "instructions_file: r.md, samples: 2 }"
+            )
+        )
+    };
+    // One repository for all, so that only the head's setting differs.
+    let fixture = Fixture::with_main(Some(sampled("")), &sampled(""));
+    let review = |extra: &str| {
+        let head = sampled(extra).replace("BIN/", &fixture.bin);
+        std::fs::write(fixture.checkout.join(".vee.yaml"), head).unwrap();
+        std::fs::write(fixture.checkout.join("notes.txt"), format!("{extra}\n")).unwrap();
+        git(&fixture.checkout, &["commit", "-qam", "a setting"]);
+        let output = fixture.vee(&["review", "--commit", "HEAD", "--output", "json"]);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let review: serde_json::Value =
+            serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{stderr}"));
+        let values = (
+            review["sample_joining"]["same_wording"].clone(),
+            review["gate"]["replay_inputs"]["waiver_same_wording"].clone(),
+            review["effective_config_digest"].clone(),
+        );
+        (values, stderr)
+    };
+    let (unset, _) = review("# nothing set\n");
+    assert_eq!((&unset.0, &unset.1), (&15.into(), &30.into()));
+    assert!(unset.2.is_string(), "{unset:?}");
+    for setting in ["sample_same_wording", "decision_same_wording"] {
+        for value in [0, 100] {
+            let (set, stderr) = review(&format!("review:\n  {setting}: {value}\n"));
+            assert_eq!(set, unset, "{setting}: {value}\n{stderr}");
+            assert!(
+                stderr.contains(&format!("review.{setting}")),
+                "the review names what it did not use: {stderr}"
+            );
+        }
+    }
+}

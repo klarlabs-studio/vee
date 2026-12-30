@@ -13,6 +13,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
+use vee_core::{decision_covers, decision_covers_shown, DecidedFinding, Finding, Severity};
 use vee_hosting::{
     ConversationComment, ConversationKind, PullRequestConversationProvider, PullRequestRef,
     ReplyTarget, RepositoryPermission,
@@ -207,6 +208,7 @@ pub struct FindingThread {
     pub path: Option<String>,
     pub line: Option<u64>,
     pub body: String,
+    pub text_changed_at: Option<String>,
 }
 
 fn is_actor(comment: &ConversationComment, actor_login: &str) -> bool {
@@ -231,9 +233,132 @@ pub fn finding_threads(comments: &[ConversationComment], actor_login: &str) -> V
                 path: comment.path.clone(),
                 line: comment.line,
                 body: comment.body.clone(),
+                text_changed_at: comment.text_changed_at.clone(),
             })
         })
         .collect()
+}
+
+/// Vee rewrote the thread after the person gave their command: it may now say
+/// something they never saw, so the command is not about it.
+fn rewritten_since(thread: &FindingThread, given_at: &str) -> bool {
+    // A time that is missing or cannot be read does not show the thread
+    // unchanged.
+    match (
+        thread.text_changed_at.as_deref().and_then(unix_time),
+        unix_time(given_at),
+    ) {
+        (Some(changed), Some(given)) => changed >= given,
+        _ => true,
+    }
+}
+
+const UNREADABLE: &str =
+    "Vee cannot read a finding in this thread, so there is nothing to decide about here.";
+
+const REWRITTEN: &str = "Vee rewrote this thread after your command, so it may no longer show the finding you meant. Read it and give the command again.";
+
+/// The finding a command on this thread is about, or why the command cannot
+/// be taken: a thread Vee rewrote since, or one that shows no finding.
+fn judged_finding(thread: &FindingThread, given_at: &str) -> Result<DecidedFinding, &'static str> {
+    if rewritten_since(thread, given_at) {
+        return Err(REWRITTEN);
+    }
+    let shown = posted_finding(&thread.body);
+    if shown.text.is_none() {
+        return Err(UNREADABLE);
+    }
+    Ok(shown)
+}
+
+/// Whether the thread still shows a finding a person dismissed.
+fn shows_dismissed(
+    thread: &FindingThread,
+    dismissals: &[PullRequestDismissal],
+    same_wording: u8,
+) -> bool {
+    let shown = posted_finding(&thread.body);
+    dismissals.iter().any(|dismissal| {
+        dismissal.fingerprint == thread.fingerprint
+            && dismissal.decided != DecidedFinding::default()
+            && decision_covers_shown(&dismissal.decided, &shown, same_wording)
+    })
+}
+
+/// The line [`crate::finding_history::history_line`] writes.
+fn is_history_line(line: &str) -> bool {
+    !line.contains('\n')
+        && line.starts_with("History here: ")
+        && line.ends_with(" This does not affect the gate.")
+}
+
+/// The line of links a finding's thread lists its sources in.
+fn is_sources_line(line: &str) -> bool {
+    line.strip_prefix("Sources: ").is_some_and(|links| {
+        links
+            .split(", ")
+            .all(|link| link.starts_with("<https://") && link.ends_with('>') && !link.contains(' '))
+    })
+}
+
+/// What a finding thread says of its finding: the severity in its first line
+/// and the text above Vee's trailer. A thread Vee has closed says neither.
+fn posted_finding(body: &str) -> DecidedFinding {
+    // A comment edited on the web has CRLF line ends.
+    let body = body.replace("\r\n", "\n");
+    let read = || {
+        let (header, rest) = body.split_once("\n\n")?;
+        let severity = match header.strip_prefix("**")?.split_once(" · ")?.0 {
+            "Critical" => Severity::Critical,
+            "High" => Severity::High,
+            "Medium" => Severity::Medium,
+            "Low" => Severity::Low,
+            "Info" => Severity::Info,
+            _ => return None,
+        };
+        let mut text = &rest[..rest.rfind("\n\nVee finding `")?];
+        // Vee's own lines below the finding's text, each the last paragraph
+        // when it is taken off: the history line comes after the sources.
+        for own_line in [is_history_line, is_sources_line] {
+            if let Some((above, last)) = text.rsplit_once("\n\n") {
+                if own_line(last) {
+                    text = above;
+                }
+            }
+        }
+        Some(DecidedFinding {
+            text: Some(text.to_owned()),
+            severity: Some(severity),
+        })
+    };
+    read().unwrap_or_default()
+}
+
+/// What is known of the finding a person decided about: what the
+/// acknowledgement stored, or, for one from before, what the thread says as
+/// long as nobody has changed it since. Vee rewrites a thread when another
+/// finding takes its place, and that text must not pass for the decided one.
+fn decided_finding(
+    acknowledgement: &Acknowledgement,
+    thread: &FindingThread,
+    commanded_at: i64,
+) -> DecidedFinding {
+    if acknowledgement.finding_text.is_some() {
+        return DecidedFinding {
+            text: acknowledgement.finding_text.clone(),
+            severity: acknowledgement.finding_severity,
+        };
+    }
+    let unchanged = thread
+        .text_changed_at
+        .as_deref()
+        .and_then(unix_time)
+        .is_some_and(|changed| changed < commanded_at);
+    if unchanged {
+        posted_finding(&thread.body)
+    } else {
+        DecidedFinding::default()
+    }
 }
 
 fn between<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a str> {
@@ -272,14 +397,23 @@ pub struct Acknowledgement {
     pub created_at_unix: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_unix: Option<i64>,
+    /// What the decided finding said, so that the decision counts for it only
+    /// (#237).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding_severity: Option<Severity>,
 }
 
 impl Acknowledgement {
     pub(crate) fn marker(&self) -> String {
-        format!(
-            "{ACK_MARKER}{} -->",
-            serde_json::to_string(self).expect("acknowledgements serialize")
-        )
+        // The finding's text is a model's: inside the HTML comment it must not
+        // be able to end it, or to read as another of Vee's markers.
+        let json = serde_json::to_string(self)
+            .expect("acknowledgements serialize")
+            .replace('<', "\\u003c")
+            .replace('>', "\\u003e");
+        format!("{ACK_MARKER}{json} -->")
     }
 
     pub(crate) fn read(body: &str) -> Option<Self> {
@@ -290,15 +424,38 @@ impl Acknowledgement {
 /// Parse `2026-11-20T08:30:00Z` (optionally with fractional seconds) as Unix time.
 pub fn unix_time(rfc3339: &str) -> Option<i64> {
     let bytes = rfc3339.as_bytes();
-    let rest = rfc3339.get(19..)?;
-    let utc = rest == "Z"
-        || (rest.starts_with('.')
-            && rest.ends_with('Z')
-            && rest[1..rest.len() - 1]
-                .bytes()
-                .all(|byte| byte.is_ascii_digit()))
-        || rest == "+00:00";
-    if !utc || bytes.get(4) != Some(&b'-') || bytes.get(10) != Some(&b'T') {
+    // Seconds, then an optional fraction, then `Z` or an offset.
+    let mut rest = rfc3339.get(19..)?;
+    if let Some(fraction) = rest.strip_prefix('.') {
+        rest = fraction.trim_start_matches(|c: char| c.is_ascii_digit());
+        if rest.len() == fraction.len() {
+            return None;
+        }
+    }
+    let offset = match rest.as_bytes() {
+        b"Z" => 0,
+        [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
+            // Digits only: `parse` alone would take a sign.
+            let digits = |range: std::ops::Range<usize>| {
+                rest.get(range)
+                    .filter(|part| part.bytes().all(|byte| byte.is_ascii_digit()))?
+                    .parse::<u8>()
+                    .ok()
+            };
+            let (hours, minutes) = (digits(1..3)?, digits(4..6)?);
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let east = i64::from(hours) * 3600 + i64::from(minutes) * 60;
+            if *sign == b'+' {
+                east
+            } else {
+                -east
+            }
+        }
+        _ => return None,
+    };
+    if bytes.get(4) != Some(&b'-') || bytes.get(10) != Some(&b'T') {
         return None;
     }
     let number = |range: std::ops::Range<usize>| rfc3339.get(range)?.parse::<i64>().ok();
@@ -319,7 +476,7 @@ pub fn unix_time(rfc3339: &str) -> Option<i64> {
     let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     let days = era * 146_097 + day_of_era - 719_468;
-    Some(days * 86_400 + hour * 3600 + minute * 60 + second)
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
 }
 
 /// Checks who may run commands, with one host lookup per person.
@@ -405,6 +562,7 @@ pub struct PullRequestWaiver {
     pub reason: String,
     pub created_at_unix: i64,
     pub expires_at_unix: i64,
+    pub decided: DecidedFinding,
 }
 
 /// A dismissal someone gave on the pull request, checked again now.
@@ -417,6 +575,7 @@ pub struct PullRequestDismissal {
     /// The head the dismissal was given on; `None` for dismissals Vee
     /// acknowledged before it recorded the head (#169).
     pub head_oid: Option<String>,
+    pub decided: DecidedFinding,
 }
 
 /// The dismissals and waivers on a pull request that still stand.
@@ -427,10 +586,18 @@ pub struct PullRequestDecisions {
 }
 
 impl PullRequestDecisions {
-    pub fn dismissed_fingerprints(&self) -> BTreeSet<String> {
-        self.dismissals
+    /// The identities of the findings a dismissal was made about. A finding
+    /// that only stands at the place of a dismissed one is not among them.
+    pub fn dismissed_fingerprints(&self, findings: &[Finding], percent: u8) -> BTreeSet<String> {
+        findings
             .iter()
-            .map(|dismissal| dismissal.fingerprint.clone())
+            .filter(|finding| {
+                self.dismissals.iter().any(|dismissal| {
+                    dismissal.fingerprint == finding.fingerprint
+                        && decision_covers(&dismissal.decided, finding, percent).is_some()
+                })
+            })
+            .map(|finding| finding.fingerprint.clone())
             .collect()
     }
 }
@@ -482,6 +649,7 @@ pub fn pull_request_decisions(
                         author: command_comment.author.clone(),
                         reason,
                         head_oid: acknowledgement.head_oid.clone(),
+                        decided: decided_finding(&acknowledgement, thread, commanded_at),
                     });
                 }
             }
@@ -507,6 +675,7 @@ pub fn pull_request_decisions(
                         reason,
                         created_at_unix: acknowledgement.created_at_unix,
                         expires_at_unix,
+                        decided: decided_finding(&acknowledgement, thread, commanded_at),
                     });
                 }
             }
@@ -514,6 +683,17 @@ pub fn pull_request_decisions(
         }
     }
     Ok(decisions)
+}
+
+/// What an output adds to a decision from before the finding's text was stored.
+fn age_of(decided: &DecidedFinding) -> &'static str {
+    match (&decided.text, decided.severity) {
+        (Some(_), _) => "",
+        (None, Some(_)) => " Old decision, made before its finding's text was stored.",
+        (None, None) => {
+            " Old decision whose finding can no longer be read: the finding is reported again."
+        }
+    }
 }
 
 /// Guidance a person asked Vee to remember on the pull request.
@@ -714,6 +894,7 @@ pub fn detect_comment(env: &dyn Fn(&str) -> Option<String>) -> Result<Option<Com
         author_is_bot: text("/user/type") == Some("Bot"),
         body: text("/body").unwrap_or_default().to_owned(),
         created_at: text("/created_at").unwrap_or_default().to_owned(),
+        text_changed_at: text("/updated_at").map(str::to_owned),
         in_reply_to: raw
             .get("in_reply_to_id")
             .and_then(serde_json::Value::as_u64)
@@ -824,6 +1005,7 @@ fn detect_gitlab_comment(set: &dyn Fn(&str) -> Option<String>) -> Result<Option<
             author_is_bot: false,
             body: String::new(),
             created_at: String::new(),
+            text_changed_at: None,
             in_reply_to: None,
             path: None,
             line: None,
@@ -1004,7 +1186,14 @@ pub fn handle(
         Command::Help => unreachable!("answered above"),
         Command::Status => {
             let decisions = pull_request_decisions(&comments, &event.actor_login, &mut authorizer)?;
-            let text = status_text(&threads, &decisions);
+            let text = status_text(
+                &threads,
+                &decisions,
+                workspace
+                    .effective_config(None)?
+                    .review
+                    .decision_same_wording(),
+            );
             let mut done = outcome(Some(&command), "done", "posted the status");
             done.reply_id = Some(reply(host, &pull_request, &comment, &text)?);
             Ok(done)
@@ -1035,6 +1224,8 @@ pub fn handle(
                 head_oid: None,
                 created_at_unix: crate::current_unix_time().map_err(anyhow::Error::msg)?,
                 expires_at_unix: None,
+                finding_text: None,
+                finding_severity: None,
             };
             let text = format!(
                 "Noted for {}: {}\n\nThis changes no review yet. A person approves it as a rule with `vee rules candidates --pull-requests` and `vee rules approve`.\n\n{}",
@@ -1056,6 +1247,11 @@ pub fn handle(
                     &no_target(&command),
                 );
             };
+            // The thread as the person saw it when they gave the command.
+            let posted = match judged_finding(&thread, &comment.created_at) {
+                Ok(posted) => posted,
+                Err(why) => return refuse(host, &pull_request, &comment, &command, why),
+            };
             let acknowledgement = Acknowledgement {
                 command_id: comment.id.clone(),
                 command: "dismiss".into(),
@@ -1065,6 +1261,8 @@ pub fn handle(
                 head_oid: Some(origin.head_oid.clone()),
                 created_at_unix: crate::current_unix_time().map_err(anyhow::Error::msg)?,
                 expires_at_unix: None,
+                finding_text: posted.text,
+                finding_severity: posted.severity,
             };
             let text = format!(
                 "Dismissed `{}` as a false positive for {}: {}\n\nA dismissal does not change the gate; a finding that blocks still blocks until it is fixed or waived.\n\n{}",
@@ -1108,6 +1306,10 @@ pub fn handle(
                 return refuse(host, &pull_request, &comment, &command, &capitalized(&why));
             }
             let created_at_unix = crate::current_unix_time().map_err(anyhow::Error::msg)?;
+            let posted = match judged_finding(&thread, &comment.created_at) {
+                Ok(posted) => posted,
+                Err(why) => return refuse(host, &pull_request, &comment, &command, why),
+            };
             let acknowledgement = Acknowledgement {
                 command_id: comment.id.clone(),
                 command: "waive".into(),
@@ -1115,6 +1317,8 @@ pub fn handle(
                 head_oid: Some(origin.head_oid.clone()),
                 created_at_unix,
                 expires_at_unix: Some(created_at_unix + i64::from(days) * 86_400),
+                finding_text: posted.text,
+                finding_severity: posted.severity,
             };
             let text = format!(
                 "Waived `{}` on `{}` for {days} days for {}: {}\n\nThe waiver applies to this head only; a new push needs a new waiver. Reviewing again.\n\n{}",
@@ -1202,21 +1406,24 @@ pub fn handle(
                 );
             };
             let decisions = pull_request_decisions(&comments, &event.actor_login, &mut authorizer)?;
-            let dismissed = decisions.dismissed_fingerprints();
-            let open: std::collections::BTreeSet<String> =
-                crate::ci::summary_record(&comments, &event.actor_login)
-                    .map(|record| {
-                        record
-                            .findings
-                            .into_iter()
-                            .map(|finding| finding.fingerprint)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+            let found = crate::ci::summary_record(&comments, &event.actor_login)
+                .map(|record| record.findings)
+                .unwrap_or_default();
+            let same_wording = workspace
+                .effective_config(None)?
+                .review
+                .decision_same_wording();
+            let dismissed = decisions.dismissed_fingerprints(&found, same_wording);
+            let open: std::collections::BTreeSet<String> = found
+                .into_iter()
+                .map(|finding| finding.fingerprint)
+                .collect();
             let mut targets: Vec<FindingThread> = threads
                 .iter()
                 .filter(|thread| {
-                    open.contains(&thread.fingerprint) && !dismissed.contains(&thread.fingerprint)
+                    open.contains(&thread.fingerprint)
+                        && !dismissed.contains(&thread.fingerprint)
+                        && !shows_dismissed(thread, &decisions.dismissals, same_wording)
                 })
                 .cloned()
                 .collect();
@@ -1383,7 +1590,24 @@ fn refuse(
     Ok(refused)
 }
 
-fn status_text(threads: &[FindingThread], decisions: &PullRequestDecisions) -> String {
+fn status_text(
+    threads: &[FindingThread],
+    decisions: &PullRequestDecisions,
+    same_wording: u8,
+) -> String {
+    // A decision is named by its thread's finding, which may by now be
+    // another one at that place (#237).
+    let shown_elsewise = |fingerprint: &str, decided: &DecidedFinding| {
+        let other = threads.iter().any(|thread| {
+            thread.fingerprint == fingerprint
+                && !decision_covers_shown(decided, &posted_finding(&thread.body), same_wording)
+        });
+        if other {
+            " The thread now shows another finding, which this decision does not cover."
+        } else {
+            ""
+        }
+    };
     let mut text = String::from("**Vee status**\n\n");
     if threads.is_empty() {
         text.push_str("Vee has no finding threads on this pull request.\n");
@@ -1410,17 +1634,22 @@ fn status_text(threads: &[FindingThread], decisions: &PullRequestDecisions) -> S
     }
     for waiver in &decisions.waivers {
         text.push_str(&format!(
-            "\nWaived: `{}` on `{}` by {} until Unix time {}.",
+            "\nWaived: `{}` on `{}` by {} until Unix time {}.{}{}",
             waiver.finding_id,
             short(&waiver.head_oid),
             waiver.author,
-            waiver.expires_at_unix
+            waiver.expires_at_unix,
+            age_of(&waiver.decided),
+            shown_elsewise(&waiver.fingerprint, &waiver.decided)
         ));
     }
     for dismissal in &decisions.dismissals {
         text.push_str(&format!(
-            "\nDismissed: `{}` by {}.",
-            dismissal.finding_id, dismissal.author
+            "\nDismissed: `{}` by {}.{}{}",
+            dismissal.finding_id,
+            dismissal.author,
+            age_of(&dismissal.decided),
+            shown_elsewise(&dismissal.fingerprint, &dismissal.decided)
         ));
     }
     text
@@ -2430,12 +2659,27 @@ mod tests {
         assert_eq!(unix_time("2026-11-25T12:30:15Z"), Some(1_795_609_815));
         assert_eq!(unix_time("2026-11-25T12:30:15.250Z"), Some(1_795_609_815));
         assert_eq!(unix_time("2000-02-29T00:00:00+00:00"), Some(951_782_400));
-        for bad in [
-            "2026-11-25",
-            "2026-11-25T12:30:15+02:00",
-            "2026-13-01T00:00:00Z",
-            "nonsense",
+        // As a self-managed GitLab gives them: a fraction and an offset.
+        assert_eq!(
+            unix_time("2026-11-25T12:30:15.123+00:00"),
+            Some(1_795_609_815)
+        );
+        assert_eq!(unix_time("2026-11-25T14:30:15+02:00"), Some(1_795_609_815));
+        assert_eq!(
+            unix_time("2026-11-25T07:00:15.5-05:30"),
+            Some(1_795_609_815)
+        );
+        for wrong in [
+            "2026-11-25T12:30:15",
+            "2026-11-25T12:30:15.Z",
+            "2026-11-25T12:30:15+0200",
+            "2026-11-25T12:30:15++1:00",
+            "2026-11-25T12:30:15+24:00",
+            "2026-11-25T12:30:15.1x+02:00",
         ] {
+            assert_eq!(unix_time(wrong), None, "{wrong}");
+        }
+        for bad in ["2026-11-25", "2026-13-01T00:00:00Z", "nonsense"] {
             assert_eq!(unix_time(bad), None, "{bad}");
         }
     }
@@ -2572,6 +2816,7 @@ mod tests {
             author_is_bot: author.ends_with("[bot]"),
             body: body.into(),
             created_at: created_at.into(),
+            text_changed_at: None,
             in_reply_to: Some("100".into()),
             path: Some("src/billing.rs".into()),
             line: Some(41),
@@ -2602,6 +2847,184 @@ mod tests {
         ]
     }
 
+    fn reported(rationale: &str) -> Finding {
+        serde_json::from_value(serde_json::json!({
+            "id": "F1", "fingerprint": "sha256:f1", "category": "correctness",
+            "severity": "medium", "confidence": 80, "rationale": rationale,
+            "provenance": "model_inference",
+        }))
+        .unwrap()
+    }
+
+    const POSTED: &str = "**Medium · correctness** (confidence: 80%)\n\nThe retry loop never resets its delay.\n\nSources: <https://example.com/a>\n\nHistory here: 1 of 2 earlier `correctness` findings people handled were accepted (relevance: low). This does not affect the gate.\n\nVee finding `F1` · snapshot `s1`";
+
+    fn thread_changed_at(body: &str, changed_at: Option<&str>) -> FindingThread {
+        FindingThread {
+            comment_id: "1".into(),
+            finding_id: "F1".into(),
+            fingerprint: "sha256:f1".into(),
+            path: None,
+            line: None,
+            body: body.into(),
+            text_changed_at: changed_at.map(str::to_owned),
+        }
+    }
+
+    /// An acknowledgement from before the text was stored reads the thread,
+    /// and only one nobody has changed since (#237).
+    #[test]
+    fn an_old_dismissal_reads_only_a_thread_unchanged_since() {
+        let old = waive_acknowledgement(1);
+        let commanded = unix_time(COMMANDED).unwrap();
+        let read = |changed| decided_finding(&old, &thread_changed_at(POSTED, changed), commanded);
+        let unchanged = read(Some("2000-01-01T00:00:00Z"));
+        assert_eq!(
+            unchanged.text.as_deref(),
+            Some("The retry loop never resets its delay.")
+        );
+        assert_eq!(unchanged.severity, Some(Severity::Medium));
+        // Changed after the command, also before Vee answered it, which can
+        // be much later; in the same second, which came first is not known.
+        for changed in [
+            Some("2999-01-01T00:00:00Z"),
+            Some("2026-11-25T12:00:03Z"),
+            Some(COMMANDED),
+            None,
+        ] {
+            assert_eq!(read(changed), DecidedFinding::default(), "{changed:?}");
+        }
+        let closed = "**Resolved finding**\n\nVee no longer reports this finding.";
+        assert_eq!(posted_finding(closed), DecidedFinding::default());
+    }
+
+    #[test]
+    fn a_command_on_a_thread_rewritten_since_is_not_taken() {
+        let thread = |changed_at| thread_changed_at(POSTED, changed_at);
+        assert!(rewritten_since(
+            &thread(Some("2026-11-25T12:00:01Z")),
+            COMMANDED
+        ));
+        // The same second can be after: hosts give whole seconds, or more
+        // than are compared.
+        assert!(rewritten_since(&thread(Some(COMMANDED)), COMMANDED));
+        // A time that is missing or cannot be read does not show the thread
+        // unchanged.
+        for unknown in [None, Some("yesterday")] {
+            assert!(rewritten_since(&thread(unknown), COMMANDED), "{unknown:?}");
+        }
+        assert!(!rewritten_since(
+            &thread(Some("2026-11-25T13:00:00.123+02:00")),
+            COMMANDED
+        ));
+    }
+
+    #[test]
+    fn status_says_when_a_thread_shows_a_finding_the_dismissal_does_not_cover() {
+        let decisions = |text: &str| PullRequestDecisions {
+            dismissals: vec![PullRequestDismissal {
+                fingerprint: "sha256:f1".into(),
+                finding_id: "F1".into(),
+                author: "alice".into(),
+                reason: "fine".into(),
+                head_oid: None,
+                decided: DecidedFinding {
+                    text: Some(text.into()),
+                    severity: Some(Severity::Medium),
+                },
+            }],
+            ..Default::default()
+        };
+        let threads = [thread_changed_at(POSTED, None)];
+        let note = "which this decision does not cover";
+        let same = status_text(
+            &threads,
+            &decisions("The delay of the retry loop is never reset."),
+            30,
+        );
+        assert!(!same.contains(note), "{same}");
+        let other = status_text(
+            &threads,
+            &decisions("The access token is written to the log."),
+            30,
+        );
+        assert!(other.contains(note), "{other}");
+    }
+
+    /// A person editing the comment on the web turns its line ends into CRLF.
+    #[test]
+    fn a_thread_with_crlf_line_ends_still_says_what_it_shows() {
+        let posted = posted_finding(&POSTED.replace('\n', "\r\n"));
+        assert_eq!(
+            posted.text.as_deref(),
+            Some("The retry loop never resets its delay.")
+        );
+        assert_eq!(posted.severity, Some(Severity::Medium));
+    }
+
+    /// Only the lines Vee adds at the end come off, not a paragraph of the
+    /// finding that starts like them.
+    #[test]
+    fn a_finding_that_talks_like_vees_own_lines_is_read_whole() {
+        let text = "The log keeps the token.\n\nHistory here: it did before.\n\nSources: <none> are given.\n\nIt still does.";
+        let body = POSTED.replace("The retry loop never resets its delay.", text);
+        assert_eq!(posted_finding(&body).text.as_deref(), Some(text));
+    }
+
+    #[test]
+    fn a_last_paragraph_that_only_starts_like_vees_own_is_the_findings() {
+        for last in [
+            "History here: the token was logged before and still is.",
+            "Sources: <none> are given for the limit.",
+        ] {
+            let text = format!("The log keeps the token.\n\n{last}");
+            let body = format!(
+                "**Medium · correctness** (confidence: 80%)\n\n{text}\n\nVee finding `F1` · snapshot `s1`"
+            );
+            assert_eq!(posted_finding(&body).text.as_deref(), Some(text.as_str()));
+        }
+    }
+
+    #[test]
+    fn a_command_needs_a_thread_that_shows_its_finding() {
+        let before = Some("2026-11-25T11:00:00Z");
+        let shown = judged_finding(&thread_changed_at(POSTED, before), COMMANDED);
+        assert!(shown.is_ok_and(|finding| finding.text.is_some()));
+        let closed = thread_changed_at("**Resolved finding**\n\nGone.", before);
+        assert_eq!(judged_finding(&closed, COMMANDED), Err(UNREADABLE));
+    }
+
+    /// `@vee fix all` leaves a thread alone that shows what was dismissed,
+    /// also when another finding now stands at its place.
+    #[test]
+    fn a_thread_that_shows_a_dismissed_finding_stays_dismissed() {
+        let dismissal = |text: Option<&str>| PullRequestDismissal {
+            fingerprint: "sha256:f1".into(),
+            finding_id: "F1".into(),
+            author: "alice".into(),
+            reason: "fine".into(),
+            head_oid: None,
+            decided: DecidedFinding {
+                text: text.map(str::to_owned),
+                severity: text.map(|_| Severity::Medium),
+            },
+        };
+        let thread = thread_changed_at(POSTED, None);
+        let shows = |text| shows_dismissed(&thread, &[dismissal(text)], 30);
+        assert!(shows(Some("The delay of the retry loop is never reset.")));
+        assert!(!shows(Some("The access token is written to the log.")));
+        assert!(!shows(None), "a decision nobody can read hides nothing");
+    }
+
+    /// A finding's text is a model's; in the hidden marker it ends nothing.
+    #[test]
+    fn a_stored_finding_text_cannot_break_out_of_the_marker() {
+        let mut acknowledgement = waive_acknowledgement(1);
+        acknowledgement.finding_text = Some("a --> b <!-- vee:ack:{} -->".into());
+        let marker = acknowledgement.marker();
+        assert_eq!(marker.matches("-->").count(), 1, "{marker}");
+        assert_eq!(Acknowledgement::read(&marker), Some(acknowledgement));
+    }
+
     fn waive_acknowledgement(days: i64) -> Acknowledgement {
         let at = unix_time(COMMANDED).unwrap() + 5;
         Acknowledgement {
@@ -2611,6 +3034,8 @@ mod tests {
             head_oid: Some("head1".into()),
             created_at_unix: at,
             expires_at_unix: Some(at + days * 86_400),
+            finding_text: None,
+            finding_severity: None,
         }
     }
 
@@ -2724,6 +3149,8 @@ mod tests {
             head_oid: None,
             created_at_unix: at,
             expires_at_unix: None,
+            finding_text: Some("The retry loop never resets its delay.".into()),
+            finding_severity: Some(Severity::Medium),
         };
         let comments = conversation("@vee dismiss checked by the caller", acknowledgement);
         let host = FakeHost {
@@ -2731,10 +3158,15 @@ mod tests {
             ..Default::default()
         };
         let decisions = decide(&host, &comments, None);
+        let found = |rationale: &str| vec![reported(rationale)];
         assert_eq!(
-            decisions.dismissed_fingerprints(),
+            decisions
+                .dismissed_fingerprints(&found("The delay of the retry loop is never reset."), 30),
             BTreeSet::from(["sha256:f1".to_owned()])
         );
+        assert!(decisions
+            .dismissed_fingerprints(&found("The access token is written to the log."), 30)
+            .is_empty());
         assert!(decide(&FakeHost::default(), &comments, None)
             .dismissals
             .is_empty());

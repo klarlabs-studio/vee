@@ -93,6 +93,10 @@ fn dismissal(head: Option<&str>) -> PullRequestDismissal {
         author: "alice".into(),
         reason: "the slice is never empty here".into(),
         head_oid: head.map(str::to_owned),
+        decided: vee_core::DecidedFinding {
+            text: Some(dismissed().rationale),
+            severity: Some(dismissed().severity),
+        },
     }
 }
 
@@ -118,6 +122,7 @@ fn a_second_finding_on_an_unchanged_line_of_the_judged_function_is_held_back() {
         &[dismissal(Some("d"))],
         Some(&record(vec![dismissed()])),
         "h",
+        15,
     );
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].dismissed_finding_id, "find_first");
@@ -142,6 +147,43 @@ fn a_second_finding_on_an_unchanged_line_of_the_judged_function_is_held_back() {
     );
 }
 
+/// The same code and category can still be another problem (#237).
+#[test]
+fn another_problem_in_the_judged_function_is_not_held_back() {
+    let mut other = second("medium");
+    other.rationale = "The response body is logged with the access token inside it.".into();
+    let held = held_back(
+        &history(JUDGED, &[]),
+        &[other],
+        &[],
+        &[dismissal(Some("d"))],
+        Some(&record(vec![dismissed()])),
+        "h",
+        15,
+    );
+    assert!(held.is_empty());
+}
+
+/// A dismissal of another problem at a finding's identity does not keep a
+/// second dismissal from holding it back (#237).
+#[test]
+fn another_problem_dismissed_at_its_identity_does_not_stop_holding_back() {
+    let mut unrelated = dismissal(None);
+    unrelated.fingerprint = second("medium").fingerprint;
+    unrelated.decided.text =
+        Some("The response body is logged with the access token inside it.".into());
+    let held = held_back(
+        &history(JUDGED, &[]),
+        &[second("medium")],
+        &[],
+        &[unrelated, dismissal(Some("d"))],
+        Some(&record(vec![dismissed()])),
+        "h",
+        15,
+    );
+    assert_eq!(held.len(), 1);
+}
+
 /// A finding on a new or changed line always comes back.
 #[test]
 fn a_finding_on_a_changed_line_comes_back() {
@@ -156,6 +198,7 @@ fn a_finding_on_a_changed_line_comes_back() {
         &[dismissal(Some("d"))],
         Some(&record(vec![dismissed()])),
         "h",
+        15,
     );
     assert!(held.is_empty());
 }
@@ -171,6 +214,7 @@ fn a_changed_judged_line_holds_nothing_back() {
         &[dismissal(Some("d"))],
         Some(&record(vec![dismissed()])),
         "h",
+        15,
     );
     assert!(held.is_empty());
 }
@@ -187,6 +231,7 @@ fn high_critical_and_blocking_findings_are_never_held_back_by_function() {
             &[dismissal(Some("d"))],
             Some(&record(vec![dismissed()])),
             "h",
+            15,
         );
         assert!(held.is_empty(), "{severity}");
     }
@@ -197,6 +242,7 @@ fn high_critical_and_blocking_findings_are_never_held_back_by_function() {
         &[dismissal(Some("d"))],
         Some(&record(vec![dismissed()])),
         "h",
+        15,
     );
     assert!(held.is_empty());
 }
@@ -214,6 +260,7 @@ fn another_function_or_category_is_not_held_back() {
         &[dismissal(Some("d"))],
         Some(&record(vec![dismissed()])),
         "h",
+        15,
     );
     assert!(held.is_empty());
 }
@@ -230,6 +277,7 @@ fn a_missing_damaged_or_headless_record_holds_nothing_back() {
             &[dismissal],
             earlier.as_ref(),
             "h",
+            15,
         )
     };
     assert!(run(dismissal(Some("d")), None).is_empty());
@@ -251,6 +299,7 @@ fn a_missing_damaged_or_headless_record_holds_nothing_back() {
         &[dismissal(Some("gone"))],
         Some(&record(vec![dismissed()])),
         "h",
+        15,
     );
     assert!(held.is_empty());
 }

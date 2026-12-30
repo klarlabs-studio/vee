@@ -10,9 +10,10 @@ pub mod sampling;
 pub use lifecycle::{ActorName, FindingStatusChange, Reason, RuleApprovalStatus};
 pub use packs::{PackReference, PolicyPack};
 pub use sampling::{
-    group_findings, group_restatements, merge_sampled_findings, merge_sampled_findings_by,
-    separate_problems, FindingGrouping, SampleAgreement, SampleGrouping, SampledFindings,
-    ADDITIONAL_RATIONALE, DEFAULT_SAMPLE_SAME_WORDING,
+    decision_covers, decision_covers_shown, group_findings, group_restatements,
+    merge_sampled_findings, merge_sampled_findings_by, separate_problems, DecidedFinding,
+    DecisionMatch, FindingGrouping, SampleAgreement, SampleGrouping, SampledFindings,
+    ADDITIONAL_RATIONALE, DEFAULT_DECISION_SAME_WORDING, DEFAULT_SAMPLE_SAME_WORDING,
 };
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -878,6 +879,10 @@ pub struct GateReplayInputs {
     pub complete: bool,
     pub verification_runs: Vec<VerificationRun>,
     pub waivers: Vec<Waiver>,
+    /// The wording, in percent, a waiver had to share with its finding. Absent
+    /// in decisions from before, which matched by identity alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiver_same_wording: Option<u8>,
     #[serde(default)]
     pub evidence: Vec<Evidence>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -898,12 +903,22 @@ pub struct Waiver {
     pub provenance: String,
     pub created_at_unix: i64,
     pub expires_at_unix: i64,
+    /// What the waived finding said; absent in waivers from before it was
+    /// stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding_severity: Option<Severity>,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct WaiverEvaluation<'a> {
     pub records: &'a [Waiver],
     pub evaluation_time_unix: i64,
+    /// The wording, in percent, a waiver has to share with a finding of its
+    /// identity. `None` matches by identity alone, to replay a decision that
+    /// was made that way.
+    pub same_wording: Option<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -1319,6 +1334,7 @@ pub fn evaluate_gate(
         WaiverEvaluation {
             records: &[],
             evaluation_time_unix: 0,
+            same_wording: None,
         },
     )
 }
@@ -1381,6 +1397,32 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
                     .any(|run| run.run_id == report.run_id && run.profile_id == report.profile_id)
         })
         .collect();
+    // Whether a waiver was made about this finding, and not only about one
+    // at its place (#237).
+    let covers = |waiver: &Waiver, finding: &Finding| -> Option<DecisionMatch> {
+        if finding.fingerprint != waiver.finding_fingerprint {
+            return None;
+        }
+        match waiver_evaluation.same_wording {
+            None => Some(DecisionMatch::SameWording),
+            Some(percent) => decision_covers(
+                &DecidedFinding {
+                    text: waiver.finding_text.clone(),
+                    severity: waiver.finding_severity,
+                },
+                finding,
+                percent,
+            ),
+        }
+    };
+    // An analyzer's finding is a tool's rule at a line, not a model's wording,
+    // and stays matched by identity.
+    let analyzed = |waiver: &Waiver| {
+        analyzer_reports
+            .iter()
+            .flat_map(|report| &report.findings)
+            .find(|finding| finding.fingerprint == waiver.finding_fingerprint)
+    };
     let mut applied_waivers: Vec<_> = waiver_evaluation
         .records
         .iter()
@@ -1391,17 +1433,17 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
                 && waiver.expires_at_unix > waiver_evaluation.evaluation_time_unix
                 && (findings
                     .iter()
-                    .any(|finding| finding.fingerprint == waiver.finding_fingerprint)
-                    || analyzer_reports.iter().any(|report| {
-                        report
-                            .findings
-                            .iter()
-                            .any(|finding| finding.fingerprint == waiver.finding_fingerprint)
-                    }))
+                    .any(|finding| covers(waiver, finding).is_some())
+                    || analyzed(waiver).is_some())
         })
         .collect();
     applied_waivers.sort_by(|a, b| a.id.cmp(&b.id));
-    let waived_fingerprints: std::collections::BTreeSet<_> = applied_waivers
+    let waived = |finding: &Finding| {
+        applied_waivers
+            .iter()
+            .any(|waiver| covers(waiver, finding).is_some())
+    };
+    let waived_analyzer_findings: std::collections::BTreeSet<_> = applied_waivers
         .iter()
         .map(|waiver| waiver.finding_fingerprint.as_str())
         .collect();
@@ -1413,7 +1455,7 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
         .filter(|finding| {
             meets_blocking_policy(finding)
                 && (finding.path.is_none() || finding.line.is_none())
-                && !waived_fingerprints.contains(finding.fingerprint.as_str())
+                && !waived(finding)
         })
         .map(|finding| finding.id.clone())
         .collect::<std::collections::BTreeSet<_>>()
@@ -1443,7 +1485,7 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
                             })
                         })
                     })
-                && !waived_fingerprints.contains(finding.fingerprint.as_str())
+                && !waived(finding)
         })
         .map(|finding| finding.id.clone())
         .collect::<std::collections::BTreeSet<_>>()
@@ -1456,7 +1498,7 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
                 && f.path.is_some()
                 && f.line.is_some()
                 && !unobserved_blockers.contains(&f.id)
-                && !waived_fingerprints.contains(f.fingerprint.as_str())
+                && !waived(f)
         })
         .map(|f| f.id.clone())
         .collect::<std::collections::BTreeSet<_>>()
@@ -1504,7 +1546,7 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
                 .iter()
                 .filter(move |finding| levels.contains(&finding.level))
         })
-        .filter(|finding| !waived_fingerprints.contains(finding.fingerprint.as_str()))
+        .filter(|finding| !waived_analyzer_findings.contains(finding.fingerprint.as_str()))
         .map(|finding| finding.id.clone())
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
@@ -1615,28 +1657,27 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
         reasons.extend(floor_reasons);
         reasons.extend(reviewer_reasons);
     }
-    for waiver in applied_waivers {
-        let finding_id = findings
+    for waiver in &applied_waivers {
+        let finding = findings
             .iter()
-            .find(|finding| finding.fingerprint == waiver.finding_fingerprint)
-            .map(|finding| finding.id.as_str())
+            .find_map(|finding| Some((finding.id.as_str(), covers(waiver, finding)?)))
             .or_else(|| {
-                analyzer_reports
-                    .iter()
-                    .flat_map(|report| &report.findings)
-                    .find(|finding| finding.fingerprint == waiver.finding_fingerprint)
-                    .map(|finding| finding.id.as_str())
+                analyzed(waiver).map(|finding| (finding.id.as_str(), DecisionMatch::SameWording))
             });
-        if let Some(finding_id) = finding_id {
+        if let Some((finding_id, matched)) = finding {
+            let (old, why) = match matched {
+                DecisionMatch::Old => ("old ", " (made before its finding's text was stored)"),
+                DecisionMatch::SameWording => ("", ""),
+            };
             reasons.push(format!(
-                "waiver {} applied to finding {} until {}",
+                "{old}waiver {} applied to finding {} until {}{why}",
                 waiver.id, finding_id, waiver.expires_at_unix
             ));
         }
     }
     let held: std::collections::BTreeSet<&str> = policy
         .held_by_citations(reviewer_policies, findings)
-        .filter(|finding| !waived_fingerprints.contains(finding.fingerprint.as_str()))
+        .filter(|finding| !waived(finding))
         .map(|finding| finding.id.as_str())
         .collect();
     if !held.is_empty() {
@@ -1686,6 +1727,7 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
             evidence: evidence.to_vec(),
             analyzer_reports: analyzer_reports.into_iter().cloned().collect(),
             evaluation_time_unix: waiver_evaluation.evaluation_time_unix,
+            waiver_same_wording: waiver_evaluation.same_wording,
         }),
     }
 }
@@ -1775,6 +1817,37 @@ mod tests {
         // A trusted configuration that does not parse trusts nothing.
         let error = load("version: [").unwrap_err();
         assert!(error.contains("refs/heads/main at 1234567"), "{error}");
+    }
+
+    /// A change under review must not decide which findings are joined away
+    /// or which earlier decisions hide one (#237).
+    #[test]
+    fn the_wording_limits_come_from_the_trusted_configuration() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(".vee.yaml");
+        std::fs::write(
+            &path,
+            "version: 1\nreview:\n  sample_same_wording: 100\n  decision_same_wording: 0\n",
+        )
+        .unwrap();
+        let config = RepositoryConfig::load_with_trust(
+            &path,
+            directory.path(),
+            None,
+            false,
+            Some(TrustedSource {
+                source: "refs/heads/main at 1234567",
+                yaml: Some("version: 1\nreview:\n  decision_same_wording: 40\n"),
+                missing: None,
+            }),
+        )
+        .unwrap();
+        assert_eq!(config.review.sample_same_wording(), 15);
+        assert_eq!(config.review.decision_same_wording(), 40);
+        assert_eq!(
+            config.trust.untrusted,
+            ["review.decision_same_wording", "review.sample_same_wording"]
+        );
     }
 
     #[test]
@@ -1869,6 +1942,8 @@ mod tests {
             provenance: "human".into(),
             created_at_unix: 0,
             expires_at_unix: 100,
+            finding_text: None,
+            finding_severity: None,
         };
         let reasons = |findings: &[Finding]| {
             let decision = evaluate_gate_with_waivers_and_reviewer_policies(
@@ -1889,6 +1964,7 @@ mod tests {
                     waiver_evaluation: WaiverEvaluation {
                         records: std::slice::from_ref(&waiver),
                         evaluation_time_unix: 1,
+                        same_wording: None,
                     },
                     reviewer_policies: &reviewer_policies,
                 },
@@ -2566,6 +2642,7 @@ mod tests {
                     waiver_evaluation: WaiverEvaluation {
                         records: &[],
                         evaluation_time_unix: 0,
+                        same_wording: None,
                     },
                     reviewer_policies: &reviewer_policies,
                 },
@@ -2649,6 +2726,7 @@ mod tests {
                     waiver_evaluation: WaiverEvaluation {
                         records: &[],
                         evaluation_time_unix: 0,
+                        same_wording: None,
                     },
                     reviewer_policies: &reviewer_policies,
                 },
@@ -2712,6 +2790,7 @@ mod tests {
                 waiver_evaluation: WaiverEvaluation {
                     records: &[],
                     evaluation_time_unix: 0,
+                    same_wording: None,
                 },
                 reviewer_policies: &reviewer_policies,
             },
@@ -2797,6 +2876,99 @@ mod tests {
         assert_ne!(stale_first.decision_id, stale_second.decision_id);
     }
 
+    fn gate_with_waiver(
+        rationale: &str,
+        severity: Severity,
+        stored: (Option<&str>, Option<Severity>),
+        same_wording: Option<u8>,
+    ) -> GateDecision {
+        let policy = Policy {
+            block_severities: vec![Severity::High, Severity::Critical],
+            minimum_confidence: 0,
+            required_review_complete: true,
+            required_verifications: vec![],
+            analyzer_block_levels: Default::default(),
+            severity_floors: Vec::new(),
+        };
+        let mut findings = [Finding {
+            rationale: rationale.into(),
+            ..finding("finding-a", severity, Some(90))
+        }];
+        let evidence = observed_test_evidence(&mut findings);
+        let waiver = Waiver {
+            schema_version: 1,
+            id: "waiver-1".into(),
+            finding_fingerprint: "finding-a".into(),
+            snapshot_id: "snapshot-a".into(),
+            reason: "Accepted temporary risk".into(),
+            author: "maintainer".into(),
+            provenance: "local_cli".into(),
+            created_at_unix: 10,
+            expires_at_unix: 20,
+            finding_text: stored.0.map(Into::into),
+            finding_severity: stored.1,
+        };
+        evaluate_gate_with_waivers(
+            "snapshot-a",
+            GateDigests {
+                effective_config_digest: "config",
+                policy_digest: "policy",
+            },
+            &findings,
+            &policy,
+            true,
+            GateEvidence {
+                verification_runs: &[],
+                source_evidence: &evidence,
+                analyzer_reports: &[],
+            },
+            WaiverEvaluation {
+                records: std::slice::from_ref(&waiver),
+                evaluation_time_unix: 15,
+                same_wording,
+            },
+        )
+    }
+
+    const WAIVED: &str = "The retry loop never resets the delay, so a later request waits longest.";
+    const ANOTHER: &str = "The response body is logged with the access token still inside it.";
+
+    #[test]
+    fn a_waiver_does_not_hide_another_problem_at_its_place() {
+        let stored = (Some(WAIVED), Some(Severity::High));
+        let kept = gate_with_waiver(WAIVED, Severity::High, stored, Some(30));
+        assert_eq!(kept.status, GateStatus::Pass);
+        let other = gate_with_waiver(ANOTHER, Severity::High, stored, Some(30));
+        assert_eq!(other.status, GateStatus::Block);
+        assert!(!other
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("applied")));
+    }
+
+    #[test]
+    fn a_waiver_without_a_text_says_that_it_is_old() {
+        let stored = (None, Some(Severity::High));
+        let old = gate_with_waiver(ANOTHER, Severity::High, stored, Some(30));
+        assert_eq!(old.status, GateStatus::Pass);
+        assert!(old.reasons[0].contains("old waiver"), "{:?}", old.reasons);
+        let moved = gate_with_waiver(ANOTHER, Severity::Critical, stored, Some(30));
+        assert_eq!(moved.status, GateStatus::Block);
+        let nothing = gate_with_waiver(ANOTHER, Severity::High, (None, None), Some(30));
+        assert_eq!(nothing.status, GateStatus::Block);
+    }
+
+    #[test]
+    fn a_decision_recorded_before_the_wording_was_compared_replays_by_identity() {
+        let replayed = gate_with_waiver(ANOTHER, Severity::High, (None, None), None);
+        assert_eq!(replayed.status, GateStatus::Pass);
+        let inputs = replayed.replay_inputs.expect("inputs");
+        assert_eq!(inputs.waiver_same_wording, None);
+        let recorded = serde_json::to_value(&inputs).expect("serializable");
+        assert!(recorded.get("waiver_same_wording").is_none());
+        assert!(recorded["waivers"][0].get("finding_text").is_none());
+    }
+
     #[test]
     fn waiver_only_suppresses_matching_fingerprint_and_snapshot_until_expiry() {
         let policy = Policy {
@@ -2819,6 +2991,8 @@ mod tests {
             provenance: "local_cli".into(),
             created_at_unix: 10,
             expires_at_unix: 20,
+            finding_text: None,
+            finding_severity: None,
         };
         let active = evaluate_gate_with_waivers(
             "snapshot-a",
@@ -2837,6 +3011,7 @@ mod tests {
             WaiverEvaluation {
                 records: std::slice::from_ref(&waiver),
                 evaluation_time_unix: 15,
+                same_wording: None,
             },
         );
         assert_eq!(active.status, GateStatus::Pass);
@@ -2862,6 +3037,7 @@ mod tests {
             WaiverEvaluation {
                 records: std::slice::from_ref(&amended_waiver),
                 evaluation_time_unix: 15,
+                same_wording: None,
             },
         );
         assert_ne!(active.evidence_digest, amended.evidence_digest);
@@ -2883,6 +3059,7 @@ mod tests {
             WaiverEvaluation {
                 records: std::slice::from_ref(&waiver),
                 evaluation_time_unix: 20,
+                same_wording: None,
             },
         );
         assert_eq!(expired.status, GateStatus::Block);
@@ -2905,6 +3082,7 @@ mod tests {
             WaiverEvaluation {
                 records: std::slice::from_ref(&waiver),
                 evaluation_time_unix: 15,
+                same_wording: None,
             },
         );
         assert_eq!(other_snapshot.status, GateStatus::Block);
@@ -4392,6 +4570,38 @@ policy_profiles:
             .contains("sample_same_wording"));
     }
 
+    /// Decisions have their own limit, stricter than joining: a problem hidden
+    /// by another's dismissal is silent (#237).
+    #[test]
+    fn decision_same_wording_is_its_own_setting_with_30_by_default() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join(".vee.yaml");
+        let load = |review: &str| {
+            std::fs::write(&file, format!("version: 1\n{review}")).unwrap();
+            RepositoryConfig::load(&file)
+        };
+        let unset = load("").unwrap();
+        assert_eq!(
+            (
+                unset.review.decision_same_wording(),
+                unset.review.sample_same_wording()
+            ),
+            (30, 15)
+        );
+        assert!(!serde_json::to_string(&unset)
+            .unwrap()
+            .contains("decision_same_wording"));
+        let joined = load("review:\n  sample_same_wording: 50\n").unwrap();
+        assert_eq!(joined.review.decision_same_wording(), 30);
+        let set = load("review:\n  decision_same_wording: 0\n").unwrap();
+        assert_eq!(set.review.decision_same_wording(), 0);
+        let error = load("review:\n  decision_same_wording: 101\n").unwrap_err();
+        assert!(
+            error.contains("review.decision_same_wording must be a whole number from 0 to 100"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn sample_grouping_parses_and_defaults_to_location() {
         let directory = tempfile::tempdir().unwrap();
@@ -5352,6 +5562,17 @@ pub struct ReviewConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub sample_same_wording: Option<u8>,
+    /// The wording, in percent, a finding has to share with a dismissed or
+    /// waived one of its identity for that decision to count (#237);
+    /// [`DEFAULT_DECISION_SAME_WORDING`] when unset, 0 counts by identity
+    /// alone. Left out when unset, so existing configurations keep their
+    /// digest.
+    #[serde(
+        default,
+        deserialize_with = "decision_same_wording",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub decision_same_wording: Option<u8>,
     /// What reviewers receive of the change and around it (#164). Left out
     /// of the configuration when unset, so existing configurations keep
     /// their digest.
@@ -5369,16 +5590,36 @@ pub const DEFAULT_MAX_REFERENCE_BYTES: usize = 64 * 1024;
 fn sample_same_wording<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<u8>, D::Error> {
+    percent("review.sample_same_wording", deserializer)
+}
+
+fn decision_same_wording<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u8>, D::Error> {
+    percent("review.decision_same_wording", deserializer)
+}
+
+fn percent<'de, D: serde::Deserializer<'de>>(
+    setting: &str,
+    deserializer: D,
+) -> Result<Option<u8>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     match value.as_u64() {
         Some(percent @ 0..=100) => Ok(Some(percent as u8)),
         _ => Err(serde::de::Error::custom(format!(
-            "review.sample_same_wording must be a whole number from 0 to 100, not {value}"
+            "{setting} must be a whole number from 0 to 100, not {value}"
         ))),
     }
 }
 
 impl ReviewConfig {
+    /// The wording, in percent, a dismissal or waiver has to share with a
+    /// finding of its identity to count for it (#237).
+    pub fn decision_same_wording(&self) -> u8 {
+        self.decision_same_wording
+            .unwrap_or(DEFAULT_DECISION_SAME_WORDING)
+    }
+
     /// The wording in percent that joins two answers about one place.
     pub fn sample_same_wording(&self) -> u8 {
         self.sample_same_wording
@@ -5559,6 +5800,7 @@ impl Default for ReviewConfig {
             standards: Vec::new(),
             finding_grouping: None,
             sample_same_wording: None,
+            decision_same_wording: None,
             context: None,
         }
     }
@@ -6615,7 +6857,8 @@ impl RepositoryConfig {
     /// Replace every guarded setting with `trusted`'s and return the paths
     /// this configuration set differently: providers, verification
     /// profiles, MCP servers, the hosts and token variables of hosting,
-    /// work items and documentation, snapshot exploration, and each
+    /// work items and documentation, snapshot exploration, the two wording
+    /// limits, and each
     /// reviewer's web search and MCP servers.
     fn take_guarded_from(&mut self, trusted: &Self) -> Vec<String> {
         let mut untrusted = Vec::new();
@@ -6658,6 +6901,16 @@ impl RepositoryConfig {
             json_of(&trusted.review.exploration),
         );
         self.review.exploration = trusted.review.exploration.clone();
+        // What these hide is not for the change under review to say (#237).
+        let wording = |config: &Self| {
+            serde_json::json!({
+                "sample_same_wording": config.review.sample_same_wording,
+                "decision_same_wording": config.review.decision_same_wording,
+            })
+        };
+        differ("review", wording(self), wording(trusted));
+        self.review.sample_same_wording = trusted.review.sample_same_wording;
+        self.review.decision_same_wording = trusted.review.decision_same_wording;
         let hosting = |config: &Self| {
             serde_json::json!({
                 "host": config.hosting.host,

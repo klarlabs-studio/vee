@@ -223,6 +223,7 @@ pub fn evaluate_gate(
                 waiver_evaluation: vee_core::WaiverEvaluation {
                     records: &store.waivers_for_snapshot(&current.digest)?,
                     evaluation_time_unix: current_unix_time()?,
+                    same_wording: Some(config.review.decision_same_wording()),
                 },
                 reviewer_policies: &reviewer_policies,
             },

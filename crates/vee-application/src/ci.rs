@@ -908,6 +908,10 @@ pub(crate) fn publish(
         None => Default::default(),
     };
     apply_waivers(workspace, &review, &pull_request, &decisions)?;
+    let decision_same_wording = workspace
+        .effective_config(None)?
+        .review
+        .decision_same_wording();
     // The same complaint about code a person already judged opens no thread
     // again; the summary lists it instead (#169).
     let held_back = crate::held_back::held_back(
@@ -917,6 +921,7 @@ pub(crate) fn publish(
         &decisions.dismissals,
         earlier_record.as_ref(),
         &pull_request.head_oid,
+        decision_same_wording,
     );
     let since_last_review = crate::review_rounds::since_last_review(
         &review,
@@ -945,7 +950,8 @@ pub(crate) fn publish(
             .any(|item| item.finding.fingerprint == finding.fingerprint)
     })
     .collect();
-    let mut dismissed_fingerprints = decisions.dismissed_fingerprints();
+    let mut dismissed_fingerprints =
+        decisions.dismissed_fingerprints(&review.findings, decision_same_wording);
     dismissed_fingerprints.extend(
         held_back
             .iter()
@@ -1852,6 +1858,7 @@ fn apply_waivers(
             &mut *store,
             crate::operations::RecordedWaiver {
                 fingerprint: waiver.fingerprint.clone(),
+                finding: waiver.decided.clone(),
                 snapshot_id: review.snapshot_id.clone(),
                 reason: &waiver.reason,
                 author: &waiver.author,

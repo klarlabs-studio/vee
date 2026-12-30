@@ -55,6 +55,13 @@
           "default": "subject",
           "description": "How the findings of all reviewers are combined: subject (default) also merges findings in one file and category whose wording names the same subject (ADR 0080); fingerprint merges identical findings only; meaning also merges findings that restate one defect nearby (ADR 0064)."
         },
+        "decision_same_wording": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100,
+          "default": 30,
+          "description": "The wording, in percent, a finding has to share with a dismissed or waived one of the same identity for that decision to count (#237). Below it the finding is reported; 0 counts by identity alone. Waivers on analyzer findings always count by identity, and an older decision that knows only the severity counts for that severity."
+        },
         "sample_same_wording": {
           "type": "integer",
           "minimum": 0,

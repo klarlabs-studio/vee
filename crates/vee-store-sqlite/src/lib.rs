@@ -38,7 +38,7 @@ fn validate_snapshot_manifest(snapshot_id: &str, manifest_json: &str) -> Result<
     Ok(())
 }
 
-const STORAGE_SCHEMA_VERSION: u32 = 16;
+const STORAGE_SCHEMA_VERSION: u32 = 17;
 
 /// The store holds the text of reviews, so only its owner may read it: a new
 /// one is created that way, and one from before is changed, with SQLite's
@@ -676,6 +676,66 @@ fn migrate_storage(connection: &mut rusqlite::Connection) -> Result<(), String> 
             .execute_batch("PRAGMA foreign_keys=ON")
             .map_err(|error| error.to_string())?;
         rebuilt?;
+    }
+    if version < 17 {
+        // What a waived finding said, so that the waiver counts for it only
+        // (#237). Waivers from before stay without.
+        let tx = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|error| error.to_string())?;
+        // As schema 1 made it, for a store that never had it.
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS waivers (id TEXT PRIMARY KEY, finding_fingerprint TEXT NOT NULL, snapshot_id TEXT NOT NULL, reason TEXT NOT NULL, author TEXT NOT NULL, provenance TEXT NOT NULL, created_at_unix INTEGER NOT NULL, expires_at_unix INTEGER NOT NULL);
+             CREATE INDEX IF NOT EXISTS idx_waivers_snapshot ON waivers(snapshot_id,expires_at_unix);",
+        )
+        .map_err(|error| error.to_string())?;
+        for column in ["finding_text", "finding_severity"] {
+            let there: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM pragma_table_info('waivers') WHERE name=?1)",
+                    [column],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            if !there {
+                tx.execute_batch(&format!("ALTER TABLE waivers ADD COLUMN {column} TEXT"))
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        let saved: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('finding_occurrences'))",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        // A local waiver was made on a saved review of its snapshot, which
+        // says what was waived; one from a pull request was made on the
+        // host's thread. Where none does, or they disagree, the waiver stays
+        // without that, and its finding is reported again.
+        let columns: &[(&str, &str)] = if saved {
+            &[
+                ("finding_text", "$.rationale"),
+                ("finding_severity", "$.severity"),
+            ]
+        } else {
+            &[]
+        };
+        for (column, field) in columns {
+            // One value among the reviews of that snapshot before the waiver,
+            // or none: a person can waive an earlier review's finding, so the
+            // latest one does not say which text was meant.
+            tx.execute(
+                &format!(
+                    "UPDATE waivers SET {column}=(SELECT CASE WHEN COUNT(DISTINCT json_extract(o.finding_json,?1))=1 THEN MIN(json_extract(o.finding_json,?1)) END FROM finding_occurrences o WHERE o.snapshot_id=waivers.snapshot_id AND json_extract(o.finding_json,'$.fingerprint')=waivers.finding_fingerprint AND CAST(strftime('%s',o.observed_at) AS INTEGER)<=waivers.created_at_unix) WHERE {column} IS NULL AND provenance='local_cli'"
+                ),
+                [field],
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        tx.pragma_update(None, "user_version", 17u32)
+            .map_err(|error| error.to_string())?;
+        tx.commit().map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -1351,7 +1411,7 @@ impl GateRepository for ReviewStore {
         }
         self.connection
             .execute(
-                "INSERT INTO waivers(id,finding_fingerprint,snapshot_id,reason,author,provenance,created_at_unix,expires_at_unix) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                "INSERT INTO waivers(id,finding_fingerprint,snapshot_id,reason,author,provenance,created_at_unix,expires_at_unix,finding_text,finding_severity) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
                 rusqlite::params![
                     waiver.id,
                     waiver.finding_fingerprint,
@@ -1361,6 +1421,8 @@ impl GateRepository for ReviewStore {
                     waiver.provenance,
                     waiver.created_at_unix,
                     waiver.expires_at_unix,
+                    waiver.finding_text,
+                    waiver.finding_severity.map(severity_name),
                 ],
             )
             .map_err(|error| error.to_string())?;
@@ -1369,7 +1431,7 @@ impl GateRepository for ReviewStore {
 
     fn waivers_for_snapshot(&self, snapshot_id: &str) -> Result<Vec<Waiver>, String> {
         let mut statement = self.connection.prepare(
-            "SELECT id,finding_fingerprint,snapshot_id,reason,author,provenance,created_at_unix,expires_at_unix FROM waivers WHERE snapshot_id=?1 ORDER BY id",
+            "SELECT id,finding_fingerprint,snapshot_id,reason,author,provenance,created_at_unix,expires_at_unix,finding_text,finding_severity FROM waivers WHERE snapshot_id=?1 ORDER BY id",
         ).map_err(|error| error.to_string())?;
         let rows = statement
             .query_map([snapshot_id], |row| {
@@ -1383,6 +1445,11 @@ impl GateRepository for ReviewStore {
                     provenance: row.get(5)?,
                     created_at_unix: row.get(6)?,
                     expires_at_unix: row.get(7)?,
+                    finding_text: row.get(8)?,
+                    finding_severity: row
+                        .get::<_, Option<String>>(9)?
+                        .as_deref()
+                        .and_then(named_severity),
                 })
             })
             .map_err(|error| error.to_string())?;
@@ -2161,6 +2228,19 @@ fn severity_name(severity: Severity) -> &'static str {
         Severity::Low => "low",
         Severity::Info => "info",
     }
+}
+
+/// The severity [`severity_name`] wrote; an unknown name is no severity.
+fn named_severity(name: &str) -> Option<Severity> {
+    [
+        Severity::Critical,
+        Severity::High,
+        Severity::Medium,
+        Severity::Low,
+        Severity::Info,
+    ]
+    .into_iter()
+    .find(|severity| severity_name(*severity) == name)
 }
 
 fn finding_record_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<FindingRecord> {
@@ -3238,6 +3318,146 @@ mod tests {
         assert_eq!((mode(&target), mode(&folder)), (0o644, 0o755));
     }
 
+    /// Waivers from before their finding's text was stored stay, and say so by
+    /// having none.
+    #[test]
+    fn a_waiver_from_before_schema_17_is_read_without_a_text() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("vee.sqlite");
+        drop(ReviewStore::open(&path).unwrap());
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch(
+            "ALTER TABLE waivers DROP COLUMN finding_text;
+             ALTER TABLE waivers DROP COLUMN finding_severity;
+             INSERT INTO waivers VALUES('waiver_old','sha256:f','snap','accepted','maintainer','local_cli',10,20);
+             PRAGMA user_version=16;",
+        )
+        .unwrap();
+        drop(old);
+
+        let store = ReviewStore::open(&path).unwrap();
+        let waivers = store.waivers_for_snapshot("snap").unwrap();
+        assert_eq!(waivers.len(), 1);
+        assert_eq!(
+            (&waivers[0].finding_text, waivers[0].finding_severity),
+            (&None, None)
+        );
+        assert!(directory.path().join("vee.sqlite.v16.bak").exists());
+    }
+
+    /// A waiver is made on a saved review, so what it waived is still there:
+    /// the text of the last review of that snapshot before the waiver, not of
+    /// a later one that found something else at the same place.
+    #[test]
+    fn the_upgrade_gives_an_old_waiver_the_text_of_the_review_it_was_made_on() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("vee.sqlite");
+        let mut store = ReviewStore::open(&path).unwrap();
+        let mut item = finding("id-one", Severity::High, Some(95));
+        for (review, snapshot, text) in [
+            ("rev-1", "snap-1", "the waived problem"),
+            ("rev-2", "snap-1", "another problem"),
+            ("rev-3", "snap-2", "a third problem"),
+        ] {
+            item.rationale = text.into();
+            store
+                .save_review(review, snapshot, "cfg", "block", "{}", &[item.clone()])
+                .unwrap();
+        }
+        drop(store);
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch(&format!(
+            "UPDATE finding_occurrences SET observed_at='1970-01-01 00:00:05' WHERE review_id='rev-1';
+             UPDATE finding_occurrences SET observed_at='1970-01-01 00:00:15' WHERE review_id='rev-2';
+             UPDATE finding_occurrences SET observed_at='1970-01-01 00:00:05' WHERE review_id='rev-3';
+             ALTER TABLE waivers DROP COLUMN finding_text;
+             ALTER TABLE waivers DROP COLUMN finding_severity;
+             INSERT INTO waivers VALUES('waiver_old','{}','snap-1','accepted','maintainer','local_cli',10,20);
+             PRAGMA user_version=16;",
+            item.fingerprint
+        ))
+        .unwrap();
+        drop(old);
+
+        let store = ReviewStore::open(&path).unwrap();
+        let waivers = store.waivers_for_snapshot("snap-1").unwrap();
+        assert_eq!(
+            waivers[0].finding_text.as_deref(),
+            Some("the waived problem")
+        );
+        assert_eq!(waivers[0].finding_severity, Some(Severity::High));
+    }
+
+    /// A waiver from a pull request was made on the host's thread; a review
+    /// saved here may have found something else at that place.
+    #[test]
+    fn the_upgrade_gives_a_pull_request_waiver_no_local_text() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("vee.sqlite");
+        let mut store = ReviewStore::open(&path).unwrap();
+        let mut item = finding("id-one", Severity::High, Some(95));
+        item.rationale = "a problem only seen here".into();
+        store
+            .save_review("rev-1", "snap-1", "cfg", "block", "{}", &[item.clone()])
+            .unwrap();
+        drop(store);
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch(&format!(
+            "UPDATE finding_occurrences SET observed_at='1970-01-01 00:00:05';
+             ALTER TABLE waivers DROP COLUMN finding_text;
+             ALTER TABLE waivers DROP COLUMN finding_severity;
+             INSERT INTO waivers VALUES('waiver_pr','{}','snap-1','accepted','alice','pull_request_command',10,20);
+             PRAGMA user_version=16;",
+            item.fingerprint
+        ))
+        .unwrap();
+        drop(old);
+
+        let store = ReviewStore::open(&path).unwrap();
+        let waivers = store.waivers_for_snapshot("snap-1").unwrap();
+        assert_eq!(
+            (&waivers[0].finding_text, waivers[0].finding_severity),
+            (&None, None)
+        );
+    }
+
+    /// A person can waive an earlier review's finding after a later review
+    /// of the same snapshot. Where the reviews disagree, nothing says which
+    /// text was waived, so none is taken; what they agree on is.
+    #[test]
+    fn the_upgrade_takes_no_text_where_the_reviews_of_a_snapshot_disagree() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("vee.sqlite");
+        let mut store = ReviewStore::open(&path).unwrap();
+        let mut item = finding("id-one", Severity::High, Some(95));
+        for (review, text) in [
+            ("rev-1", "the waived problem"),
+            ("rev-2", "another problem"),
+        ] {
+            item.rationale = text.into();
+            store
+                .save_review(review, "snap-1", "cfg", "block", "{}", &[item.clone()])
+                .unwrap();
+        }
+        drop(store);
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch(&format!(
+            "UPDATE finding_occurrences SET observed_at='1970-01-01 00:00:05';
+             ALTER TABLE waivers DROP COLUMN finding_text;
+             ALTER TABLE waivers DROP COLUMN finding_severity;
+             INSERT INTO waivers VALUES('waiver_old','{}','snap-1','accepted','maintainer','local_cli',10,20);
+             PRAGMA user_version=16;",
+            item.fingerprint
+        ))
+        .unwrap();
+        drop(old);
+
+        let store = ReviewStore::open(&path).unwrap();
+        let waivers = store.waivers_for_snapshot("snap-1").unwrap();
+        assert_eq!(waivers[0].finding_text, None);
+        assert_eq!(waivers[0].finding_severity, Some(Severity::High));
+    }
+
     /// An older Vee refuses an upgraded store, so the upgrade leaves a copy
     /// from before it.
     #[test]
@@ -3740,7 +3960,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .unwrap();
         assert_eq!(
-            version, 16,
+            version, STORAGE_SCHEMA_VERSION,
             "an older Vee refuses a store newer than it knows"
         );
     }
@@ -3850,6 +4070,8 @@ mod tests {
             provenance: "local_cli".into(),
             created_at_unix: 10,
             expires_at_unix: 20,
+            finding_text: Some("unsafe operation".into()),
+            finding_severity: Some(Severity::High),
         };
         store.create_waiver(&waiver).unwrap();
         assert_eq!(store.waivers_for_snapshot("snap-1").unwrap(), vec![waiver]);

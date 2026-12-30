@@ -225,6 +225,8 @@ fn waiver() -> Waiver {
         provenance: "local_cli".into(),
         created_at_unix: 1_795_348_631,
         expires_at_unix: 1_795_953_431,
+        finding_text: None,
+        finding_severity: None,
     }
 }
 
