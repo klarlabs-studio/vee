@@ -10,10 +10,10 @@ pub mod sampling;
 pub use lifecycle::{ActorName, FindingStatusChange, Reason, RuleApprovalStatus};
 pub use packs::{PackReference, PolicyPack};
 pub use sampling::{
-    decision_covers, group_findings, group_restatements, merge_sampled_findings,
-    merge_sampled_findings_by, separate_problems, DecidedFinding, DecisionMatch, FindingGrouping,
-    SampleAgreement, SampleGrouping, SampledFindings, ADDITIONAL_RATIONALE,
-    DEFAULT_DECISION_SAME_WORDING, DEFAULT_SAMPLE_SAME_WORDING,
+    decision_covers, decision_covers_shown, group_findings, group_restatements,
+    merge_sampled_findings, merge_sampled_findings_by, separate_problems, DecidedFinding,
+    DecisionMatch, FindingGrouping, SampleAgreement, SampleGrouping, SampledFindings,
+    ADDITIONAL_RATIONALE, DEFAULT_DECISION_SAME_WORDING, DEFAULT_SAMPLE_SAME_WORDING,
 };
 
 pub const SCHEMA_VERSION: u32 = 1;

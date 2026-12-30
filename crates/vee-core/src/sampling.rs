@@ -277,6 +277,20 @@ pub enum DecisionMatch {
 /// so the problem reported there later can be another one (#237). `None`
 /// means the finding is reported again: repeating a report costs less than
 /// hiding a problem.
+/// Whether a decision still concerns what a thread now shows. A thread that
+/// shows no finding any more shows no other one.
+pub fn decision_covers_shown(
+    decided: &DecidedFinding,
+    shown: &DecidedFinding,
+    percent: u8,
+) -> bool {
+    match (&decided.text, decided.severity, &shown.text, shown.severity) {
+        (Some(decided), _, Some(shown), _) => texts_share_wording(decided, shown, percent),
+        (None, Some(decided), _, Some(shown)) => decided == shown,
+        _ => true,
+    }
+}
+
 pub fn decision_covers(
     decided: &DecidedFinding,
     finding: &Finding,

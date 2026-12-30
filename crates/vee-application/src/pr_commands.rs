@@ -13,7 +13,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
-use vee_core::{decision_covers, DecidedFinding, Finding, Severity};
+use vee_core::{decision_covers, decision_covers_shown, DecidedFinding, Finding, Severity};
 use vee_hosting::{
     ConversationComment, ConversationKind, PullRequestConversationProvider, PullRequestRef,
     ReplyTarget, RepositoryPermission,
@@ -1108,7 +1108,14 @@ pub fn handle(
         Command::Help => unreachable!("answered above"),
         Command::Status => {
             let decisions = pull_request_decisions(&comments, &event.actor_login, &mut authorizer)?;
-            let text = status_text(&threads, &decisions);
+            let text = status_text(
+                &threads,
+                &decisions,
+                workspace
+                    .effective_config(None)?
+                    .review
+                    .decision_same_wording(),
+            );
             let mut done = outcome(Some(&command), "done", "posted the status");
             done.reply_id = Some(reply(host, &pull_request, &comment, &text)?);
             Ok(done)
@@ -1507,7 +1514,24 @@ fn refuse(
     Ok(refused)
 }
 
-fn status_text(threads: &[FindingThread], decisions: &PullRequestDecisions) -> String {
+fn status_text(
+    threads: &[FindingThread],
+    decisions: &PullRequestDecisions,
+    same_wording: u8,
+) -> String {
+    // A decision is named by its thread's finding, which may by now be
+    // another one at that place (#237).
+    let shown_elsewise = |fingerprint: &str, decided: &DecidedFinding| {
+        let other = threads.iter().any(|thread| {
+            thread.fingerprint == fingerprint
+                && !decision_covers_shown(decided, &posted_finding(&thread.body), same_wording)
+        });
+        if other {
+            " The thread now shows another finding, which this decision does not cover."
+        } else {
+            ""
+        }
+    };
     let mut text = String::from("**Vee status**\n\n");
     if threads.is_empty() {
         text.push_str("Vee has no finding threads on this pull request.\n");
@@ -1534,20 +1558,22 @@ fn status_text(threads: &[FindingThread], decisions: &PullRequestDecisions) -> S
     }
     for waiver in &decisions.waivers {
         text.push_str(&format!(
-            "\nWaived: `{}` on `{}` by {} until Unix time {}.{}",
+            "\nWaived: `{}` on `{}` by {} until Unix time {}.{}{}",
             waiver.finding_id,
             short(&waiver.head_oid),
             waiver.author,
             waiver.expires_at_unix,
-            age_of(&waiver.decided)
+            age_of(&waiver.decided),
+            shown_elsewise(&waiver.fingerprint, &waiver.decided)
         ));
     }
     for dismissal in &decisions.dismissals {
         text.push_str(&format!(
-            "\nDismissed: `{}` by {}.{}",
+            "\nDismissed: `{}` by {}.{}{}",
             dismissal.finding_id,
             dismissal.author,
-            age_of(&dismissal.decided)
+            age_of(&dismissal.decided),
+            shown_elsewise(&dismissal.fingerprint, &dismissal.decided)
         ));
     }
     text
@@ -2793,6 +2819,38 @@ mod tests {
         for unchanged in [Some("2026-11-25T11:00:00Z"), None] {
             assert!(!rewritten_since(&thread(unchanged), COMMANDED));
         }
+    }
+
+    #[test]
+    fn status_says_when_a_thread_shows_a_finding_the_dismissal_does_not_cover() {
+        let decisions = |text: &str| PullRequestDecisions {
+            dismissals: vec![PullRequestDismissal {
+                fingerprint: "sha256:f1".into(),
+                finding_id: "F1".into(),
+                author: "alice".into(),
+                reason: "fine".into(),
+                head_oid: None,
+                decided: DecidedFinding {
+                    text: Some(text.into()),
+                    severity: Some(Severity::Medium),
+                },
+            }],
+            ..Default::default()
+        };
+        let threads = [thread_changed_at(POSTED, None)];
+        let note = "which this decision does not cover";
+        let same = status_text(
+            &threads,
+            &decisions("The delay of the retry loop is never reset."),
+            30,
+        );
+        assert!(!same.contains(note), "{same}");
+        let other = status_text(
+            &threads,
+            &decisions("The access token is written to the log."),
+            30,
+        );
+        assert!(other.contains(note), "{other}");
     }
 
     /// A finding's text is a model's; in the hidden marker it ends nothing.
