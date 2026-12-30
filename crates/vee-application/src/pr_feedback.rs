@@ -549,7 +549,7 @@ mod tests {
             author_is_bot: author == "vee-bot",
             body: body.into(),
             created_at: "2026-11-26T10:00:00Z".into(),
-            updated_at: None,
+            text_changed_at: None,
             in_reply_to: reply_to.map(str::to_owned),
             path: review.then(|| "src/lib.rs".into()),
             line: review.then_some(1),
@@ -973,7 +973,7 @@ mod tests {
             fingerprint: "sha256:x".into(),
             path: None,
             line: None,
-            updated_at: None,
+            text_changed_at: None,
             body: "**High · error-handling** (confidence: 90%)\n\nwhy\n\nVee finding `F1` · snapshot `s1`".into(),
         };
         assert_eq!(thread_category(&thread).as_deref(), Some("error-handling"));

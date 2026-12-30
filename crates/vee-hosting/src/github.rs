@@ -1444,6 +1444,50 @@ impl GitHubAdapter {
         Ok(closed)
     }
 
+    /// GitHub's `updated_at` moves without an edit; `lastEditedAt` does not.
+    /// Only a comment that moved since it was written is asked about. Where
+    /// the answer does not come, `updated_at` stays: it is no earlier, so
+    /// nothing passes for unchanged that was edited.
+    fn date_text_changes(
+        &self,
+        review: &[serde_json::Value],
+        comments: &mut [ConversationComment],
+    ) {
+        let moved: Vec<&str> = review
+            .iter()
+            .filter(|value| value.get("updated_at") != value.get("created_at"))
+            .filter_map(|value| value.get("node_id")?.as_str())
+            .collect();
+        for ids in moved.chunks(100) {
+            let query = "query($ids:[ID!]!){nodes(ids:$ids){... on PullRequestReviewComment{databaseId lastEditedAt}}}";
+            let Ok(data) = self.graphql(query, serde_json::json!({ "ids": ids })) else {
+                return;
+            };
+            let Some(nodes) = data
+                .pointer("/data/nodes")
+                .and_then(|nodes| nodes.as_array())
+            else {
+                return;
+            };
+            for node in nodes {
+                let Some(id) = node.get("databaseId").and_then(|id| id.as_u64()) else {
+                    continue;
+                };
+                let id = id.to_string();
+                if let Some(comment) = comments
+                    .iter_mut()
+                    .find(|comment| comment.kind == ConversationKind::Review && comment.id == id)
+                {
+                    comment.text_changed_at = Some(
+                        node.get("lastEditedAt")
+                            .and_then(|at| at.as_str())
+                            .map_or_else(|| comment.created_at.clone(), str::to_owned),
+                    );
+                }
+            }
+        }
+    }
+
     fn comment_pages(
         &self,
         reference: &PullRequestRef,
@@ -1486,7 +1530,7 @@ fn github_comment(
         author_is_bot: user.get("type").and_then(serde_json::Value::as_str) == Some("Bot"),
         body: text("body").unwrap_or_default().to_owned(),
         created_at: text("created_at")?.to_owned(),
-        updated_at: text("updated_at").map(str::to_owned),
+        text_changed_at: text("updated_at").map(str::to_owned),
         in_reply_to: value
             .get("in_reply_to_id")
             .and_then(serde_json::Value::as_u64)
@@ -1522,7 +1566,7 @@ impl PullRequestConversationProvider for GitHubAdapter {
             &format!("/pulls/{}/comments", pull_request.number),
             &mut review,
         )?;
-        let comments = conversation
+        let mut comments = conversation
             .iter()
             .map(|value| github_comment(value, ConversationKind::Conversation))
             .chain(
@@ -1536,6 +1580,7 @@ impl PullRequestConversationProvider for GitHubAdapter {
                     "a GitHub comment lacks its ID, author or time".into(),
                 )
             })?;
+        self.date_text_changes(&review, &mut comments);
         Ok(comments)
     }
 
@@ -3709,8 +3754,10 @@ mod tests {
             (
                 200,
                 vec![],
-                r#"[{"id":2,"user":{"login":"vee[bot]","type":"Bot"},"body":"finding","created_at":"2026-11-25T11:00:00Z","path":"src/a.rs","line":3},{"id":3,"in_reply_to_id":2,"user":{"login":"bob","type":"User"},"body":"@vee dismiss nope","created_at":"2026-11-25T12:01:00Z","path":"src/a.rs","line":null,"original_line":3}]"#.into(),
+                r#"[{"id":2,"node_id":"PRRC_2","user":{"login":"vee[bot]","type":"Bot"},"body":"finding","created_at":"2026-11-25T11:00:00Z","updated_at":"2026-11-25T13:00:00Z","path":"src/a.rs","line":3},{"id":3,"in_reply_to_id":2,"user":{"login":"bob","type":"User"},"body":"@vee dismiss nope","created_at":"2026-11-25T12:01:00Z","updated_at":"2026-11-25T12:01:00Z","path":"src/a.rs","line":null,"original_line":3}]"#.into(),
             ),
+            // Comment 2 moved; its text never did.
+            (200, vec![], r#"{"data":{"nodes":[{"databaseId":2,"lastEditedAt":null}]}}"#.into()),
             (200, vec![], r#"{"permission":"write","role_name":"maintain"}"#.into()),
             (404, vec![], r#"{"message":"Not Found"}"#.into()),
             (
@@ -3730,6 +3777,11 @@ mod tests {
         assert_eq!(comments[0].kind, ConversationKind::Conversation);
         assert!(comments[1].author_is_bot && !comments[0].author_is_bot);
         assert_eq!(comments[2].in_reply_to.as_deref(), Some("2"));
+        assert_eq!(
+            comments[1].text_changed_at.as_deref(),
+            Some("2026-11-25T11:00:00Z"),
+            "a resolved or moved comment whose text stayed is unchanged"
+        );
         assert_eq!(
             comments[2].line,
             Some(3),
@@ -3776,21 +3828,31 @@ mod tests {
             requests[1]
         );
         assert!(
-            requests[2].starts_with("GET /api/v3/repos/octo/repo/collaborators/carol/permission"),
+            requests[2].starts_with("POST /api/graphql"),
             "{}",
             requests[2]
         );
         assert!(
-            requests[4].starts_with("GET /api/v3/repos/octo/repo/pulls/9 "),
-            "{}",
-            requests[4]
+            requests[2].contains(r#""ids":["PRRC_2"]"#),
+            "only the comment that moved is asked about: {}",
+            requests[2]
         );
         assert!(
-            requests[5].starts_with("POST /api/v3/repos/octo/repo/pulls/9/comments/2/replies"),
+            requests[3].starts_with("GET /api/v3/repos/octo/repo/collaborators/carol/permission"),
+            "{}",
+            requests[3]
+        );
+        assert!(
+            requests[5].starts_with("GET /api/v3/repos/octo/repo/pulls/9 "),
             "{}",
             requests[5]
         );
-        assert_eq!(requests.len(), 6);
+        assert!(
+            requests[6].starts_with("POST /api/v3/repos/octo/repo/pulls/9/comments/2/replies"),
+            "{}",
+            requests[6]
+        );
+        assert_eq!(requests.len(), 7);
     }
 
     #[test]

@@ -208,7 +208,7 @@ pub struct FindingThread {
     pub path: Option<String>,
     pub line: Option<u64>,
     pub body: String,
-    pub updated_at: Option<String>,
+    pub text_changed_at: Option<String>,
 }
 
 fn is_actor(comment: &ConversationComment, actor_login: &str) -> bool {
@@ -233,11 +233,25 @@ pub fn finding_threads(comments: &[ConversationComment], actor_login: &str) -> V
                 path: comment.path.clone(),
                 line: comment.line,
                 body: comment.body.clone(),
-                updated_at: comment.updated_at.clone(),
+                text_changed_at: comment.text_changed_at.clone(),
             })
         })
         .collect()
 }
+
+/// Vee rewrote the thread after the person gave their command: it may now say
+/// something they never saw, so the command is not about it.
+fn rewritten_since(thread: &FindingThread, given_at: &str) -> bool {
+    matches!(
+        (
+            thread.text_changed_at.as_deref().and_then(unix_time),
+            unix_time(given_at),
+        ),
+        (Some(changed), Some(given)) if changed > given
+    )
+}
+
+const REWRITTEN: &str = "Vee rewrote this thread after your command, so it may no longer show the finding you meant. Read it and give the command again.";
 
 /// What a finding thread says of its finding: the severity in its first line
 /// and the text above Vee's trailer. A thread Vee has closed says neither.
@@ -277,7 +291,7 @@ fn decided_finding(acknowledgement: &Acknowledgement, thread: &FindingThread) ->
         };
     }
     let unchanged = thread
-        .updated_at
+        .text_changed_at
         .as_deref()
         .and_then(unix_time)
         .is_some_and(|changed| changed <= acknowledgement.created_at_unix);
@@ -798,7 +812,7 @@ pub fn detect_comment(env: &dyn Fn(&str) -> Option<String>) -> Result<Option<Com
         author_is_bot: text("/user/type") == Some("Bot"),
         body: text("/body").unwrap_or_default().to_owned(),
         created_at: text("/created_at").unwrap_or_default().to_owned(),
-        updated_at: text("/updated_at").map(str::to_owned),
+        text_changed_at: text("/updated_at").map(str::to_owned),
         in_reply_to: raw
             .get("in_reply_to_id")
             .and_then(serde_json::Value::as_u64)
@@ -909,7 +923,7 @@ fn detect_gitlab_comment(set: &dyn Fn(&str) -> Option<String>) -> Result<Option<
             author_is_bot: false,
             body: String::new(),
             created_at: String::new(),
-            updated_at: None,
+            text_changed_at: None,
             in_reply_to: None,
             path: None,
             line: None,
@@ -1144,6 +1158,9 @@ pub fn handle(
                     &no_target(&command),
                 );
             };
+            if rewritten_since(&thread, &comment.created_at) {
+                return refuse(host, &pull_request, &comment, &command, REWRITTEN);
+            }
             // The thread as the person saw it when they gave the command.
             let posted = posted_finding(&thread.body);
             let acknowledgement = Acknowledgement {
@@ -1200,6 +1217,9 @@ pub fn handle(
                 return refuse(host, &pull_request, &comment, &command, &capitalized(&why));
             }
             let created_at_unix = crate::current_unix_time().map_err(anyhow::Error::msg)?;
+            if rewritten_since(&thread, &comment.created_at) {
+                return refuse(host, &pull_request, &comment, &command, REWRITTEN);
+            }
             let posted = posted_finding(&thread.body);
             let acknowledgement = Acknowledgement {
                 command_id: comment.id.clone(),
@@ -1297,6 +1317,9 @@ pub fn handle(
                 );
             };
             let decisions = pull_request_decisions(&comments, &event.actor_login, &mut authorizer)?;
+            // Before the settings are read: the published review was made
+            // with the head's.
+            check_out_head(root, &event.provider, event.number, &origin.head_oid)?;
             let found = crate::ci::summary_record(&comments, &event.actor_login)
                 .map(|record| record.findings)
                 .unwrap_or_default();
@@ -1330,7 +1353,6 @@ pub fn handle(
                     "Vee has no open findings on this pull request to fix.",
                 );
             }
-            check_out_head(root, &event.provider, event.number, &origin.head_oid)?;
             let reply_to = match comment.kind {
                 ConversationKind::Review => ReplyTarget::Thread {
                     comment_id: comment
@@ -2673,7 +2695,7 @@ mod tests {
             author_is_bot: author.ends_with("[bot]"),
             body: body.into(),
             created_at: created_at.into(),
-            updated_at: None,
+            text_changed_at: None,
             in_reply_to: Some("100".into()),
             path: Some("src/billing.rs".into()),
             line: Some(41),
@@ -2715,7 +2737,7 @@ mod tests {
 
     const POSTED: &str = "**Medium · correctness** (confidence: 80%)\n\nThe retry loop never resets its delay.\n\nSources: <https://example.com/a>\n\nHistory here: 1 of 2.\n\nVee finding `F1` · snapshot `s1`";
 
-    fn thread_changed_at(body: &str, updated_at: Option<&str>) -> FindingThread {
+    fn thread_changed_at(body: &str, changed_at: Option<&str>) -> FindingThread {
         FindingThread {
             comment_id: "1".into(),
             finding_id: "F1".into(),
@@ -2723,7 +2745,7 @@ mod tests {
             path: None,
             line: None,
             body: body.into(),
-            updated_at: updated_at.map(str::to_owned),
+            text_changed_at: changed_at.map(str::to_owned),
         }
     }
 
@@ -2749,6 +2771,18 @@ mod tests {
         }
         let closed = "**Resolved finding**\n\nVee no longer reports this finding.";
         assert_eq!(posted_finding(closed), DecidedFinding::default());
+    }
+
+    #[test]
+    fn a_command_on_a_thread_rewritten_since_is_not_taken() {
+        let thread = |changed_at| thread_changed_at(POSTED, changed_at);
+        assert!(rewritten_since(
+            &thread(Some("2026-11-25T12:00:01Z")),
+            COMMANDED
+        ));
+        for unchanged in [Some(COMMANDED), Some("2026-11-25T11:00:00Z"), None] {
+            assert!(!rewritten_since(&thread(unchanged), COMMANDED));
+        }
     }
 
     /// A finding's text is a model's; in the hidden marker it ends nothing.
