@@ -73,7 +73,7 @@ In the same data, nearness did not separate restatements from distinct defects: 
 - A decision whose finding cannot be read hides nothing: the finding is reported again. Where only the severity is known, it counts for the same identity and severity and is named old.
 - Waivers on analyzer findings stay matched by identity. They are a tool's rule at a line, not a model's wording.
 - A gate decision records the limit it used. A decision recorded before replays by identity, as it was made.
-- **Price:** many old dismissals on open pull requests come back once. A finding worded very differently in a later review comes back too.
+- **Price:** most old dismissals on open pull requests come back once. A finding worded very differently in a later review comes back too.
 
 ## Consequences
 

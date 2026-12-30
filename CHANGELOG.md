@@ -8,7 +8,7 @@ change configuration and output contracts.
 
 ### Moving to this version
 
-- **Many old dismissals come back once.** A dismissal or waiver now counts only for the finding it was made about. For one given before this version, Vee can read what was decided only from its own thread, and only if that thread was not changed since. Vee changes a thread whenever it stops showing a finding or shows another one there, so many old dismissals on open pull requests cannot be read, and their findings are reported again. Dismiss them once more where the reason still holds.
+- **Most old dismissals come back once.** A dismissal or waiver now counts only for the finding it was made about. For one given before this version, Vee can read what was decided only from its own thread, and only if that thread was not changed since. Vee changes a thread whenever it stops showing a finding or shows another one there, so most old dismissals on open pull requests cannot be read, and their findings are reported again. Dismiss them once more where the reason still holds.
 - The review store moves to schema 17. A copy from before the upgrade is kept beside it, for the older version.
 
 ### Fixes

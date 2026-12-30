@@ -272,11 +272,6 @@ pub enum DecisionMatch {
     Old,
 }
 
-/// Whether a decision made about one finding counts for another of the same
-/// identity, which the caller has already matched. The identity is the place,
-/// so the problem reported there later can be another one (#237). `None`
-/// means the finding is reported again: repeating a report costs less than
-/// hiding a problem.
 /// Whether a decision still concerns what a thread now shows. A thread that
 /// shows no finding any more shows no other one.
 pub fn decision_covers_shown(
@@ -291,6 +286,11 @@ pub fn decision_covers_shown(
     }
 }
 
+/// Whether a decision made about one finding counts for another of the same
+/// identity, which the caller has already matched. The identity is the place,
+/// so the problem reported there later can be another one (#237). `None`
+/// means the finding is reported again: repeating a report costs less than
+/// hiding a problem.
 pub fn decision_covers(
     decided: &DecidedFinding,
     finding: &Finding,
