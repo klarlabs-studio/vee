@@ -34,6 +34,10 @@ const DIFFERENT_MEANING: f64 = 0.15;
 /// 2 of 14 between 15 and 20%.
 pub const DEFAULT_SAMPLE_SAME_WORDING: u8 = 15;
 
+/// The wording a finding has to share with a decided one by default (#237):
+/// hiding another problem is silent, so it asks for more than joining does.
+pub const DEFAULT_DECISION_SAME_WORDING: u8 = 30;
+
 /// What stands between the text of a finding and the further texts joined with
 /// it. Wording is compared without them.
 pub const ADDITIONAL_RATIONALE: &str = "\n\nAdditional reviewer rationale: ";

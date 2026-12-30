@@ -13,7 +13,7 @@ pub use sampling::{
     decision_covers, group_findings, group_restatements, merge_sampled_findings,
     merge_sampled_findings_by, separate_problems, DecidedFinding, DecisionMatch, FindingGrouping,
     SampleAgreement, SampleGrouping, SampledFindings, ADDITIONAL_RATIONALE,
-    DEFAULT_SAMPLE_SAME_WORDING,
+    DEFAULT_DECISION_SAME_WORDING, DEFAULT_SAMPLE_SAME_WORDING,
 };
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -4539,6 +4539,38 @@ policy_profiles:
             .contains("sample_same_wording"));
     }
 
+    /// Decisions have their own limit, stricter than joining: a problem hidden
+    /// by another's dismissal is silent (#237).
+    #[test]
+    fn decision_same_wording_is_its_own_setting_with_30_by_default() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join(".vee.yaml");
+        let load = |review: &str| {
+            std::fs::write(&file, format!("version: 1\n{review}")).unwrap();
+            RepositoryConfig::load(&file)
+        };
+        let unset = load("").unwrap();
+        assert_eq!(
+            (
+                unset.review.decision_same_wording(),
+                unset.review.sample_same_wording()
+            ),
+            (30, 15)
+        );
+        assert!(!serde_json::to_string(&unset)
+            .unwrap()
+            .contains("decision_same_wording"));
+        let joined = load("review:\n  sample_same_wording: 50\n").unwrap();
+        assert_eq!(joined.review.decision_same_wording(), 30);
+        let set = load("review:\n  decision_same_wording: 0\n").unwrap();
+        assert_eq!(set.review.decision_same_wording(), 0);
+        let error = load("review:\n  decision_same_wording: 101\n").unwrap_err();
+        assert!(
+            error.contains("review.decision_same_wording must be a whole number from 0 to 100"),
+            "{error}"
+        );
+    }
+
     #[test]
     fn sample_grouping_parses_and_defaults_to_location() {
         let directory = tempfile::tempdir().unwrap();
@@ -5499,6 +5531,17 @@ pub struct ReviewConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub sample_same_wording: Option<u8>,
+    /// The wording, in percent, a finding has to share with a dismissed or
+    /// waived one of its identity for that decision to count (#237);
+    /// [`DEFAULT_DECISION_SAME_WORDING`] when unset, 0 counts by identity
+    /// alone. Left out when unset, so existing configurations keep their
+    /// digest.
+    #[serde(
+        default,
+        deserialize_with = "decision_same_wording",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub decision_same_wording: Option<u8>,
     /// What reviewers receive of the change and around it (#164). Left out
     /// of the configuration when unset, so existing configurations keep
     /// their digest.
@@ -5516,23 +5559,37 @@ pub const DEFAULT_MAX_REFERENCE_BYTES: usize = 64 * 1024;
 fn sample_same_wording<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<u8>, D::Error> {
+    percent("review.sample_same_wording", deserializer)
+}
+
+fn decision_same_wording<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u8>, D::Error> {
+    percent("review.decision_same_wording", deserializer)
+}
+
+fn percent<'de, D: serde::Deserializer<'de>>(
+    setting: &str,
+    deserializer: D,
+) -> Result<Option<u8>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     match value.as_u64() {
         Some(percent @ 0..=100) => Ok(Some(percent as u8)),
         _ => Err(serde::de::Error::custom(format!(
-            "review.sample_same_wording must be a whole number from 0 to 100, not {value}"
+            "{setting} must be a whole number from 0 to 100, not {value}"
         ))),
     }
 }
 
 impl ReviewConfig {
-    /// The wording in percent that joins two answers about one place.
     /// The wording, in percent, a dismissal or waiver has to share with a
     /// finding of its identity to count for it (#237).
     pub fn decision_same_wording(&self) -> u8 {
-        self.sample_same_wording()
+        self.decision_same_wording
+            .unwrap_or(DEFAULT_DECISION_SAME_WORDING)
     }
 
+    /// The wording in percent that joins two answers about one place.
     pub fn sample_same_wording(&self) -> u8 {
         self.sample_same_wording
             .unwrap_or(DEFAULT_SAMPLE_SAME_WORDING)
@@ -5712,6 +5769,7 @@ impl Default for ReviewConfig {
             standards: Vec::new(),
             finding_grouping: None,
             sample_same_wording: None,
+            decision_same_wording: None,
             context: None,
         }
     }
