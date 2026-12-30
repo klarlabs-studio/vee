@@ -1,8 +1,19 @@
 # warden gate — https://github.com/klarlabs-studio/warden
 #
-# The checks CI runs, before a commit and before a push. Install the hooks once
-# per clone with `warden init --hooks`. The commands come from the script CI
-# uses, so both check the same thing.
+# The checks of CI that are quick enough to run before a push, on this machine.
+# Install the hooks once per clone with `warden init --hooks`. A push that
+# passes here can still fail on GitHub: only CI runs
+#
+#   - Linux and Windows (and macOS, when you push from somewhere else);
+#   - coverage per crate (`scripts/rust-checks.sh coverage`);
+#   - the tests with every language server required: here a test whose server
+#     is missing is skipped;
+#   - `cargo audit`, and the check of the third-party notices;
+#   - installing the CLI, its smoke test and the historical-review benchmark;
+#   - building and running the container image;
+#   - nox at its pinned version: another one on this machine is only warned
+#     about while .nox/baseline.json still matches its findings;
+#   - the browser tests and bundled assets, when nothing under web/ changed.
 commands:
   fmt: "scripts/rust-checks.sh fmt"
   lint: "scripts/rust-checks.sh clippy"
@@ -10,11 +21,17 @@ commands:
   # Only findings this change adds, and that .nox/baseline.json does not hold,
   # stop a push.
   security-scan: "nox scan . -severity-threshold high"
+  # What the Security job fails on beyond that, and any new finding on a changed
+  # line.
+  nox-gate: "scripts/nox-gate.sh"
+  workflows: "scripts/ci-checks.sh workflows"
+  acceptance: "scripts/ci-checks.sh acceptance"
+  web: "scripts/ci-checks.sh web"
 steps:
   # credentials runs first and in both: a secret in a commit cannot be taken
   # back by the next one.
   pre_commit: [credentials, fmt]
-  pre_push: [credentials, fmt, lint, security-scan, test]
+  pre_push: [credentials, fmt, lint, security-scan, nox-gate, workflows, acceptance, web, test]
 security_scan:
   # Where the nox version is kept, not a second copy of it.
   pin_file: klarlabs-studio/.github/.github/workflows/nox.yml@main
