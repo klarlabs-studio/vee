@@ -2825,16 +2825,23 @@ pub(crate) fn record_waiver(
     let author = vee_core::ActorName::new("author", recorded.author).map_err(usage_failure)?;
     let (created_at_unix, expires_at_unix) = (recorded.created_at_unix, recorded.expires_at_unix);
     let fingerprint = recorded.fingerprint;
+    let mut covered = vec![
+        serde_json::json!(fingerprint.as_str()),
+        serde_json::json!(recorded.snapshot_id.as_str()),
+        serde_json::json!(reason.as_str()),
+        serde_json::json!(author.as_str()),
+        serde_json::json!(created_at_unix),
+        serde_json::json!(expires_at_unix),
+    ];
+    // Two problems at one place are two waivers. Without a finding's text the
+    // ID is the one Vee has always made.
+    if let Some(text) = &recorded.finding.text {
+        covered.push(serde_json::json!(text));
+        covered.push(serde_json::json!(recorded.finding.severity));
+    }
     let id = format!(
         "waiver_{}",
-        &vee_core::digest(&serde_json::to_vec(&(
-            fingerprint.as_str(),
-            recorded.snapshot_id.as_str(),
-            reason.as_str(),
-            author.as_str(),
-            created_at_unix,
-            expires_at_unix,
-        ))?)[..20]
+        &vee_core::digest(&serde_json::to_vec(&covered)?)[..20]
     );
     let waiver = vee_core::Waiver {
         schema_version: 1,
@@ -3359,5 +3366,39 @@ mod doctor_tests {
                     .as_str()
             )
         );
+    }
+}
+
+#[cfg(test)]
+mod waiver_record_tests {
+    use super::*;
+
+    /// Two saved reviews can report different problems at one place; waiving
+    /// both in one second must keep both (#237).
+    #[test]
+    fn waivers_of_two_problems_at_one_place_are_two_records() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store =
+            vee_store_sqlite::ReviewStore::open(&directory.path().join("vee.sqlite")).unwrap();
+        for text in ["one problem", "another problem", "another problem"] {
+            record_waiver(
+                &mut store,
+                RecordedWaiver {
+                    fingerprint: "sha256:f".into(),
+                    finding: vee_core::DecidedFinding {
+                        text: Some(text.into()),
+                        severity: Some(vee_core::Severity::High),
+                    },
+                    snapshot_id: "snap".into(),
+                    reason: "accepted",
+                    author: "maintainer",
+                    provenance: "local_cli",
+                    created_at_unix: 10,
+                    expires_at_unix: 20,
+                },
+            )
+            .unwrap();
+        }
+        assert_eq!(store.waivers_for_snapshot("snap").unwrap().len(), 2);
     }
 }

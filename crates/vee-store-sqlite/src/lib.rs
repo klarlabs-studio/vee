@@ -709,9 +709,9 @@ fn migrate_storage(connection: &mut rusqlite::Connection) -> Result<(), String> 
                 |row| row.get(0),
             )
             .map_err(|error| error.to_string())?;
-        // A waiver was made on a saved review: the last one of its snapshot
-        // before it says what was waived. Where none does, the waiver stays
-        // without, and its finding is reported again.
+        // A waiver was made on a saved review of its snapshot, which says what
+        // was waived. Where none does, or they disagree, the waiver stays
+        // without that, and its finding is reported again.
         let columns: &[(&str, &str)] = if saved {
             &[
                 ("finding_text", "$.rationale"),
@@ -721,9 +721,12 @@ fn migrate_storage(connection: &mut rusqlite::Connection) -> Result<(), String> 
             &[]
         };
         for (column, field) in columns {
+            // One value among the reviews of that snapshot before the waiver,
+            // or none: a person can waive an earlier review's finding, so the
+            // latest one does not say which text was meant.
             tx.execute(
                 &format!(
-                    "UPDATE waivers SET {column}=(SELECT json_extract(o.finding_json,?1) FROM finding_occurrences o WHERE o.snapshot_id=waivers.snapshot_id AND json_extract(o.finding_json,'$.fingerprint')=waivers.finding_fingerprint AND CAST(strftime('%s',o.observed_at) AS INTEGER)<=waivers.created_at_unix ORDER BY o.observed_at DESC, o.rowid DESC LIMIT 1) WHERE {column} IS NULL"
+                    "UPDATE waivers SET {column}=(SELECT CASE WHEN COUNT(DISTINCT json_extract(o.finding_json,?1))=1 THEN MIN(json_extract(o.finding_json,?1)) END FROM finding_occurrences o WHERE o.snapshot_id=waivers.snapshot_id AND json_extract(o.finding_json,'$.fingerprint')=waivers.finding_fingerprint AND CAST(strftime('%s',o.observed_at) AS INTEGER)<=waivers.created_at_unix) WHERE {column} IS NULL"
                 ),
                 [field],
             )
@@ -3381,6 +3384,43 @@ mod tests {
             waivers[0].finding_text.as_deref(),
             Some("the waived problem")
         );
+        assert_eq!(waivers[0].finding_severity, Some(Severity::High));
+    }
+
+    /// A person can waive an earlier review's finding after a later review
+    /// of the same snapshot. Where the reviews disagree, nothing says which
+    /// text was waived, so none is taken; what they agree on is.
+    #[test]
+    fn the_upgrade_takes_no_text_where_the_reviews_of_a_snapshot_disagree() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("vee.sqlite");
+        let mut store = ReviewStore::open(&path).unwrap();
+        let mut item = finding("id-one", Severity::High, Some(95));
+        for (review, text) in [
+            ("rev-1", "the waived problem"),
+            ("rev-2", "another problem"),
+        ] {
+            item.rationale = text.into();
+            store
+                .save_review(review, "snap-1", "cfg", "block", "{}", &[item.clone()])
+                .unwrap();
+        }
+        drop(store);
+        let old = rusqlite::Connection::open(&path).unwrap();
+        old.execute_batch(&format!(
+            "UPDATE finding_occurrences SET observed_at='1970-01-01 00:00:05';
+             ALTER TABLE waivers DROP COLUMN finding_text;
+             ALTER TABLE waivers DROP COLUMN finding_severity;
+             INSERT INTO waivers VALUES('waiver_old','{}','snap-1','accepted','maintainer','local_cli',10,20);
+             PRAGMA user_version=16;",
+            item.fingerprint
+        ))
+        .unwrap();
+        drop(old);
+
+        let store = ReviewStore::open(&path).unwrap();
+        let waivers = store.waivers_for_snapshot("snap-1").unwrap();
+        assert_eq!(waivers[0].finding_text, None);
         assert_eq!(waivers[0].finding_severity, Some(Severity::High));
     }
 
