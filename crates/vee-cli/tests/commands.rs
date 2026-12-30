@@ -111,7 +111,10 @@ impl State {
             "login": author,
             "type": if author.ends_with("[bot]") { "Bot" } else { "User" },
         });
-        comment["created_at"] = rfc3339(now()).into();
+        // Vee's finding thread is there before anyone answers it; a test
+        // runs both within one second, which no person can.
+        let thread = review && author == BOT && comment.get("in_reply_to_id").is_none();
+        comment["created_at"] = rfc3339(now() - if thread { 60 } else { 0 }).into();
         comment["updated_at"] = comment["created_at"].clone();
         comment["html_url"] = format!("https://example.invalid/c/{id}").into();
         if review {
