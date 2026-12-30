@@ -348,6 +348,7 @@ impl PullRequestConversationProvider for GitLabAdapter {
                     author_is_bot: note.get("author").is_some_and(is_bot),
                     body: text(note, "/body").unwrap_or_default().to_owned(),
                     created_at: created_at.to_owned(),
+                    updated_at: text(note, "/updated_at").map(str::to_owned),
                     in_reply_to: reply
                         .then(|| first_id.map(|first| comment_id(discussion_id, first)))
                         .flatten(),

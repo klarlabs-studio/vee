@@ -197,6 +197,12 @@
             "$ref": "waiver-v1.schema.json"
           }
         },
+        "waiver_same_wording": {
+          "description": "The wording, in percent, a waiver had to share with its finding. Absent in decisions that matched by identity alone.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
         "evidence": {
           "type": "array",
           "items": {

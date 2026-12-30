@@ -19,7 +19,7 @@
 use crate::incremental::ReviewRecord;
 use crate::pr_commands::PullRequestDismissal;
 use std::collections::BTreeSet;
-use vee_core::{Finding, Severity};
+use vee_core::{decision_covers, Finding, Severity};
 
 /// The pull request's own title and description, as its author wrote them,
 /// for the reviewer's prompt (#169). Untrusted text.
@@ -94,6 +94,7 @@ pub(crate) fn held_back(
     dismissals: &[PullRequestDismissal],
     earlier: Option<&ReviewRecord>,
     head_oid: &str,
+    same_wording: u8,
 ) -> Vec<HeldBack> {
     let Some(earlier) = earlier else {
         return Vec::new();
@@ -119,9 +120,11 @@ pub(crate) fn held_back(
                 && !exactly_dismissed.contains(finding.fingerprint.as_str())
         })
         .filter_map(|finding| {
-            let judged = judged
-                .iter()
-                .find(|judged| judged.holds_back(source, finding, head_oid))?;
+            // The same code and category is not yet the same complaint (#237).
+            let judged = judged.iter().find(|judged| {
+                decision_covers(&judged.dismissal.decided, finding, same_wording).is_some()
+                    && judged.holds_back(source, finding, head_oid)
+            })?;
             Some(HeldBack {
                 finding: finding.clone(),
                 dismissed_finding_id: judged.dismissal.finding_id.clone(),

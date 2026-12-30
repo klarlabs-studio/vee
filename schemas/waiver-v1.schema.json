@@ -23,7 +23,12 @@
     "author": { "type": "string", "minLength": 1 },
     "provenance": { "type": "string", "minLength": 1 },
     "created_at_unix": { "type": "integer", "minimum": 0 },
-    "expires_at_unix": { "type": "integer", "minimum": 1 }
+    "expires_at_unix": { "type": "integer", "minimum": 1 },
+    "finding_text": {
+      "description": "What the waived finding said; the waiver counts for a finding that says the same. Absent in older waivers.",
+      "type": "string"
+    },
+    "finding_severity": { "enum": ["info", "low", "medium", "high", "critical"] }
   },
   "additionalProperties": false
 }

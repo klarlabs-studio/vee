@@ -1486,6 +1486,7 @@ fn github_comment(
         author_is_bot: user.get("type").and_then(serde_json::Value::as_str) == Some("Bot"),
         body: text("body").unwrap_or_default().to_owned(),
         created_at: text("created_at")?.to_owned(),
+        updated_at: text("updated_at").map(str::to_owned),
         in_reply_to: value
             .get("in_reply_to_id")
             .and_then(serde_json::Value::as_u64)

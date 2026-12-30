@@ -6,6 +6,14 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Moving to this version
+
+- **Many old dismissals come back once.** A dismissal or waiver now counts only for the finding it was made about. For one given before this version, Vee can read what was decided only from its own thread, and only if that thread was not changed since. Vee changes a thread whenever it stops showing a finding or shows another one there, so many old dismissals on open pull requests cannot be read, and their findings are reported again. Dismiss them once more where the reason still holds.
+- The review store moves to schema 17. A copy from before the upgrade is kept beside it, for the older version.
+
+### Fixes
+
+- A dismissal or waiver no longer hides another problem reported at the same place ([#237](https://github.com/klarlabs-studio/vee/issues/237)). It was matched by the finding's identity, which is made from the place. Now the finding also has to say the same, by the wording limit of `review.sample_same_wording`.
 - Answers of one reviewer that name different problems at one place are different findings ([#237](https://github.com/klarlabs-studio/vee/issues/237)). A reviewer with `effort: medium`, or with more than one sample, had its answers joined by place, whatever they said, and only one text was kept. Now they are joined only when they share at least 15% of their wording, and a joined text that says it in other words stays readable. `review.sample_same_wording` changes the limit; the result shows it under `sample_joining`, with the number of reports kept apart. A review can list more findings than before, and a problem that only one of three answers named no longer blocks on the agreement of the other two.
 - A release no longer fails when the registry takes a moment to show the new image ([#242](https://github.com/klarlabs-studio/vee/issues/242)).
 

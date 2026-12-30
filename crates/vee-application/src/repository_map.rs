@@ -567,6 +567,7 @@ fn current_gate_validity(
             waiver_evaluation: vee_core::WaiverEvaluation {
                 records: &current_waivers,
                 evaluation_time_unix,
+                same_wording: replay_inputs.waiver_same_wording,
             },
             reviewer_policies: &replay_inputs.reviewer_policies,
         },

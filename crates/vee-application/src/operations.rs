@@ -2765,11 +2765,15 @@ pub fn create_waiver(
     }
     let mut store = workspace.store()?;
     let review = workspace.saved_review(&*store, request.review_id)?;
-    let fingerprint = match review
+    let observed = review
         .findings
         .iter()
-        .find(|finding| finding.id == request.finding_id)
-    {
+        .find(|finding| finding.id == request.finding_id);
+    let decided = observed.map_or_else(Default::default, |finding| vee_core::DecidedFinding {
+        text: Some(finding.rationale.clone()),
+        severity: Some(finding.severity),
+    });
+    let fingerprint = match observed {
         Some(finding) => finding.fingerprint.clone(),
         None => analyzer_finding_fingerprint(&*store, &review, request.finding_id)?.ok_or_else(
             || {
@@ -2788,6 +2792,7 @@ pub fn create_waiver(
         &mut *store,
         RecordedWaiver {
             fingerprint,
+            finding: decided,
             snapshot_id: review.snapshot_id,
             reason: request.reason,
             author: request.author,
@@ -2801,6 +2806,8 @@ pub fn create_waiver(
 /// A waiver whose finding, snapshot and times are already settled.
 pub(crate) struct RecordedWaiver<'a> {
     pub fingerprint: String,
+    /// What the waived finding said.
+    pub finding: vee_core::DecidedFinding,
     pub snapshot_id: String,
     pub reason: &'a str,
     pub author: &'a str,
@@ -2839,8 +2846,10 @@ pub(crate) fn record_waiver(
         provenance: recorded.provenance.into(),
         created_at_unix,
         expires_at_unix,
+        finding_text: recorded.finding.text,
+        finding_severity: recorded.finding.severity,
     };
-    // The ID covers every field, so an existing one is this same waiver, as
+    // The ID covers what the person decided, so an existing one is this same waiver, as
     // when a CI run on a reused checkout applies a pull request's waivers again.
     let recorded_before = store
         .waivers_for_snapshot(&waiver.snapshot_id)

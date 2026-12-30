@@ -25,6 +25,8 @@ pub struct ConversationComment {
     pub body: String,
     /// RFC 3339 time the comment was created.
     pub created_at: String,
+    /// RFC 3339 time the comment was last changed, where the host says.
+    pub updated_at: Option<String>,
     /// For a reply in a review thread, the thread's first comment.
     pub in_reply_to: Option<String>,
     pub path: Option<String>,

@@ -464,6 +464,7 @@ mod tests {
             author_is_bot: author == "ci-bot",
             body: body.into(),
             created_at: "2026-11-26T10:00:00Z".into(),
+            updated_at: None,
             in_reply_to: None,
             path: Some("src/store.rs".into()),
             line: Some(4),

@@ -43,6 +43,17 @@ In the same data, nearness did not separate restatements from distinct defects: 
 - The result records the limit and how many reports were kept apart. The 15% was chosen on the data it was measured on, so it is checked again on the next 50 runs. `crates/vee-core/examples/join_samples.rs` joins saved answers with another limit, without a new run.
 - **Price:** a problem that only one answer named now counts one answer, where it borrowed the others before. It can fall below the quorum and then does not block.
 
+**Refined on 2026-12-30: a decision counts for the finding it was made about ([#237](https://github.com/klarlabs-studio/vee/issues/237)).** A dismissal or waiver was matched by the finding's identity, which is made from the place. Another problem reported there later was hidden by a decision nobody made about it.
+
+- A dismissal or waiver counts for a finding of that identity only when its text shares at least as much wording with the decided text as `review.sample_same_wording` asks. This also holds for holding back the same complaint elsewhere in a function ([#169](https://github.com/klarlabs-studio/vee/issues/169)).
+- The decided text and severity are stored with the decision: in the waiver, and in Vee's reply to a command on a pull request.
+- An older local waiver takes them from the saved review it was made on, when the store is upgraded (schema 17).
+- An older dismissal or waiver on a pull request reads Vee's thread only if the thread was not changed after the decision. Vee rewrites a thread when another finding takes its place, or closes it, so a changed thread says nothing about what was decided.
+- A decision whose finding cannot be read hides nothing: the finding is reported again. Where only the severity is known, it counts for the same identity and severity and is named old.
+- Waivers on analyzer findings stay matched by identity. They are a tool's rule at a line, not a model's wording.
+- A gate decision records the limit it used. A decision recorded before replays by identity, as it was made.
+- **Price:** many old dismissals on open pull requests come back once. A finding worded very differently in a later review comes back too.
+
 ## Consequences
 
 - The default review shows fewer restatements: 10 of the 38 judged duplicates on the measured data.

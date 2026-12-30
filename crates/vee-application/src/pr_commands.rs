@@ -13,6 +13,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
+use vee_core::{decision_covers, DecidedFinding, Finding, Severity};
 use vee_hosting::{
     ConversationComment, ConversationKind, PullRequestConversationProvider, PullRequestRef,
     ReplyTarget, RepositoryPermission,
@@ -207,6 +208,7 @@ pub struct FindingThread {
     pub path: Option<String>,
     pub line: Option<u64>,
     pub body: String,
+    pub updated_at: Option<String>,
 }
 
 fn is_actor(comment: &ConversationComment, actor_login: &str) -> bool {
@@ -231,9 +233,59 @@ pub fn finding_threads(comments: &[ConversationComment], actor_login: &str) -> V
                 path: comment.path.clone(),
                 line: comment.line,
                 body: comment.body.clone(),
+                updated_at: comment.updated_at.clone(),
             })
         })
         .collect()
+}
+
+/// What a finding thread says of its finding: the severity in its first line
+/// and the text above Vee's trailer. A thread Vee has closed says neither.
+fn posted_finding(body: &str) -> DecidedFinding {
+    let read = || {
+        let (header, rest) = body.split_once("\n\n")?;
+        let severity = match header.strip_prefix("**")?.split_once(" · ")?.0 {
+            "Critical" => Severity::Critical,
+            "High" => Severity::High,
+            "Medium" => Severity::Medium,
+            "Low" => Severity::Low,
+            "Info" => Severity::Info,
+            _ => return None,
+        };
+        let mut text = &rest[..rest.rfind("\n\nVee finding `")?];
+        // Vee's own lines below the finding's text.
+        for added in ["\n\nSources: <", "\n\nHistory here: "] {
+            text = text.split(added).next().unwrap_or(text);
+        }
+        Some(DecidedFinding {
+            text: Some(text.to_owned()),
+            severity: Some(severity),
+        })
+    };
+    read().unwrap_or_default()
+}
+
+/// What is known of the finding a person decided about: what the
+/// acknowledgement stored, or, for one from before, what the thread says as
+/// long as nobody has changed it since. Vee rewrites a thread when another
+/// finding takes its place, and that text must not pass for the decided one.
+fn decided_finding(acknowledgement: &Acknowledgement, thread: &FindingThread) -> DecidedFinding {
+    if acknowledgement.finding_text.is_some() {
+        return DecidedFinding {
+            text: acknowledgement.finding_text.clone(),
+            severity: acknowledgement.finding_severity,
+        };
+    }
+    let unchanged = thread
+        .updated_at
+        .as_deref()
+        .and_then(unix_time)
+        .is_some_and(|changed| changed <= acknowledgement.created_at_unix);
+    if unchanged {
+        posted_finding(&thread.body)
+    } else {
+        DecidedFinding::default()
+    }
 }
 
 fn between<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a str> {
@@ -272,14 +324,23 @@ pub struct Acknowledgement {
     pub created_at_unix: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_unix: Option<i64>,
+    /// What the decided finding said, so that the decision counts for it only
+    /// (#237).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding_severity: Option<Severity>,
 }
 
 impl Acknowledgement {
     pub(crate) fn marker(&self) -> String {
-        format!(
-            "{ACK_MARKER}{} -->",
-            serde_json::to_string(self).expect("acknowledgements serialize")
-        )
+        // The finding's text is a model's: inside the HTML comment it must not
+        // be able to end it, or to read as another of Vee's markers.
+        let json = serde_json::to_string(self)
+            .expect("acknowledgements serialize")
+            .replace('<', "\\u003c")
+            .replace('>', "\\u003e");
+        format!("{ACK_MARKER}{json} -->")
     }
 
     pub(crate) fn read(body: &str) -> Option<Self> {
@@ -405,6 +466,7 @@ pub struct PullRequestWaiver {
     pub reason: String,
     pub created_at_unix: i64,
     pub expires_at_unix: i64,
+    pub decided: DecidedFinding,
 }
 
 /// A dismissal someone gave on the pull request, checked again now.
@@ -417,6 +479,7 @@ pub struct PullRequestDismissal {
     /// The head the dismissal was given on; `None` for dismissals Vee
     /// acknowledged before it recorded the head (#169).
     pub head_oid: Option<String>,
+    pub decided: DecidedFinding,
 }
 
 /// The dismissals and waivers on a pull request that still stand.
@@ -427,10 +490,18 @@ pub struct PullRequestDecisions {
 }
 
 impl PullRequestDecisions {
-    pub fn dismissed_fingerprints(&self) -> BTreeSet<String> {
-        self.dismissals
+    /// The identities of the findings a dismissal was made about. A finding
+    /// that only stands at the place of a dismissed one is not among them.
+    pub fn dismissed_fingerprints(&self, findings: &[Finding], percent: u8) -> BTreeSet<String> {
+        findings
             .iter()
-            .map(|dismissal| dismissal.fingerprint.clone())
+            .filter(|finding| {
+                self.dismissals.iter().any(|dismissal| {
+                    dismissal.fingerprint == finding.fingerprint
+                        && decision_covers(&dismissal.decided, finding, percent).is_some()
+                })
+            })
+            .map(|finding| finding.fingerprint.clone())
             .collect()
     }
 }
@@ -482,6 +553,7 @@ pub fn pull_request_decisions(
                         author: command_comment.author.clone(),
                         reason,
                         head_oid: acknowledgement.head_oid.clone(),
+                        decided: decided_finding(&acknowledgement, thread),
                     });
                 }
             }
@@ -507,6 +579,7 @@ pub fn pull_request_decisions(
                         reason,
                         created_at_unix: acknowledgement.created_at_unix,
                         expires_at_unix,
+                        decided: decided_finding(&acknowledgement, thread),
                     });
                 }
             }
@@ -514,6 +587,17 @@ pub fn pull_request_decisions(
         }
     }
     Ok(decisions)
+}
+
+/// What an output adds to a decision from before the finding's text was stored.
+fn age_of(decided: &DecidedFinding) -> &'static str {
+    match (&decided.text, decided.severity) {
+        (Some(_), _) => "",
+        (None, Some(_)) => " Old decision, made before its finding's text was stored.",
+        (None, None) => {
+            " Old decision whose finding can no longer be read: the finding is reported again."
+        }
+    }
 }
 
 /// Guidance a person asked Vee to remember on the pull request.
@@ -714,6 +798,7 @@ pub fn detect_comment(env: &dyn Fn(&str) -> Option<String>) -> Result<Option<Com
         author_is_bot: text("/user/type") == Some("Bot"),
         body: text("/body").unwrap_or_default().to_owned(),
         created_at: text("/created_at").unwrap_or_default().to_owned(),
+        updated_at: text("/updated_at").map(str::to_owned),
         in_reply_to: raw
             .get("in_reply_to_id")
             .and_then(serde_json::Value::as_u64)
@@ -824,6 +909,7 @@ fn detect_gitlab_comment(set: &dyn Fn(&str) -> Option<String>) -> Result<Option<
             author_is_bot: false,
             body: String::new(),
             created_at: String::new(),
+            updated_at: None,
             in_reply_to: None,
             path: None,
             line: None,
@@ -1035,6 +1121,8 @@ pub fn handle(
                 head_oid: None,
                 created_at_unix: crate::current_unix_time().map_err(anyhow::Error::msg)?,
                 expires_at_unix: None,
+                finding_text: None,
+                finding_severity: None,
             };
             let text = format!(
                 "Noted for {}: {}\n\nThis changes no review yet. A person approves it as a rule with `vee rules candidates --pull-requests` and `vee rules approve`.\n\n{}",
@@ -1056,6 +1144,8 @@ pub fn handle(
                     &no_target(&command),
                 );
             };
+            // The thread as the person saw it when they gave the command.
+            let posted = posted_finding(&thread.body);
             let acknowledgement = Acknowledgement {
                 command_id: comment.id.clone(),
                 command: "dismiss".into(),
@@ -1065,6 +1155,8 @@ pub fn handle(
                 head_oid: Some(origin.head_oid.clone()),
                 created_at_unix: crate::current_unix_time().map_err(anyhow::Error::msg)?,
                 expires_at_unix: None,
+                finding_text: posted.text,
+                finding_severity: posted.severity,
             };
             let text = format!(
                 "Dismissed `{}` as a false positive for {}: {}\n\nA dismissal does not change the gate; a finding that blocks still blocks until it is fixed or waived.\n\n{}",
@@ -1108,6 +1200,7 @@ pub fn handle(
                 return refuse(host, &pull_request, &comment, &command, &capitalized(&why));
             }
             let created_at_unix = crate::current_unix_time().map_err(anyhow::Error::msg)?;
+            let posted = posted_finding(&thread.body);
             let acknowledgement = Acknowledgement {
                 command_id: comment.id.clone(),
                 command: "waive".into(),
@@ -1115,6 +1208,8 @@ pub fn handle(
                 head_oid: Some(origin.head_oid.clone()),
                 created_at_unix,
                 expires_at_unix: Some(created_at_unix + i64::from(days) * 86_400),
+                finding_text: posted.text,
+                finding_severity: posted.severity,
             };
             let text = format!(
                 "Waived `{}` on `{}` for {days} days for {}: {}\n\nThe waiver applies to this head only; a new push needs a new waiver. Reviewing again.\n\n{}",
@@ -1202,17 +1297,20 @@ pub fn handle(
                 );
             };
             let decisions = pull_request_decisions(&comments, &event.actor_login, &mut authorizer)?;
-            let dismissed = decisions.dismissed_fingerprints();
-            let open: std::collections::BTreeSet<String> =
-                crate::ci::summary_record(&comments, &event.actor_login)
-                    .map(|record| {
-                        record
-                            .findings
-                            .into_iter()
-                            .map(|finding| finding.fingerprint)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+            let found = crate::ci::summary_record(&comments, &event.actor_login)
+                .map(|record| record.findings)
+                .unwrap_or_default();
+            let dismissed = decisions.dismissed_fingerprints(
+                &found,
+                workspace
+                    .effective_config(None)?
+                    .review
+                    .decision_same_wording(),
+            );
+            let open: std::collections::BTreeSet<String> = found
+                .into_iter()
+                .map(|finding| finding.fingerprint)
+                .collect();
             let mut targets: Vec<FindingThread> = threads
                 .iter()
                 .filter(|thread| {
@@ -1410,17 +1508,20 @@ fn status_text(threads: &[FindingThread], decisions: &PullRequestDecisions) -> S
     }
     for waiver in &decisions.waivers {
         text.push_str(&format!(
-            "\nWaived: `{}` on `{}` by {} until Unix time {}.",
+            "\nWaived: `{}` on `{}` by {} until Unix time {}.{}",
             waiver.finding_id,
             short(&waiver.head_oid),
             waiver.author,
-            waiver.expires_at_unix
+            waiver.expires_at_unix,
+            age_of(&waiver.decided)
         ));
     }
     for dismissal in &decisions.dismissals {
         text.push_str(&format!(
-            "\nDismissed: `{}` by {}.",
-            dismissal.finding_id, dismissal.author
+            "\nDismissed: `{}` by {}.{}",
+            dismissal.finding_id,
+            dismissal.author,
+            age_of(&dismissal.decided)
         ));
     }
     text
@@ -2572,6 +2673,7 @@ mod tests {
             author_is_bot: author.ends_with("[bot]"),
             body: body.into(),
             created_at: created_at.into(),
+            updated_at: None,
             in_reply_to: Some("100".into()),
             path: Some("src/billing.rs".into()),
             line: Some(41),
@@ -2602,6 +2704,63 @@ mod tests {
         ]
     }
 
+    fn reported(rationale: &str) -> Finding {
+        serde_json::from_value(serde_json::json!({
+            "id": "F1", "fingerprint": "sha256:f1", "category": "correctness",
+            "severity": "medium", "confidence": 80, "rationale": rationale,
+            "provenance": "model_inference",
+        }))
+        .unwrap()
+    }
+
+    const POSTED: &str = "**Medium · correctness** (confidence: 80%)\n\nThe retry loop never resets its delay.\n\nSources: <https://example.com/a>\n\nHistory here: 1 of 2.\n\nVee finding `F1` · snapshot `s1`";
+
+    fn thread_changed_at(body: &str, updated_at: Option<&str>) -> FindingThread {
+        FindingThread {
+            comment_id: "1".into(),
+            finding_id: "F1".into(),
+            fingerprint: "sha256:f1".into(),
+            path: None,
+            line: None,
+            body: body.into(),
+            updated_at: updated_at.map(str::to_owned),
+        }
+    }
+
+    /// An acknowledgement from before the text was stored reads the thread,
+    /// and only one nobody has changed since (#237).
+    #[test]
+    fn an_old_dismissal_reads_only_a_thread_unchanged_since() {
+        let old = waive_acknowledgement(1);
+        let unchanged = decided_finding(
+            &old,
+            &thread_changed_at(POSTED, Some("2000-01-01T00:00:00Z")),
+        );
+        assert_eq!(
+            unchanged.text.as_deref(),
+            Some("The retry loop never resets its delay.")
+        );
+        assert_eq!(unchanged.severity, Some(Severity::Medium));
+        for changed in [Some("2999-01-01T00:00:00Z"), None] {
+            assert_eq!(
+                decided_finding(&old, &thread_changed_at(POSTED, changed)),
+                DecidedFinding::default()
+            );
+        }
+        let closed = "**Resolved finding**\n\nVee no longer reports this finding.";
+        assert_eq!(posted_finding(closed), DecidedFinding::default());
+    }
+
+    /// A finding's text is a model's; in the hidden marker it ends nothing.
+    #[test]
+    fn a_stored_finding_text_cannot_break_out_of_the_marker() {
+        let mut acknowledgement = waive_acknowledgement(1);
+        acknowledgement.finding_text = Some("a --> b <!-- vee:ack:{} -->".into());
+        let marker = acknowledgement.marker();
+        assert_eq!(marker.matches("-->").count(), 1, "{marker}");
+        assert_eq!(Acknowledgement::read(&marker), Some(acknowledgement));
+    }
+
     fn waive_acknowledgement(days: i64) -> Acknowledgement {
         let at = unix_time(COMMANDED).unwrap() + 5;
         Acknowledgement {
@@ -2611,6 +2770,8 @@ mod tests {
             head_oid: Some("head1".into()),
             created_at_unix: at,
             expires_at_unix: Some(at + days * 86_400),
+            finding_text: None,
+            finding_severity: None,
         }
     }
 
@@ -2724,6 +2885,8 @@ mod tests {
             head_oid: None,
             created_at_unix: at,
             expires_at_unix: None,
+            finding_text: Some("The retry loop never resets its delay.".into()),
+            finding_severity: Some(Severity::Medium),
         };
         let comments = conversation("@vee dismiss checked by the caller", acknowledgement);
         let host = FakeHost {
@@ -2731,10 +2894,15 @@ mod tests {
             ..Default::default()
         };
         let decisions = decide(&host, &comments, None);
+        let found = |rationale: &str| vec![reported(rationale)];
         assert_eq!(
-            decisions.dismissed_fingerprints(),
+            decisions
+                .dismissed_fingerprints(&found("The delay of the retry loop is never reset."), 30),
             BTreeSet::from(["sha256:f1".to_owned()])
         );
+        assert!(decisions
+            .dismissed_fingerprints(&found("The access token is written to the log."), 30)
+            .is_empty());
         assert!(decide(&FakeHost::default(), &comments, None)
             .dismissals
             .is_empty());
