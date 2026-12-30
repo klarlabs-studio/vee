@@ -242,11 +242,12 @@ pub fn finding_threads(comments: &[ConversationComment], actor_login: &str) -> V
 /// Vee rewrote the thread after the person gave their command: it may now say
 /// something they never saw, so the command is not about it.
 fn rewritten_since(thread: &FindingThread, given_at: &str) -> bool {
-    let Some(changed_at) = thread.text_changed_at.as_deref() else {
-        return false;
-    };
-    // A time that cannot be read does not show the thread unchanged.
-    match (unix_time(changed_at), unix_time(given_at)) {
+    // A time that is missing or cannot be read does not show the thread
+    // unchanged.
+    match (
+        thread.text_changed_at.as_deref().and_then(unix_time),
+        unix_time(given_at),
+    ) {
         (Some(changed), Some(given)) => changed >= given,
         _ => true,
     }
@@ -370,15 +371,32 @@ impl Acknowledgement {
 /// Parse `2026-11-20T08:30:00Z` (optionally with fractional seconds) as Unix time.
 pub fn unix_time(rfc3339: &str) -> Option<i64> {
     let bytes = rfc3339.as_bytes();
-    let rest = rfc3339.get(19..)?;
-    let utc = rest == "Z"
-        || (rest.starts_with('.')
-            && rest.ends_with('Z')
-            && rest[1..rest.len() - 1]
-                .bytes()
-                .all(|byte| byte.is_ascii_digit()))
-        || rest == "+00:00";
-    if !utc || bytes.get(4) != Some(&b'-') || bytes.get(10) != Some(&b'T') {
+    // Seconds, then an optional fraction, then `Z` or an offset.
+    let mut rest = rfc3339.get(19..)?;
+    if let Some(fraction) = rest.strip_prefix('.') {
+        rest = fraction.trim_start_matches(|c: char| c.is_ascii_digit());
+        if rest.len() == fraction.len() {
+            return None;
+        }
+    }
+    let offset = match rest.as_bytes() {
+        b"Z" => 0,
+        [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
+            let digits = |range: std::ops::Range<usize>| rest.get(range)?.parse::<u8>().ok();
+            let (hours, minutes) = (digits(1..3)?, digits(4..6)?);
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            let east = i64::from(hours) * 3600 + i64::from(minutes) * 60;
+            if *sign == b'+' {
+                east
+            } else {
+                -east
+            }
+        }
+        _ => return None,
+    };
+    if bytes.get(4) != Some(&b'-') || bytes.get(10) != Some(&b'T') {
         return None;
     }
     let number = |range: std::ops::Range<usize>| rfc3339.get(range)?.parse::<i64>().ok();
@@ -399,7 +417,7 @@ pub fn unix_time(rfc3339: &str) -> Option<i64> {
     let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     let days = era * 146_097 + day_of_era - 719_468;
-    Some(days * 86_400 + hour * 3600 + minute * 60 + second)
+    Some(days * 86_400 + hour * 3600 + minute * 60 + second - offset)
 }
 
 /// Checks who may run commands, with one host lookup per person.
@@ -2582,6 +2600,25 @@ mod tests {
         assert_eq!(unix_time("2026-11-25T12:30:15Z"), Some(1_795_609_815));
         assert_eq!(unix_time("2026-11-25T12:30:15.250Z"), Some(1_795_609_815));
         assert_eq!(unix_time("2000-02-29T00:00:00+00:00"), Some(951_782_400));
+        // As a self-managed GitLab gives them: a fraction and an offset.
+        assert_eq!(
+            unix_time("2026-11-25T12:30:15.123+00:00"),
+            Some(1_795_609_815)
+        );
+        assert_eq!(unix_time("2026-11-25T14:30:15+02:00"), Some(1_795_609_815));
+        assert_eq!(
+            unix_time("2026-11-25T07:00:15.5-05:30"),
+            Some(1_795_609_815)
+        );
+        for wrong in [
+            "2026-11-25T12:30:15",
+            "2026-11-25T12:30:15.Z",
+            "2026-11-25T12:30:15+0200",
+            "2026-11-25T12:30:15+24:00",
+            "2026-11-25T12:30:15.1x+02:00",
+        ] {
+            assert_eq!(unix_time(wrong), None, "{wrong}");
+        }
         for bad in [
             "2026-11-25",
             "2026-11-25T12:30:15+02:00",
@@ -2815,13 +2852,15 @@ mod tests {
         // The same second can be after: hosts give whole seconds, or more
         // than are compared.
         assert!(rewritten_since(&thread(Some(COMMANDED)), COMMANDED));
-        assert!(rewritten_since(
-            &thread(Some("2026-11-25T11:00:00.123+00:00")),
+        // A time that is missing or cannot be read does not show the thread
+        // unchanged.
+        for unknown in [None, Some("yesterday")] {
+            assert!(rewritten_since(&thread(unknown), COMMANDED), "{unknown:?}");
+        }
+        assert!(!rewritten_since(
+            &thread(Some("2026-11-25T13:00:00.123+02:00")),
             COMMANDED
         ));
-        for unchanged in [Some("2026-11-25T11:00:00Z"), None] {
-            assert!(!rewritten_since(&thread(unchanged), COMMANDED));
-        }
     }
 
     #[test]
