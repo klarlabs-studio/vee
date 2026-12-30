@@ -60,7 +60,7 @@
           "minimum": 0,
           "maximum": 100,
           "default": 30,
-          "description": "The wording, in percent, a finding has to share with a dismissed or waived one of the same identity for that decision to count (#237). Below it the finding is reported; 0 counts by identity alone."
+          "description": "The wording, in percent, a finding has to share with a dismissed or waived one of the same identity for that decision to count (#237). Below it the finding is reported; 0 counts by identity alone. Waivers on analyzer findings always count by identity, and an older decision that knows only the severity counts for that severity."
         },
         "sample_same_wording": {
           "type": "integer",
