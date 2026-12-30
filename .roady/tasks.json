@@ -1,0 +1,34 @@
+{
+  "format": 2,
+  "groups": [
+    {"name":"Type","description":"What kind of work it is"}
+  ],
+  "labels": [
+    {"name":"Bug","group":"Type","description":"Something does not work as it should"},
+    {"name":"Feature","group":"Type","description":"Something new"},
+    {"name":"Improvement","group":"Type","description":"Something that exists gets better"},
+    {"name":"Maintenance","group":"Type","description":"Upkeep: dependencies, docs, tooling"},
+    {"name":"Security","group":"Type","description":"Protects the project or its users"}
+  ],
+  "tasks": {
+    "task-gh-135": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},
+    "task-gh-160": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},
+    "task-gh-164": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},
+    "task-gh-169": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},
+    "task-gh-173": {"labels":["Bug"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},
+    "task-gh-174": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},
+    "task-gh-196": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},
+    "task-gh-202": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},
+    "task-gh-203": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},
+    "task-gh-207": {"labels":["Maintenance"],"triage":{"status":"accepted","since":"2026-12-30T05:28:29.216803Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:29.216803Z"}},
+    "task-gh-208": {"labels":["Maintenance"],"triage":{"status":"accepted","since":"2026-12-30T05:28:29.230834Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:29.230834Z"}},
+    "task-gh-226": {"labels":["Bug"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},
+    "task-gh-231": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},
+    "task-gh-234": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},
+    "task-gh-236": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},
+    "task-gh-237": {"labels":["Bug"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},
+    "task-gh-240": {"labels":["Bug"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},
+    "task-gh-245": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},
+    "task-gh-246": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}}
+  }
+}
