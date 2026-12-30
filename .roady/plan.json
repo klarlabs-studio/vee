@@ -248,10 +248,23 @@
       "source": {
         "doc": "https://github.com/klarlabs-studio/vee/issues/135"
       }
+    },
+    {
+      "id": "task-gh-250",
+      "title": "Check the two wording limits again: 15% on new runs, 30% on real dismissals",
+      "description": "The two limits added for #237 were chosen on saved reviews, not on fresh runs or real decisions. Both need to be checked again.\n\n- **Joining, 15%** (`review.sample_same_wording`): check it on the next 50 new runs with several answers per reviewer. `crates/vee-core/examples/join_samples.rs` joins saved answers with another limit, without a new run.\n- **Decisions, 30%** (`review.decision_same_wording`): check it on real dismissals and waivers. How often is a finding with the same problem reported again, and how often does a decision still hide a different one?\n\nADR 0080 records the measurements behind both values and what they do not show: the texts were not real dismissals, one judge read the start of each, and many came from repeated runs on the same code.\n\n**Done when**\n- [ ] The 15% is checked on 50 new runs, and kept or changed with the numbers in ADR 0080\n- [ ] The 30% is checked on real dismissals, and kept or changed with the numbers in ADR 0080\n\nFollows #237.\n\nhttps://claude.ai/code/session_01G8EVVoE5BLLcZpq93PtTqf",
+      "priority": "low",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "issue",
+      "source": {
+        "doc": "https://github.com/klarlabs-studio/vee/issues/250"
+      }
     }
   ],
   "approval_status": "pending",
   "created_at": "2026-12-30T06:28:23.039876+01:00",
-  "updated_at": "2026-12-30T06:28:29.233193+01:00",
-  "version": 3
+  "updated_at": "2026-12-30T12:59:06.908656+01:00",
+  "version": 4
 }
