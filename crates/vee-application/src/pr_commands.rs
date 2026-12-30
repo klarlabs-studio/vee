@@ -247,7 +247,7 @@ fn rewritten_since(thread: &FindingThread, given_at: &str) -> bool {
             thread.text_changed_at.as_deref().and_then(unix_time),
             unix_time(given_at),
         ),
-        (Some(changed), Some(given)) if changed > given
+        (Some(changed), Some(given)) if changed >= given
     )
 }
 
@@ -283,7 +283,11 @@ fn posted_finding(body: &str) -> DecidedFinding {
 /// acknowledgement stored, or, for one from before, what the thread says as
 /// long as nobody has changed it since. Vee rewrites a thread when another
 /// finding takes its place, and that text must not pass for the decided one.
-fn decided_finding(acknowledgement: &Acknowledgement, thread: &FindingThread) -> DecidedFinding {
+fn decided_finding(
+    acknowledgement: &Acknowledgement,
+    thread: &FindingThread,
+    commanded_at: i64,
+) -> DecidedFinding {
     if acknowledgement.finding_text.is_some() {
         return DecidedFinding {
             text: acknowledgement.finding_text.clone(),
@@ -294,7 +298,7 @@ fn decided_finding(acknowledgement: &Acknowledgement, thread: &FindingThread) ->
         .text_changed_at
         .as_deref()
         .and_then(unix_time)
-        .is_some_and(|changed| changed <= acknowledgement.created_at_unix);
+        .is_some_and(|changed| changed < commanded_at);
     if unchanged {
         posted_finding(&thread.body)
     } else {
@@ -567,7 +571,7 @@ pub fn pull_request_decisions(
                         author: command_comment.author.clone(),
                         reason,
                         head_oid: acknowledgement.head_oid.clone(),
-                        decided: decided_finding(&acknowledgement, thread),
+                        decided: decided_finding(&acknowledgement, thread, commanded_at),
                     });
                 }
             }
@@ -593,7 +597,7 @@ pub fn pull_request_decisions(
                         reason,
                         created_at_unix: acknowledgement.created_at_unix,
                         expires_at_unix,
-                        decided: decided_finding(&acknowledgement, thread),
+                        decided: decided_finding(&acknowledgement, thread, commanded_at),
                     });
                 }
             }
@@ -2754,20 +2758,23 @@ mod tests {
     #[test]
     fn an_old_dismissal_reads_only_a_thread_unchanged_since() {
         let old = waive_acknowledgement(1);
-        let unchanged = decided_finding(
-            &old,
-            &thread_changed_at(POSTED, Some("2000-01-01T00:00:00Z")),
-        );
+        let commanded = unix_time(COMMANDED).unwrap();
+        let read = |changed| decided_finding(&old, &thread_changed_at(POSTED, changed), commanded);
+        let unchanged = read(Some("2000-01-01T00:00:00Z"));
         assert_eq!(
             unchanged.text.as_deref(),
             Some("The retry loop never resets its delay.")
         );
         assert_eq!(unchanged.severity, Some(Severity::Medium));
-        for changed in [Some("2999-01-01T00:00:00Z"), None] {
-            assert_eq!(
-                decided_finding(&old, &thread_changed_at(POSTED, changed)),
-                DecidedFinding::default()
-            );
+        // Changed after the command, also before Vee answered it, which can
+        // be much later; in the same second, which came first is not known.
+        for changed in [
+            Some("2999-01-01T00:00:00Z"),
+            Some("2026-11-25T12:00:03Z"),
+            Some(COMMANDED),
+            None,
+        ] {
+            assert_eq!(read(changed), DecidedFinding::default(), "{changed:?}");
         }
         let closed = "**Resolved finding**\n\nVee no longer reports this finding.";
         assert_eq!(posted_finding(closed), DecidedFinding::default());
@@ -2780,7 +2787,10 @@ mod tests {
             &thread(Some("2026-11-25T12:00:01Z")),
             COMMANDED
         ));
-        for unchanged in [Some(COMMANDED), Some("2026-11-25T11:00:00Z"), None] {
+        // The same second can be after: hosts give whole seconds, or more
+        // than are compared.
+        assert!(rewritten_since(&thread(Some(COMMANDED)), COMMANDED));
+        for unchanged in [Some("2026-11-25T11:00:00Z"), None] {
             assert!(!rewritten_since(&thread(unchanged), COMMANDED));
         }
     }
