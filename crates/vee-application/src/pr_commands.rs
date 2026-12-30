@@ -285,6 +285,22 @@ fn shows_dismissed(
     })
 }
 
+/// The line [`crate::finding_history::history_line`] writes.
+fn is_history_line(line: &str) -> bool {
+    !line.contains('\n')
+        && line.starts_with("History here: ")
+        && line.ends_with(" This does not affect the gate.")
+}
+
+/// The line of links a finding's thread lists its sources in.
+fn is_sources_line(line: &str) -> bool {
+    line.strip_prefix("Sources: ").is_some_and(|links| {
+        links
+            .split(", ")
+            .all(|link| link.starts_with("<https://") && link.ends_with('>') && !link.contains(' '))
+    })
+}
+
 /// What a finding thread says of its finding: the severity in its first line
 /// and the text above Vee's trailer. A thread Vee has closed says neither.
 fn posted_finding(body: &str) -> DecidedFinding {
@@ -303,10 +319,10 @@ fn posted_finding(body: &str) -> DecidedFinding {
         let mut text = &rest[..rest.rfind("\n\nVee finding `")?];
         // Vee's own lines below the finding's text, each the last paragraph
         // when it is taken off: the history line comes after the sources.
-        for added in ["History here: ", "Sources: <"] {
-            if let Some((own, last)) = text.rsplit_once("\n\n") {
-                if last.starts_with(added) {
-                    text = own;
+        for own_line in [is_history_line, is_sources_line] {
+            if let Some((above, last)) = text.rsplit_once("\n\n") {
+                if own_line(last) {
+                    text = above;
                 }
             }
         }
@@ -2833,7 +2849,7 @@ mod tests {
         .unwrap()
     }
 
-    const POSTED: &str = "**Medium · correctness** (confidence: 80%)\n\nThe retry loop never resets its delay.\n\nSources: <https://example.com/a>\n\nHistory here: 1 of 2.\n\nVee finding `F1` · snapshot `s1`";
+    const POSTED: &str = "**Medium · correctness** (confidence: 80%)\n\nThe retry loop never resets its delay.\n\nSources: <https://example.com/a>\n\nHistory here: 1 of 2 earlier `correctness` findings people handled were accepted (relevance: low). This does not affect the gate.\n\nVee finding `F1` · snapshot `s1`";
 
     fn thread_changed_at(body: &str, changed_at: Option<&str>) -> FindingThread {
         FindingThread {
@@ -2945,6 +2961,20 @@ mod tests {
         let text = "The log keeps the token.\n\nHistory here: it did before.\n\nSources: <none> are given.\n\nIt still does.";
         let body = POSTED.replace("The retry loop never resets its delay.", text);
         assert_eq!(posted_finding(&body).text.as_deref(), Some(text));
+    }
+
+    #[test]
+    fn a_last_paragraph_that_only_starts_like_vees_own_is_the_findings() {
+        for last in [
+            "History here: the token was logged before and still is.",
+            "Sources: <none> are given for the limit.",
+        ] {
+            let text = format!("The log keeps the token.\n\n{last}");
+            let body = format!(
+                "**Medium · correctness** (confidence: 80%)\n\n{text}\n\nVee finding `F1` · snapshot `s1`"
+            );
+            assert_eq!(posted_finding(&body).text.as_deref(), Some(text.as_str()));
+        }
     }
 
     #[test]
