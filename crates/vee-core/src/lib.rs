@@ -1819,6 +1819,37 @@ mod tests {
         assert!(error.contains("refs/heads/main at 1234567"), "{error}");
     }
 
+    /// A change under review must not decide which findings are joined away
+    /// or which earlier decisions hide one (#237).
+    #[test]
+    fn the_wording_limits_come_from_the_trusted_configuration() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(".vee.yaml");
+        std::fs::write(
+            &path,
+            "version: 1\nreview:\n  sample_same_wording: 100\n  decision_same_wording: 0\n",
+        )
+        .unwrap();
+        let config = RepositoryConfig::load_with_trust(
+            &path,
+            directory.path(),
+            None,
+            false,
+            Some(TrustedSource {
+                source: "refs/heads/main at 1234567",
+                yaml: Some("version: 1\nreview:\n  decision_same_wording: 40\n"),
+                missing: None,
+            }),
+        )
+        .unwrap();
+        assert_eq!(config.review.sample_same_wording(), 15);
+        assert_eq!(config.review.decision_same_wording(), 40);
+        assert_eq!(
+            config.trust.untrusted,
+            ["review.decision_same_wording", "review.sample_same_wording"]
+        );
+    }
+
     #[test]
     fn environment_allowlist_resolves_only_named_host_values() {
         let values = |name: &str| match name {
@@ -6826,7 +6857,8 @@ impl RepositoryConfig {
     /// Replace every guarded setting with `trusted`'s and return the paths
     /// this configuration set differently: providers, verification
     /// profiles, MCP servers, the hosts and token variables of hosting,
-    /// work items and documentation, snapshot exploration, and each
+    /// work items and documentation, snapshot exploration, the two wording
+    /// limits, and each
     /// reviewer's web search and MCP servers.
     fn take_guarded_from(&mut self, trusted: &Self) -> Vec<String> {
         let mut untrusted = Vec::new();
@@ -6869,6 +6901,16 @@ impl RepositoryConfig {
             json_of(&trusted.review.exploration),
         );
         self.review.exploration = trusted.review.exploration.clone();
+        // What these hide is not for the change under review to say (#237).
+        let wording = |config: &Self| {
+            serde_json::json!({
+                "sample_same_wording": config.review.sample_same_wording,
+                "decision_same_wording": config.review.decision_same_wording,
+            })
+        };
+        differ("review", wording(self), wording(trusted));
+        self.review.sample_same_wording = trusted.review.sample_same_wording;
+        self.review.decision_same_wording = trusted.review.decision_same_wording;
         let hosting = |config: &Self| {
             serde_json::json!({
                 "host": config.hosting.host,

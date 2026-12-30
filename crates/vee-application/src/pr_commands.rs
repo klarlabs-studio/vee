@@ -1329,9 +1329,6 @@ pub fn handle(
                 );
             };
             let decisions = pull_request_decisions(&comments, &event.actor_login, &mut authorizer)?;
-            // Before the settings are read: the published review was made
-            // with the head's.
-            check_out_head(root, &event.provider, event.number, &origin.head_oid)?;
             let found = crate::ci::summary_record(&comments, &event.actor_login)
                 .map(|record| record.findings)
                 .unwrap_or_default();
@@ -1365,6 +1362,7 @@ pub fn handle(
                     "Vee has no open findings on this pull request to fix.",
                 );
             }
+            check_out_head(root, &event.provider, event.number, &origin.head_oid)?;
             let reply_to = match comment.kind {
                 ConversationKind::Review => ReplyTarget::Thread {
                     comment_id: comment
