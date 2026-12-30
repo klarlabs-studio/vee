@@ -242,13 +242,14 @@ pub fn finding_threads(comments: &[ConversationComment], actor_login: &str) -> V
 /// Vee rewrote the thread after the person gave their command: it may now say
 /// something they never saw, so the command is not about it.
 fn rewritten_since(thread: &FindingThread, given_at: &str) -> bool {
-    matches!(
-        (
-            thread.text_changed_at.as_deref().and_then(unix_time),
-            unix_time(given_at),
-        ),
-        (Some(changed), Some(given)) if changed >= given
-    )
+    let Some(changed_at) = thread.text_changed_at.as_deref() else {
+        return false;
+    };
+    // A time that cannot be read does not show the thread unchanged.
+    match (unix_time(changed_at), unix_time(given_at)) {
+        (Some(changed), Some(given)) => changed >= given,
+        _ => true,
+    }
 }
 
 const REWRITTEN: &str = "Vee rewrote this thread after your command, so it may no longer show the finding you meant. Read it and give the command again.";
@@ -2816,6 +2817,10 @@ mod tests {
         // The same second can be after: hosts give whole seconds, or more
         // than are compared.
         assert!(rewritten_since(&thread(Some(COMMANDED)), COMMANDED));
+        assert!(rewritten_since(
+            &thread(Some("2026-11-25T11:00:00.123+00:00")),
+            COMMANDED
+        ));
         for unchanged in [Some("2026-11-25T11:00:00Z"), None] {
             assert!(!rewritten_since(&thread(unchanged), COMMANDED));
         }
