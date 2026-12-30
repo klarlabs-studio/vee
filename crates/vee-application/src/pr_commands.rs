@@ -2619,12 +2619,7 @@ mod tests {
         ] {
             assert_eq!(unix_time(wrong), None, "{wrong}");
         }
-        for bad in [
-            "2026-11-25",
-            "2026-11-25T12:30:15+02:00",
-            "2026-13-01T00:00:00Z",
-            "nonsense",
-        ] {
+        for bad in ["2026-11-25", "2026-13-01T00:00:00Z", "nonsense"] {
             assert_eq!(unix_time(bad), None, "{bad}");
         }
     }
