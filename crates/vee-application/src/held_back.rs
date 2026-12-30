@@ -106,10 +106,14 @@ pub(crate) fn held_back(
     if judged.is_empty() {
         return Vec::new();
     }
-    let exactly_dismissed: BTreeSet<&str> = dismissals
-        .iter()
-        .map(|dismissal| dismissal.fingerprint.as_str())
-        .collect();
+    // Findings a dismissal of their own already covers are left out of the
+    // publication; holding them back would list them twice.
+    let exactly_dismissed = |finding: &Finding| {
+        dismissals.iter().any(|dismissal| {
+            dismissal.fingerprint == finding.fingerprint
+                && decision_covers(&dismissal.decided, finding, same_wording).is_some()
+        })
+    };
     findings
         .iter()
         .filter(|finding| {
@@ -117,7 +121,7 @@ pub(crate) fn held_back(
                 finding.severity,
                 Severity::Medium | Severity::Low | Severity::Info
             ) && !blocking.contains(&finding.id)
-                && !exactly_dismissed.contains(finding.fingerprint.as_str())
+                && !exactly_dismissed(finding)
         })
         .filter_map(|finding| {
             // The same code and category is not yet the same complaint (#237).

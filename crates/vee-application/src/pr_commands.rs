@@ -301,9 +301,14 @@ fn posted_finding(body: &str) -> DecidedFinding {
             _ => return None,
         };
         let mut text = &rest[..rest.rfind("\n\nVee finding `")?];
-        // Vee's own lines below the finding's text.
-        for added in ["\n\nSources: <", "\n\nHistory here: "] {
-            text = text.split(added).next().unwrap_or(text);
+        // Vee's own lines below the finding's text, each the last paragraph
+        // when it is taken off: the history line comes after the sources.
+        for added in ["History here: ", "Sources: <"] {
+            if let Some((own, last)) = text.rsplit_once("\n\n") {
+                if last.starts_with(added) {
+                    text = own;
+                }
+            }
         }
         Some(DecidedFinding {
             text: Some(text.to_owned()),
@@ -2931,6 +2936,15 @@ mod tests {
             Some("The retry loop never resets its delay.")
         );
         assert_eq!(posted.severity, Some(Severity::Medium));
+    }
+
+    /// Only the lines Vee adds at the end come off, not a paragraph of the
+    /// finding that starts like them.
+    #[test]
+    fn a_finding_that_talks_like_vees_own_lines_is_read_whole() {
+        let text = "The log keeps the token.\n\nHistory here: it did before.\n\nSources: <none> are given.\n\nIt still does.";
+        let body = POSTED.replace("The retry loop never resets its delay.", text);
+        assert_eq!(posted_finding(&body).text.as_deref(), Some(text));
     }
 
     #[test]

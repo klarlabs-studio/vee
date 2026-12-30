@@ -164,6 +164,26 @@ fn another_problem_in_the_judged_function_is_not_held_back() {
     assert!(held.is_empty());
 }
 
+/// A dismissal of another problem at a finding's identity does not keep a
+/// second dismissal from holding it back (#237).
+#[test]
+fn another_problem_dismissed_at_its_identity_does_not_stop_holding_back() {
+    let mut unrelated = dismissal(None);
+    unrelated.fingerprint = second("medium").fingerprint;
+    unrelated.decided.text =
+        Some("The response body is logged with the access token inside it.".into());
+    let held = held_back(
+        &history(JUDGED, &[]),
+        &[second("medium")],
+        &[],
+        &[unrelated, dismissal(Some("d"))],
+        Some(&record(vec![dismissed()])),
+        "h",
+        15,
+    );
+    assert_eq!(held.len(), 1);
+}
+
 /// A finding on a new or changed line always comes back.
 #[test]
 fn a_finding_on_a_changed_line_comes_back() {
