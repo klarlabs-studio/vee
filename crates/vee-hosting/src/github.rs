@@ -1478,11 +1478,16 @@ impl GitHubAdapter {
                     .iter_mut()
                     .find(|comment| comment.kind == ConversationKind::Review && comment.id == id)
                 {
-                    comment.text_changed_at = Some(
-                        node.get("lastEditedAt")
-                            .and_then(|at| at.as_str())
-                            .map_or_else(|| comment.created_at.clone(), str::to_owned),
-                    );
+                    // `null` is "never edited"; anything else says nothing.
+                    match node.get("lastEditedAt") {
+                        Some(serde_json::Value::Null) => {
+                            comment.text_changed_at = Some(comment.created_at.clone());
+                        }
+                        Some(serde_json::Value::String(at)) => {
+                            comment.text_changed_at = Some(at.clone());
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
@@ -3754,10 +3759,10 @@ mod tests {
             (
                 200,
                 vec![],
-                r#"[{"id":2,"node_id":"PRRC_2","user":{"login":"vee[bot]","type":"Bot"},"body":"finding","created_at":"2026-11-25T11:00:00Z","updated_at":"2026-11-25T13:00:00Z","path":"src/a.rs","line":3},{"id":3,"in_reply_to_id":2,"user":{"login":"bob","type":"User"},"body":"@vee dismiss nope","created_at":"2026-11-25T12:01:00Z","updated_at":"2026-11-25T12:01:00Z","path":"src/a.rs","line":null,"original_line":3}]"#.into(),
+                r#"[{"id":2,"node_id":"PRRC_2","user":{"login":"vee[bot]","type":"Bot"},"body":"finding","created_at":"2026-11-25T11:00:00Z","updated_at":"2026-11-25T13:00:00Z","path":"src/a.rs","line":3},{"id":4,"node_id":"PRRC_4","user":{"login":"vee[bot]","type":"Bot"},"body":"another","created_at":"2026-11-25T11:00:00Z","updated_at":"2026-11-25T14:00:00Z","path":"src/a.rs","line":9},{"id":3,"in_reply_to_id":2,"user":{"login":"bob","type":"User"},"body":"@vee dismiss nope","created_at":"2026-11-25T12:01:00Z","updated_at":"2026-11-25T12:01:00Z","path":"src/a.rs","line":null,"original_line":3}]"#.into(),
             ),
             // Comment 2 moved; its text never did.
-            (200, vec![], r#"{"data":{"nodes":[{"databaseId":2,"lastEditedAt":null}]}}"#.into()),
+            (200, vec![], r#"{"data":{"nodes":[{"databaseId":2,"lastEditedAt":null},{"databaseId":4}]}}"#.into()),
             (200, vec![], r#"{"permission":"write","role_name":"maintain"}"#.into()),
             (404, vec![], r#"{"message":"Not Found"}"#.into()),
             (
@@ -3773,17 +3778,22 @@ mod tests {
         .unwrap();
         let pull_request = reference("127.0.0.1");
         let comments = adapter.list_conversation(&pull_request).unwrap();
-        assert_eq!(comments.len(), 3);
+        assert_eq!(comments.len(), 4);
+        assert_eq!(
+            comments[2].text_changed_at.as_deref(),
+            Some("2026-11-25T14:00:00Z"),
+            "an answer without the field says nothing about an edit"
+        );
         assert_eq!(comments[0].kind, ConversationKind::Conversation);
         assert!(comments[1].author_is_bot && !comments[0].author_is_bot);
-        assert_eq!(comments[2].in_reply_to.as_deref(), Some("2"));
+        assert_eq!(comments[3].in_reply_to.as_deref(), Some("2"));
         assert_eq!(
             comments[1].text_changed_at.as_deref(),
             Some("2026-11-25T11:00:00Z"),
             "a resolved or moved comment whose text stayed is unchanged"
         );
         assert_eq!(
-            comments[2].line,
+            comments[3].line,
             Some(3),
             "outdated comments keep their original line"
         );
@@ -3833,7 +3843,7 @@ mod tests {
             requests[2]
         );
         assert!(
-            requests[2].contains(r#""ids":["PRRC_2"]"#),
+            requests[2].contains(r#""ids":["PRRC_2","PRRC_4"]"#),
             "only the comment that moved is asked about: {}",
             requests[2]
         );

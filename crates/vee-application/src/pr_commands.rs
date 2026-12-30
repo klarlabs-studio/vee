@@ -253,11 +253,43 @@ fn rewritten_since(thread: &FindingThread, given_at: &str) -> bool {
     }
 }
 
+const UNREADABLE: &str =
+    "Vee cannot read a finding in this thread, so there is nothing to decide about here.";
+
 const REWRITTEN: &str = "Vee rewrote this thread after your command, so it may no longer show the finding you meant. Read it and give the command again.";
+
+/// The finding a command on this thread is about, or why the command cannot
+/// be taken: a thread Vee rewrote since, or one that shows no finding.
+fn judged_finding(thread: &FindingThread, given_at: &str) -> Result<DecidedFinding, &'static str> {
+    if rewritten_since(thread, given_at) {
+        return Err(REWRITTEN);
+    }
+    let shown = posted_finding(&thread.body);
+    if shown.text.is_none() {
+        return Err(UNREADABLE);
+    }
+    Ok(shown)
+}
+
+/// Whether the thread still shows a finding a person dismissed.
+fn shows_dismissed(
+    thread: &FindingThread,
+    dismissals: &[PullRequestDismissal],
+    same_wording: u8,
+) -> bool {
+    let shown = posted_finding(&thread.body);
+    dismissals.iter().any(|dismissal| {
+        dismissal.fingerprint == thread.fingerprint
+            && dismissal.decided != DecidedFinding::default()
+            && decision_covers_shown(&dismissal.decided, &shown, same_wording)
+    })
+}
 
 /// What a finding thread says of its finding: the severity in its first line
 /// and the text above Vee's trailer. A thread Vee has closed says neither.
 fn posted_finding(body: &str) -> DecidedFinding {
+    // A comment edited on the web has CRLF line ends.
+    let body = body.replace("\r\n", "\n");
     let read = || {
         let (header, rest) = body.split_once("\n\n")?;
         let severity = match header.strip_prefix("**")?.split_once(" · ")?.0 {
@@ -1188,11 +1220,11 @@ pub fn handle(
                     &no_target(&command),
                 );
             };
-            if rewritten_since(&thread, &comment.created_at) {
-                return refuse(host, &pull_request, &comment, &command, REWRITTEN);
-            }
             // The thread as the person saw it when they gave the command.
-            let posted = posted_finding(&thread.body);
+            let posted = match judged_finding(&thread, &comment.created_at) {
+                Ok(posted) => posted,
+                Err(why) => return refuse(host, &pull_request, &comment, &command, why),
+            };
             let acknowledgement = Acknowledgement {
                 command_id: comment.id.clone(),
                 command: "dismiss".into(),
@@ -1247,10 +1279,10 @@ pub fn handle(
                 return refuse(host, &pull_request, &comment, &command, &capitalized(&why));
             }
             let created_at_unix = crate::current_unix_time().map_err(anyhow::Error::msg)?;
-            if rewritten_since(&thread, &comment.created_at) {
-                return refuse(host, &pull_request, &comment, &command, REWRITTEN);
-            }
-            let posted = posted_finding(&thread.body);
+            let posted = match judged_finding(&thread, &comment.created_at) {
+                Ok(posted) => posted,
+                Err(why) => return refuse(host, &pull_request, &comment, &command, why),
+            };
             let acknowledgement = Acknowledgement {
                 command_id: comment.id.clone(),
                 command: "waive".into(),
@@ -1350,13 +1382,11 @@ pub fn handle(
             let found = crate::ci::summary_record(&comments, &event.actor_login)
                 .map(|record| record.findings)
                 .unwrap_or_default();
-            let dismissed = decisions.dismissed_fingerprints(
-                &found,
-                workspace
-                    .effective_config(None)?
-                    .review
-                    .decision_same_wording(),
-            );
+            let same_wording = workspace
+                .effective_config(None)?
+                .review
+                .decision_same_wording();
+            let dismissed = decisions.dismissed_fingerprints(&found, same_wording);
             let open: std::collections::BTreeSet<String> = found
                 .into_iter()
                 .map(|finding| finding.fingerprint)
@@ -1364,7 +1394,9 @@ pub fn handle(
             let mut targets: Vec<FindingThread> = threads
                 .iter()
                 .filter(|thread| {
-                    open.contains(&thread.fingerprint) && !dismissed.contains(&thread.fingerprint)
+                    open.contains(&thread.fingerprint)
+                        && !dismissed.contains(&thread.fingerprint)
+                        && !shows_dismissed(thread, &decisions.dismissals, same_wording)
                 })
                 .cloned()
                 .collect();
@@ -2888,6 +2920,48 @@ mod tests {
             30,
         );
         assert!(other.contains(note), "{other}");
+    }
+
+    /// A person editing the comment on the web turns its line ends into CRLF.
+    #[test]
+    fn a_thread_with_crlf_line_ends_still_says_what_it_shows() {
+        let posted = posted_finding(&POSTED.replace('\n', "\r\n"));
+        assert_eq!(
+            posted.text.as_deref(),
+            Some("The retry loop never resets its delay.")
+        );
+        assert_eq!(posted.severity, Some(Severity::Medium));
+    }
+
+    #[test]
+    fn a_command_needs_a_thread_that_shows_its_finding() {
+        let before = Some("2026-11-25T11:00:00Z");
+        let shown = judged_finding(&thread_changed_at(POSTED, before), COMMANDED);
+        assert!(shown.is_ok_and(|finding| finding.text.is_some()));
+        let closed = thread_changed_at("**Resolved finding**\n\nGone.", before);
+        assert_eq!(judged_finding(&closed, COMMANDED), Err(UNREADABLE));
+    }
+
+    /// `@vee fix all` leaves a thread alone that shows what was dismissed,
+    /// also when another finding now stands at its place.
+    #[test]
+    fn a_thread_that_shows_a_dismissed_finding_stays_dismissed() {
+        let dismissal = |text: Option<&str>| PullRequestDismissal {
+            fingerprint: "sha256:f1".into(),
+            finding_id: "F1".into(),
+            author: "alice".into(),
+            reason: "fine".into(),
+            head_oid: None,
+            decided: DecidedFinding {
+                text: text.map(str::to_owned),
+                severity: text.map(|_| Severity::Medium),
+            },
+        };
+        let thread = thread_changed_at(POSTED, None);
+        let shows = |text| shows_dismissed(&thread, &[dismissal(text)], 30);
+        assert!(shows(Some("The delay of the retry loop is never reset.")));
+        assert!(!shows(Some("The access token is written to the log.")));
+        assert!(!shows(None), "a decision nobody can read hides nothing");
     }
 
     /// A finding's text is a model's; in the hidden marker it ends nothing.
