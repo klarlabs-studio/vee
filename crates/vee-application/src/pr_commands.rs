@@ -435,7 +435,13 @@ pub fn unix_time(rfc3339: &str) -> Option<i64> {
     let offset = match rest.as_bytes() {
         b"Z" => 0,
         [sign @ (b'+' | b'-'), _, _, b':', _, _] => {
-            let digits = |range: std::ops::Range<usize>| rest.get(range)?.parse::<u8>().ok();
+            // Digits only: `parse` alone would take a sign.
+            let digits = |range: std::ops::Range<usize>| {
+                rest.get(range)
+                    .filter(|part| part.bytes().all(|byte| byte.is_ascii_digit()))?
+                    .parse::<u8>()
+                    .ok()
+            };
             let (hours, minutes) = (digits(1..3)?, digits(4..6)?);
             if hours > 23 || minutes > 59 {
                 return None;
@@ -2667,6 +2673,7 @@ mod tests {
             "2026-11-25T12:30:15",
             "2026-11-25T12:30:15.Z",
             "2026-11-25T12:30:15+0200",
+            "2026-11-25T12:30:15++1:00",
             "2026-11-25T12:30:15+24:00",
             "2026-11-25T12:30:15.1x+02:00",
         ] {
