@@ -4830,3 +4830,78 @@ fn a_rated_finding_matches_the_published_output_schemas() {
         }
     }
 }
+
+/// Every answer the code knows is one the published schemas allow, and the
+/// other way round. The matches make a new variant fail to compile until it
+/// is listed here.
+#[test]
+fn the_schemas_list_exactly_the_answers_the_code_knows() {
+    use vee_core::severity::{Damage, When};
+    let damages: Vec<Damage> =
+        std::iter::successors(Some(Damage::DataUnrecoverable), |damage| match damage {
+            Damage::DataUnrecoverable => Some(Damage::Security),
+            Damage::Security => Some(Damage::WrongResult),
+            Damage::WrongResult => Some(Damage::CheckPassesWrongly),
+            Damage::CheckPassesWrongly => Some(Damage::CrashOrNoResult),
+            Damage::CrashOrNoResult => Some(Damage::Degraded),
+            Damage::Degraded => Some(Damage::Cosmetic),
+            Damage::Cosmetic => None,
+        })
+        .collect();
+    let whens: Vec<When> = std::iter::successors(Some(When::NormalUse), |when| match when {
+        When::NormalUse => Some(When::ChosenByOutsider),
+        When::ChosenByOutsider => Some(When::Unusual),
+        When::Unusual => None,
+    })
+    .collect();
+    let damages = serde_json::to_value(damages).unwrap();
+    let whens = serde_json::to_value(whens).unwrap();
+    for (name, text, pointer) in [
+        (
+            "provider-findings-v1",
+            include_str!("../../../../schemas/provider-findings-v1.schema.json"),
+            "/properties/findings/items/properties/facts",
+        ),
+        (
+            "review-output-v2",
+            include_str!("../../../../schemas/review-output-v2.schema.json"),
+            "/properties/findings/items/properties/rating/properties/facts",
+        ),
+        (
+            "findings-list-v2",
+            include_str!("../../../../schemas/findings-list-v2.schema.json"),
+            "/$defs/finding/properties/rating/properties/facts",
+        ),
+        (
+            "finding-detail-v2",
+            include_str!("../../../../schemas/finding-detail-v2.schema.json"),
+            "/properties/finding/properties/finding/properties/rating/properties/facts",
+        ),
+    ] {
+        let schema: serde_json::Value = serde_json::from_str(text).unwrap();
+        let facts = schema.pointer(pointer).expect(name);
+        assert_eq!(facts["properties"]["damage"]["enum"], damages, "{name}");
+        assert_eq!(facts["properties"]["when"]["enum"], whens, "{name}");
+        let validator = jsonschema::validator_for(facts).expect(name);
+        for damage in damages.as_array().unwrap() {
+            for when in whens.as_array().unwrap() {
+                let answers = serde_json::json!({"damage": damage, "when": when});
+                assert!(validator.is_valid(&answers), "{name} refuses {answers}");
+                let stored = serde_json::to_value(
+                    vee_core::severity::SeverityFacts::from_provider(answers).expect(name),
+                )
+                .unwrap();
+                assert!(validator.is_valid(&stored), "{name} refuses {stored}");
+            }
+        }
+        for wrong in [
+            serde_json::json!({}),
+            serde_json::json!({"damage": "degraded"}),
+            serde_json::json!({"when": "unusual"}),
+            serde_json::json!({"damage": "other", "when": "unusual"}),
+            serde_json::json!({"damage": "degraded", "when": "unusual", "extra": 1}),
+        ] {
+            assert!(!validator.is_valid(&wrong), "{name} accepts {wrong}");
+        }
+    }
+}

@@ -271,6 +271,8 @@ fn a_test_a_build_script_or_a_workflow_may_be_lowered() {
         "services/api/Dockerfile",
         "build.rs",
         "crates/shop/build.rs",
+        "src/__tests__/conftest.py",
+        "src/test/resources/Dockerfile",
         "scripts/pack.sh",
         "scripts/seed/main_test.go",
     ] {
@@ -299,6 +301,12 @@ fn any_other_path_is_product_code() {
         "src/main/java/shop/test/Probe.java",
         "src/main/java/shop/CartTest.java",
         "tests/store.go",
+        // below a `src` folder these names are ordinary files
+        "src/build.rs",
+        "crates/shop/src/build.rs",
+        "src/Dockerfile",
+        "shop/src/deploy/Makefile",
+        "src/shop/conftest.py",
         // a Go file that is not `_test.go` may ship, wherever it lies
         "__tests__/store.go",
         "web/__tests__/server.go",

@@ -77,12 +77,15 @@ backslash, a leading or a doubled slash, and a finding without a path.
 | Kind | Paths |
 |---|---|
 | Test folders | `tests`, `test`, `__tests__`, `testdata`. Below a `src` folder only `src/test` and `__tests__` count. |
-| Test files | `*_test.go`, `*.test.*` and `*.spec.*` of TypeScript and JavaScript, `conftest.py` |
-| Build | `Makefile`, `Dockerfile`, `build.rs`, and the root folder `scripts/` |
+| Test files | `*_test.go`, `*.test.*` and `*.spec.*` of TypeScript and JavaScript; `conftest.py` outside every `src` folder |
+| Build | `Makefile`, `Dockerfile` and `build.rs` outside every `src` folder, and the root folder `scripts/` |
 | Workflows and CI, at the root only | `.github/workflows/`, `.circleci/`, `.buildkite/`, `.gitlab-ci.yml`, `azure-pipelines.yml`, `bitbucket-pipelines.yml`, `Jenkinsfile` |
 
 A `.go` file that does not end in `_test.go` never counts, wherever it lies: in a test folder, in `__tests__` or in
 `scripts/`, it is an ordinary package file that may ship.
+
+Below a `src` folder, a file named `build.rs`, `Dockerfile`, `Makefile` or `conftest.py` may be an ordinary part of the
+product, so its name alone does not count; in `src/test` or `__tests__` it does, as any file there.
 
 Nothing under `src/main/` counts. Vee cannot see what a release ships: a `build.rs` or a script a package runs on install is
 read as a build script. The three test-path helpers in the application crate are not used: they serve ordering and pairing,

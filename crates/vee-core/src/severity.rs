@@ -191,7 +191,7 @@ const TEST_NAME_ENDINGS: &[&str] = &[
     ".spec.mjs",
     ".spec.cjs",
 ];
-/// Test and build files by their whole name, wherever they lie.
+/// Test and build files by their whole name, outside every `src` folder.
 const TEST_AND_BUILD_FILES: &[&str] = &["conftest.py", "Makefile", "Dockerfile", "build.rs"];
 /// CI folders and files, only at the root of the repository.
 const CI_FOLDERS: &[&str] = &[".github/workflows/", ".circleci/", ".buildkite/"];
@@ -224,7 +224,8 @@ pub fn may_be_lowered(path: &str) -> bool {
     if folders.windows(2).any(|pair| pair == ["src", "main"]) {
         return false;
     }
-    if TEST_AND_BUILD_FILES.contains(name)
+    // Below `src` such a name is an ordinary file, such as a module `build.rs`.
+    if (TEST_AND_BUILD_FILES.contains(name) && !folders.contains(&"src"))
         || TEST_NAME_ENDINGS
             .iter()
             .any(|ending| name.ends_with(ending))
