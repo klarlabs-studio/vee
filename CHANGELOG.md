@@ -10,6 +10,12 @@ change configuration and output contracts.
 
 - **Most old dismissals come back once.** A dismissal or waiver now counts only for the finding it was made about. For one given before this version, Vee can read what was decided only from its own thread, and only if that thread was not changed since. Vee changes a thread whenever it stops showing a finding or shows another one there, so most old dismissals on open pull requests cannot be read, and their findings are reported again. Dismiss them once more where the reason still holds.
 - The review store moves to schema 17. A copy from before the upgrade is kept beside it, for the older version.
+- **Severities change, so a blocking threshold may stop more changes than before, or fewer.** Vee now decides the severity from
+  the reviewer's answers. In a trial over 44 findings, 27 or 28 were critical or high, against 18 when they were first
+  reported, so a policy that blocks on `critical` and `high` can stop more changes. A wrong result, a missed check or a crash
+  that needs a rare condition is `medium` and does not block by default. Recorded findings keep their severity, and reviews
+  made with the old instructions are not reused. If the gate is too strict or too loose for you, look at
+  `policy.block_severities` and `policy.severity_floors`.
 
 ### Changes
 

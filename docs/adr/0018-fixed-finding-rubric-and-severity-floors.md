@@ -2,6 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-11-24
+- **Amended:** how a severity is decided is now [ADR 0085](0085-severity-is-decided-from-facts.md).
 
 ## Context
 

@@ -4768,3 +4768,52 @@ fn merging_reports_keeps_the_rating_of_the_severity_it_keeps() {
         Some(vee_core::severity::Rating::Facts { .. })
     ));
 }
+
+/// ADR 0085: a finding with its rating is what the published output schemas
+/// describe, lowered, decided from facts or with the reviewer's own severity.
+#[test]
+fn a_rated_finding_matches_the_published_output_schemas() {
+    let output = br#"{"schema_version":1,"findings":[
+        {"category":"c","severity":"high","rationale":"lowered","path":"tests/a.rs","line":1,"facts":{"damage":"security","when":"unusual","evidence":"e","already_possible":true,"already_possible_reason":"r"}},
+        {"category":"c","severity":"high","rationale":"decided","facts":{"damage":"degraded","when":"normal_use"}},
+        {"category":"c","severity":"high","rationale":"own"}]}"#;
+    let findings =
+        vee_core::parse_provider_findings(output, std::path::Path::new("/")).expect("parses");
+    for (name, text, pointer) in [
+        (
+            "review-output-v2",
+            include_str!("../../../../schemas/review-output-v2.schema.json"),
+            "/properties/findings/items",
+        ),
+        (
+            "findings-list-v2",
+            include_str!("../../../../schemas/findings-list-v2.schema.json"),
+            "/$defs/finding",
+        ),
+        (
+            "finding-detail-v2",
+            include_str!("../../../../schemas/finding-detail-v2.schema.json"),
+            "/properties/finding/properties/finding",
+        ),
+    ] {
+        let schema: serde_json::Value = serde_json::from_str(text).unwrap();
+        let mut finding_schema = schema.pointer(pointer).expect(name).clone();
+        assert!(finding_schema["properties"]["rating"].is_object(), "{name}");
+        if let Some(definitions) = schema.get("$defs") {
+            finding_schema["$defs"] = definitions.clone();
+        }
+        let validator = jsonschema::validator_for(&finding_schema).expect(name);
+        for finding in &findings {
+            let value = serde_json::to_value(finding).unwrap();
+            let errors: Vec<String> = validator
+                .iter_errors(&value)
+                .map(|error| error.to_string())
+                .collect();
+            assert!(
+                errors.is_empty(),
+                "{name} {}: {errors:?}",
+                finding.rationale
+            );
+        }
+    }
+}
