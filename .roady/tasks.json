@@ -11,6 +11,7 @@
     {"name":"Security","group":"Type","description":"Protects the project or its users"}
   ],
   "tasks": {
+    "task-34cae2e2": {"labels":["Bug"],"triage":{"status":"triage","since":"2026-12-31T13:04:56.932894Z"}},
     "task-gh-135": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},
     "task-gh-160": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},
     "task-gh-164": {"labels":["Feature"],"triage":{"status":"accepted","since":"2026-12-30T05:28:23.040313Z","accepted_by":"agent:supervisor","accepted_at":"2026-12-30T05:28:23.040313Z"}},

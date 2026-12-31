@@ -261,10 +261,21 @@
       "source": {
         "doc": "https://github.com/klarlabs-studio/vee/issues/250"
       }
+    },
+    {
+      "id": "task-34cae2e2",
+      "title": "A dismissal read back from a comment may include the severity floor note",
+      "description": "When a severity floor raises a finding, the pull request comment puts the line 'Raised from \u003cseverity\u003e by a severity floor (...)' above the finding's text. A decision read back from that comment takes off the history and sources lines below the text, but not this one, so the stored text would start with it and may no longer match the finding it was made about. Read from the code, not reproduced. First step: a test that posts a raised finding and reads the decision back; if it includes the line, put the note below the text or take it off when reading, as is done for the note on a lowered severity (ADR 0085).",
+      "priority": "medium",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "human",
+      "source": {}
     }
   ],
   "approval_status": "pending",
   "created_at": "2026-12-30T06:28:23.039876+01:00",
-  "updated_at": "2026-12-30T12:59:06.908656+01:00",
-  "version": 4
+  "updated_at": "2026-12-31T14:04:56.942178+01:00",
+  "version": 5
 }
