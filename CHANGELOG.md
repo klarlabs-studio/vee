@@ -11,6 +11,13 @@ change configuration and output contracts.
 - **Most old dismissals come back once.** A dismissal or waiver now counts only for the finding it was made about. For one given before this version, Vee can read what was decided only from its own thread, and only if that thread was not changed since. Vee changes a thread whenever it stops showing a finding or shows another one there, so most old dismissals on open pull requests cannot be read, and their findings are reported again. Dismiss them once more where the reason still holds.
 - The review store moves to schema 17. A copy from before the upgrade is kept beside it, for the older version.
 
+### Changes
+
+- A finding's severity is decided from the reviewer's answers to closed questions, not picked by the reviewer
+  ([#226](https://github.com/klarlabs-studio/vee/issues/226), [#173](https://github.com/klarlabs-studio/vee/issues/173),
+  [ADR 0085](docs/adr/0085-severity-is-decided-from-facts.md)). Recorded findings keep their severity. A severity lowered
+  because the same party could do the harm directly says what it was and why. A review request is somewhat longer.
+
 ### Fixes
 
 - A dismissal or waiver no longer hides another problem reported at the same place ([#237](https://github.com/klarlabs-studio/vee/issues/237)). It was matched by the finding's identity, which is made from the place. Now the finding also has to say the same: it has to share at least 30% of its wording with the dismissed or waived one, a new setting, `review.decision_same_wording`.

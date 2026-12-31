@@ -22,6 +22,10 @@ The reviewer answers closed questions about each finding, and code decides the s
 
 `evidence` is one short sentence naming the code that shows `damage` and `when`.
 
+The questions are said once, in the review prompt, which is about 400 tokens longer. The published findings schema leaves
+`facts` optional; the schema a reviewer is sent requires it. The reviewer still gives a severity, under the wording from
+before, which counts only without usable facts.
+
 ### The table
 
 | damage | normal_use | chosen_by_outsider | unusual |
@@ -48,7 +52,8 @@ It makes a finding at most low, and only when all of this holds:
 - The answer comes with a reason that is not empty. Without one the finding keeps the table's severity.
 
 When it lowers a finding, the finding and the output say so, with the severity it would have had and the reason, so that a person
-can disagree.
+can disagree: the saved record and JSON (`rating`), the review view and report, `findings show`, the pull request thread and SARIF.
+The local web interface does not show it yet.
 
 ### What stays as it is
 
