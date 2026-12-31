@@ -1,6 +1,6 @@
 //! ADR 0085: the reviewer answers closed questions, and code decides the severity.
 
-use vee_core::severity::{decide_severity, Damage, Lowered, SeverityFacts, When};
+use vee_core::severity::{decide_severity, Damage, Lowered, Rating, SeverityFacts, When};
 use vee_core::Severity::{self, Critical, High, Low, Medium};
 
 fn facts(damage: Damage, when: When) -> SeverityFacts {
@@ -142,4 +142,79 @@ fn example_findings_get_their_expected_severity() {
 fn a_recoverable_overwrite_after_a_rare_failure_is_medium() {
     let decided = decide_severity(&facts(Damage::WrongResult, When::Unusual));
     assert_eq!(decided.severity, Medium);
+}
+
+fn reviewed(finding_fields: &str) -> vee_core::Finding {
+    let output = format!(
+        r#"{{"schema_version":1,"findings":[{{"category":"c","severity":"medium","rationale":"r"{finding_fields}}}]}}"#
+    );
+    vee_core::parse_provider_findings(output.as_bytes(), std::path::Path::new("/"))
+        .expect("findings parse")
+        .remove(0)
+}
+
+#[test]
+fn a_reviewers_facts_decide_the_severity() {
+    let finding = reviewed(
+        r#","facts":{"damage":"security","when":"normal_use","evidence":"e","already_possible":null,"already_possible_reason":null}"#,
+    );
+    assert_eq!(finding.severity, Critical);
+    assert!(matches!(
+        finding.rating,
+        Some(Rating::Facts { lowered: None, .. })
+    ));
+    assert_eq!(finding.rating.and_then(|rating| rating.note()), None);
+}
+
+#[test]
+fn a_lowered_finding_says_what_it_was_and_why() {
+    let finding = reviewed(
+        r#","facts":{"damage":"security","when":"chosen_by_outsider","already_possible":true,"already_possible_reason":"the same change can edit the step"}"#,
+    );
+    assert_eq!(finding.severity, Low);
+    assert_eq!(
+        finding.rating.and_then(|rating| rating.note()).as_deref(),
+        Some("Lowered from critical: the reviewer says the same party could do this directly: the same change can edit the step")
+    );
+}
+
+#[test]
+fn without_usable_facts_the_reviewers_severity_stays_and_says_so() {
+    for fields in [
+        "",
+        r#","facts":null"#,
+        r#","facts":{"damage":"catastrophic","when":"normal_use"}"#,
+        r#","facts":{"damage":"security"}"#,
+        r#","facts":"security""#,
+    ] {
+        let finding = reviewed(fields);
+        assert_eq!(finding.severity, Medium, "{fields}");
+        assert_eq!(finding.rating, Some(Rating::Reviewer), "{fields}");
+        assert_eq!(
+            finding.rating.and_then(|rating| rating.note()).as_deref(),
+            Some("Severity is the reviewer's own, not decided from facts.")
+        );
+    }
+}
+
+#[test]
+fn a_finding_recorded_before_keeps_its_severity_and_serializes_as_it_did() {
+    let recorded = r#"{"id":"f","fingerprint":"p","category":"c","severity":"critical","confidence":null,"rationale":"r","path":null,"line":null,"provenance":"model_inference"}"#;
+    let finding: vee_core::Finding = serde_json::from_str(recorded).expect("parses");
+    assert_eq!((finding.severity, &finding.rating), (Critical, &None));
+    let written = serde_json::to_value(&finding).expect("serializes");
+    assert!(written.get("rating").is_none());
+}
+
+#[test]
+fn a_long_reason_is_cut() {
+    let long = "x".repeat(2000);
+    let finding = reviewed(&format!(
+        r#","facts":{{"damage":"security","when":"unusual","already_possible":true,"already_possible_reason":"{long}","evidence":"{long}"}}"#
+    ));
+    let Some(Rating::Facts { facts, lowered }) = finding.rating else {
+        panic!("facts expected");
+    };
+    assert_eq!(facts.evidence.map(|text| text.len()), Some(500));
+    assert_eq!(lowered.map(|lowered| lowered.reason.len()), Some(500));
 }

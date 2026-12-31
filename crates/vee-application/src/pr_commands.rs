@@ -319,7 +319,11 @@ fn posted_finding(body: &str) -> DecidedFinding {
         let mut text = &rest[..rest.rfind("\n\nVee finding `")?];
         // Vee's own lines below the finding's text, each the last paragraph
         // when it is taken off: the history line comes after the sources.
-        for own_line in [is_history_line, is_sources_line] {
+        for own_line in [
+            is_history_line,
+            is_sources_line,
+            vee_core::severity::is_lowered_note,
+        ] {
             if let Some((above, last)) = text.rsplit_once("\n\n") {
                 if own_line(last) {
                     text = above;
@@ -2515,6 +2519,39 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
     use vee_hosting::{HostingError, PullRequestOrigin};
+
+    /// ADR 0085: the thread says that a severity was lowered, and a decision
+    /// read from that thread is still about the finding's own text.
+    #[test]
+    fn a_lowered_findings_thread_says_so_and_a_decision_reads_its_text() {
+        let output = br#"{"schema_version":1,"findings":[{"category":"c","severity":"high","rationale":"The step follows a link.","path":"a.sh","line":1,"facts":{"damage":"security","when":"chosen_by_outsider","already_possible":true,"already_possible_reason":"the same change\ncan edit @the step"}}]}"#;
+        let finding = vee_core::parse_provider_findings(output, std::path::Path::new("/"))
+            .unwrap()
+            .remove(0);
+        let gate = serde_json::from_value(serde_json::json!({
+            "schema_version": 1, "decision_id": "d", "snapshot_id": "s", "status": "pass",
+            "policy_digest": "p", "effective_config_digest": "c", "blocking_findings": [],
+            "verification_run_ids": [], "evidence_digest": "e", "reasons": []
+        }))
+        .unwrap();
+        let published = crate::publication::findings_for_publication(&[finding], &gate);
+        let pull_request = vee_hosting::PullRequestRef {
+            repository: vee_hosting::RepositoryRef {
+                host: "example.com".into(),
+                full_name: "o/r".into(),
+            },
+            number: 1,
+        };
+        let body =
+            crate::publication::finding_thread(&published[0], "a.sh", 1, &pull_request, "s", "k")
+                .body;
+        assert!(body.contains("\n\nLowered from critical: "), "{body}");
+        assert!(!body.contains(" @the"), "{body}");
+        assert_eq!(
+            posted_finding(&body).text.as_deref(),
+            Some("The step follows a link.")
+        );
+    }
 
     #[test]
     fn commands_are_read_from_the_first_line_that_starts_with_vee() {

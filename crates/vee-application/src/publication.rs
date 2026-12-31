@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 use vee_core::ports::{FindingRepository, HostedDeliveryRepository};
+use vee_core::severity::Rating;
 use vee_core::{Finding, FindingRecord, FindingStatus, GateDecision, GateStatus, Severity};
 use vee_hosting::{
     CheckConclusion, CheckRun, CheckStatus, DiffSide, PullRequestFile, PullRequestRef,
@@ -131,6 +132,17 @@ pub fn findings_for_publication(findings: &[Finding], gate: &GateDecision) -> Ve
                 }
             }
             published
+        })
+        .collect();
+    // A lowered severity is said below the finding's text (ADR 0085), where
+    // reading a decision back from the thread can tell it from the text.
+    let findings: Vec<Finding> = findings
+        .into_iter()
+        .map(|mut finding| {
+            if let Some(note) = finding.rating.as_ref().and_then(Rating::lowered_note) {
+                finding.rationale = format!("{}\n\n{note}", finding.rationale);
+            }
+            finding
         })
         .collect();
     let Some(inputs) = gate.replay_inputs.as_ref() else {
@@ -631,6 +643,7 @@ mod tests {
     #[test]
     fn a_thread_lists_the_pages_its_finding_cites() {
         let mut finding = Finding {
+            rating: None,
             known: None,
             cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
@@ -770,6 +783,7 @@ mod tests {
             ["sha256:gone", "sha256:kept"]
         );
         let kept = Finding {
+            rating: None,
             known: None,
             cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
@@ -894,6 +908,7 @@ mod tests {
         }))
         .unwrap();
         let finding = |id: &str, path: &str| Finding {
+            rating: None,
             known: None,
             cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
@@ -945,6 +960,7 @@ mod tests {
 
     fn finding(id: &str, line: u32, severity: Severity) -> Finding {
         Finding {
+            rating: None,
             known: None,
             cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),

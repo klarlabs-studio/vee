@@ -2,6 +2,7 @@ use crate::tone;
 use crate::view::{summary, Cell, Span, Style, ToView, Tone, View};
 use crate::views::serde_name;
 use vee_application::{ReviewResult, ReviewerOutcome};
+use vee_core::severity::Rating;
 use vee_core::Finding;
 
 const SUMMARY_WIDTH: usize = 56;
@@ -235,6 +236,10 @@ pub(crate) fn findings_table(findings: &[Finding], blocking: &[String]) -> View 
             .into_iter()
             .map(|finding| {
                 let mut severity = tone::severity(finding.severity);
+                if let Some(from) = finding.rating.as_ref().and_then(Rating::lowered_from) {
+                    let note = format!("lowered from {}", from.as_str());
+                    severity = severity.then(Span::new(note, Style::Muted));
+                }
                 if blocking.contains(&finding.id) {
                     severity = severity.then(Span::new("blocks", Style::Strong));
                 } else if finding.advisory {
@@ -320,6 +325,9 @@ pub fn review_report(review: &ReviewResult) -> View {
                     ),
                     ("ID".into(), Cell::id(&finding.id)),
                 ]);
+            if let Some(note) = finding.rating.as_ref().and_then(Rating::note) {
+                view = view.paragraph(Cell::plain(note));
+            }
         }
     }
     let disputed: Vec<_> = review

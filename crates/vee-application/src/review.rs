@@ -1713,7 +1713,7 @@ pub fn run_review_with_provider_and_selection_context(
         let mut request_payload = serde_json::json!({
             "schema_version":1,
             "output_schema_version":1,
-            "output_schema":serde_json::from_str::<serde_json::Value>(include_str!("../../../schemas/provider-findings-v1.schema.json")).map_err(|error| error.to_string())?,
+            "output_schema":review_output_schema()?,
             "snapshot_id":snapshot,
             "reviewer_id":reviewer_id,
             "instructions":instructions,
@@ -3443,6 +3443,23 @@ fn joined_rationale(rationales: &[String]) -> String {
         .join(vee_core::ADDITIONAL_RATIONALE)
 }
 
+/// The schema a reviewer answers to: the published one, with `facts` required
+/// so that a reviewer answers the questions of ADR 0085. The published schema
+/// leaves it optional, and a finding without usable facts still counts.
+pub(crate) fn review_output_schema() -> Result<serde_json::Value, String> {
+    let mut schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/provider-findings-v1.schema.json"
+    ))
+    .map_err(|error| error.to_string())?;
+    let item = &mut schema["properties"]["findings"]["items"];
+    item["properties"]["facts"]["type"] = "object".into();
+    item["required"]
+        .as_array_mut()
+        .ok_or("the findings schema lists no required fields")?
+        .push("facts".into());
+    Ok(schema)
+}
+
 pub(crate) fn deduplicate_findings(findings: Vec<vee_core::Finding>) -> Vec<vee_core::Finding> {
     let mut merged = Vec::<vee_core::Finding>::new();
     let mut rationales = Vec::<Vec<String>>::new();
@@ -3470,6 +3487,7 @@ pub(crate) fn deduplicate_findings(findings: Vec<vee_core::Finding>) -> Vec<vee_
             // The suggestion of the most severe, most confident report wins.
             if finding_rank > existing_rank {
                 existing.severity = finding.severity;
+                existing.rating = finding.rating;
                 existing.confidence = finding.confidence;
                 if finding.suggestion.is_some() {
                     existing.suggestion = finding.suggestion;
@@ -3543,6 +3561,7 @@ mod rule_attribution_contract_tests {
 
     fn finding() -> vee_core::Finding {
         vee_core::Finding {
+            rating: None,
             known: None,
             cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
@@ -3798,6 +3817,7 @@ mod finding_deduplication_tests {
 
     fn finding(severity: vee_core::Severity, confidence: Option<u8>) -> vee_core::Finding {
         vee_core::Finding {
+            rating: None,
             known: None,
             cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),

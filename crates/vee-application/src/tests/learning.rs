@@ -105,6 +105,7 @@ fn approval(approval_id: &str) -> vee_core::RuleApproval {
 fn attributed_record(index: usize, approval_id: &str) -> vee_core::FindingRecord {
     vee_core::FindingRecord {
         finding: vee_core::Finding {
+            rating: None,
             known: None,
             cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),

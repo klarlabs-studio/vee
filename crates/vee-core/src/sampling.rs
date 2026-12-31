@@ -625,6 +625,7 @@ mod tests {
 
     fn finding(fingerprint: &str, path: &str, line: Option<u32>, severity: Severity) -> Finding {
         Finding {
+            rating: None,
             known: None,
             cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),

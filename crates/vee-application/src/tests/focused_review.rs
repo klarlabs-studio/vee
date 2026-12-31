@@ -379,8 +379,8 @@ fn largest_request_measures_one_file_not_the_whole_change() {
     let largest = largest_request_tokens(&two_large, 1_024).unwrap();
     // A one-line change costs only the fixed prompt and schema, which the
     // severity rule of #154 lengthened by about 200 tokens and the findings'
-    // `known` field of #169 lengthened again.
-    assert!(small < 2_600, "{small}");
+    // `known` field of #169 lengthened again, as did the questions of ADR 0085.
+    assert!(small < 2_800, "{small}");
     assert_eq!(
         largest,
         largest_request_tokens(&one_large, 1_024).unwrap(),

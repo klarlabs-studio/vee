@@ -515,6 +515,10 @@ pub struct Finding {
     pub path: Option<String>,
     pub line: Option<u32>,
     pub provenance: String,
+    /// How the severity came about (ADR 0085). Not part of the finding's
+    /// identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rating: Option<severity::Rating>,
     /// Reviewer IDs that independently reported this finding in the current review.
     #[serde(default)]
     pub reviewer_ids: Vec<String>,
@@ -771,6 +775,10 @@ pub struct ProviderFinding {
     /// Code elsewhere the finding rests on (#212); Vee checks every line.
     #[serde(default)]
     pub cited_lines: Vec<ProviderCitedLine>,
+    /// Answers to the closed questions of ADR 0085. Kept raw: bad answers
+    /// never invalidate the findings.
+    #[serde(default)]
+    pub facts: serde_json::Value,
 }
 
 /// Untrusted citation from a reviewer.
@@ -1231,6 +1239,22 @@ where
     Ok(normalized)
 }
 
+/// The severity of a provider finding: decided from its facts, or the
+/// reviewer's own without usable ones.
+fn rated(reviewers: Severity, answers: serde_json::Value) -> (Severity, severity::Rating) {
+    match severity::SeverityFacts::from_provider(answers) {
+        Some(facts) => {
+            let decided = severity::decide_severity(&facts);
+            let rating = severity::Rating::Facts {
+                facts,
+                lowered: decided.lowered,
+            };
+            (decided.severity, rating)
+        }
+        None => (reviewers, severity::Rating::Reviewer),
+    }
+}
+
 pub fn parse_provider_findings(
     bytes: &[u8],
     repository_root: &Path,
@@ -1257,50 +1281,56 @@ where
     let findings = output
         .findings
         .into_iter()
-        .map(|finding| Finding {
-            known: finding.known,
-            cited_lines: finding
-                .cited_lines
-                .into_iter()
-                .filter(|cited| !cited.quote.trim().is_empty())
-                .take(MAX_CITED_LINES)
-                .map(|cited| CitedLine {
-                    path: cited.path,
-                    quote: cited.quote.chars().take(MAX_CITED_LINE_CHARS).collect(),
-                    version: cited.version.unwrap_or_default(),
-                    problem: None,
-                })
-                .collect(),
-            restated_fingerprints: Vec::new(),
-            id: String::new(),
-            fingerprint: String::new(),
-            category: finding.category,
-            severity: finding.severity,
-            confidence: finding.confidence,
-            rationale: finding.rationale,
-            path: finding.path,
-            line: finding.line,
-            provenance: "model_inference".into(),
-            reviewer_ids: Vec::new(),
-            evidence_ids: Vec::new(),
-            rule_attributions: finding
-                .rule_attributions
-                .into_iter()
-                .map(|attribution| RuleAttribution {
-                    rule_id: attribution.rule_id,
-                    approval_id: attribution.approval_id,
-                    reviewer_id: String::new(),
-                })
-                .collect(),
-            sample_agreement: None,
-            advisory: false,
-            suggestion: match (finding.line, finding.suggestion) {
-                (Some(line), Some(suggestion)) if line > 0 => {
-                    FindingSuggestion::accepted(line, suggestion.end_line, &suggestion.replacement)
-                }
-                _ => None,
-            },
-            sources: finding.sources,
+        .map(|finding| {
+            let (severity, rating) = rated(finding.severity, finding.facts);
+            Finding {
+                rating: Some(rating),
+                known: finding.known,
+                cited_lines: finding
+                    .cited_lines
+                    .into_iter()
+                    .filter(|cited| !cited.quote.trim().is_empty())
+                    .take(MAX_CITED_LINES)
+                    .map(|cited| CitedLine {
+                        path: cited.path,
+                        quote: cited.quote.chars().take(MAX_CITED_LINE_CHARS).collect(),
+                        version: cited.version.unwrap_or_default(),
+                        problem: None,
+                    })
+                    .collect(),
+                restated_fingerprints: Vec::new(),
+                id: String::new(),
+                fingerprint: String::new(),
+                category: finding.category,
+                severity,
+                confidence: finding.confidence,
+                rationale: finding.rationale,
+                path: finding.path,
+                line: finding.line,
+                provenance: "model_inference".into(),
+                reviewer_ids: Vec::new(),
+                evidence_ids: Vec::new(),
+                rule_attributions: finding
+                    .rule_attributions
+                    .into_iter()
+                    .map(|attribution| RuleAttribution {
+                        rule_id: attribution.rule_id,
+                        approval_id: attribution.approval_id,
+                        reviewer_id: String::new(),
+                    })
+                    .collect(),
+                sample_agreement: None,
+                advisory: false,
+                suggestion: match (finding.line, finding.suggestion) {
+                    (Some(line), Some(suggestion)) if line > 0 => FindingSuggestion::accepted(
+                        line,
+                        suggestion.end_line,
+                        &suggestion.replacement,
+                    ),
+                    _ => None,
+                },
+                sources: finding.sources,
+            }
         })
         .collect();
     normalize_provider_findings_with_anchor(findings, repository_root, resolve_anchor)
@@ -1870,6 +1900,7 @@ mod tests {
 
     fn finding(id: &str, severity: Severity, confidence: Option<u8>) -> Finding {
         Finding {
+            rating: None,
             known: None,
             cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),

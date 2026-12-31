@@ -142,6 +142,7 @@ fn source_evidence_marks_unchanged_finding_lines_as_unknown() {
     let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
     let mut findings = vec![
         vee_core::Finding {
+            rating: None,
             known: None,
             cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
@@ -163,6 +164,7 @@ fn source_evidence_marks_unchanged_finding_lines_as_unknown() {
             sources: Vec::new(),
         },
         vee_core::Finding {
+            rating: None,
             known: None,
             cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
@@ -223,6 +225,7 @@ fn source_evidence_marks_unchanged_finding_lines_as_unknown() {
 
 fn finding_at(id: &str, line: u32) -> vee_core::Finding {
     vee_core::Finding {
+        rating: None,
         known: None,
         cited_lines: Vec::new(),
         restated_fingerprints: Vec::new(),
@@ -397,6 +400,7 @@ fn invalid_finding_line_preserves_other_source_evidence_and_is_reported() {
     std::fs::write(root.join("source.rs"), "fn after() {}\n").unwrap();
     let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
     let make_finding = |id: &str, line| vee_core::Finding {
+        rating: None,
         known: None,
         cited_lines: Vec::new(),
         restated_fingerprints: Vec::new(),
@@ -445,6 +449,7 @@ fn legacy_review_without_policy_findings_falls_back_to_display_findings() {
         severity_floors: Vec::new(),
     };
     let finding = vee_core::Finding {
+        rating: None,
         known: None,
         cited_lines: Vec::new(),
         restated_fingerprints: Vec::new(),
@@ -4697,4 +4702,69 @@ fn a_reviewer_that_looks_outside_the_repository_is_known() {
     assert!(asks(", web_search: true", "other"));
     assert!(asks(", mcp_servers: [docs]", "other"));
     assert!(!asks(", web_search: true", "plain"));
+}
+
+/// ADR 0085: the prompt asks the closed questions, the published schema leaves
+/// the answers optional, and a reviewer is required to give them.
+#[test]
+fn the_reviewer_is_asked_for_the_facts() {
+    let prompt = provider_request_prompt(
+        &serde_json::json!({"context_files": []}),
+        "Review the supplied change context.",
+        "review request",
+    )
+    .unwrap();
+    let published: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../schemas/provider-findings-v1.schema.json"
+    ))
+    .unwrap();
+    let item = &published["properties"]["findings"]["items"];
+    let facts = &item["properties"]["facts"];
+    assert!(prompt.contains(SEVERITY_QUESTIONS));
+    assert!(!item["required"]
+        .as_array()
+        .unwrap()
+        .contains(&"facts".into()));
+    for (field, name) in [
+        ("damage", "data_unrecoverable"),
+        ("when", "chosen_by_outsider"),
+    ] {
+        let allowed = facts["properties"][field]["enum"].as_array().unwrap();
+        assert!(allowed.contains(&name.into()), "{field}");
+    }
+    let asked = review_output_schema().unwrap();
+    let item = &asked["properties"]["findings"]["items"];
+    assert!(item["required"]
+        .as_array()
+        .unwrap()
+        .contains(&"facts".into()));
+    assert_eq!(item["properties"]["facts"]["type"], "object");
+}
+
+/// The rating travels with the severity when two reports of a defect merge.
+#[test]
+fn merging_reports_keeps_the_rating_of_the_severity_it_keeps() {
+    let report = |severity: &str, facts: &str| {
+        let output = format!(
+            r#"{{"schema_version":1,"findings":[{{"category":"c","severity":"{severity}","rationale":"r"{facts}}}]}}"#
+        );
+        let mut finding =
+            vee_core::parse_provider_findings(output.as_bytes(), std::path::Path::new("/"))
+                .unwrap()
+                .remove(0);
+        finding.fingerprint = "same".into();
+        finding
+    };
+    let merged = deduplicate_findings(vec![
+        report("low", ""),
+        report(
+            "low",
+            r#","facts":{"damage":"security","when":"normal_use"}"#,
+        ),
+    ]);
+    assert_eq!(merged[0].severity, vee_core::Severity::Critical);
+    assert!(matches!(
+        merged[0].rating,
+        Some(vee_core::severity::Rating::Facts { .. })
+    ));
 }

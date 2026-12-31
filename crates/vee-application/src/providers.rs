@@ -221,6 +221,18 @@ macro_rules! severity_reachability_rule {
 #[cfg(test)]
 pub(crate) const SEVERITY_REACHABILITY_RULE: &str = severity_reachability_rule!();
 
+/// The closed questions of ADR 0085. They are said once, in the prompt: the
+/// schema only names the answers, so that a request does not carry them twice.
+macro_rules! severity_questions {
+    () => {
+        "Also answer `facts` for each finding, from the code and apart from the severity you gave: Vee decides the severity from these answers. damage, the worst that happens: data_unrecoverable, data the user cannot restore is lost or corrupted and the program keeps no copy; security, the defect itself lets someone do or read what they may not; wrong_result, a result or action is wrong; check_passes_wrongly, a check, scan or gate passes what it should report; crash_or_no_result, a crash, hang or running out of memory; degraded, something the user relies on works worse or stays unrepaired; cosmetic, only a message, log line, count or leftover file is wrong. when, the first that fits: normal_use, input or state that occurs in ordinary use with nobody intending it; chosen_by_outsider, only when someone outside arranges the input or state; unusual, only with a rare input, state or timing that nobody outside arranges. already_possible: true only when the same party could do the same harm directly, without this defect, by changing the test, the build script, the workflow or their own settings, and then already_possible_reason says why in one sentence; false where a trusted job runs untrusted content with secrets or write access. evidence: one sentence naming the code that shows damage and when."
+    };
+}
+
+/// `severity_questions!` as a constant, for tests.
+#[cfg(test)]
+pub(crate) const SEVERITY_QUESTIONS: &str = severity_questions!();
+
 /// How every reviewer writes and rates a finding. On a public review benchmark,
 /// findings cut to their first claim lost 27% of their false positives, and a
 /// third of the real defects Vee found were rated low, so the rating did not
@@ -228,7 +240,8 @@ pub(crate) const SEVERITY_REACHABILITY_RULE: &str = severity_reachability_rule!(
 const FINDING_WRITING_RULES: &str = concat!(
     "Each finding reports one defect. The first sentence states what goes wrong and when, naming the function, variable or condition responsible. Add at most two further sentences of evidence: the input or state that triggers the defect and its consequence. Do not put several defects in one finding, and do not repeat a defect at each place it occurs; report it once at its cause and name the other places. Leave out advice to consider, praise, and summaries of the change. Give a suggestion only for a small fix you are sure of to the finding's own lines.\n\nSet severity by the consequence of the defect, not by your confidence or by the size of the fix: critical for a security breach or for data loss or corruption; high for a wrong result, crash or broken contract on a normal path; medium for one that needs a specific but realistic input, state or timing; low for a defect with a minor effect, such as a misleading message or a wrong log level. ",
     severity_reachability_rule!(),
-    " A defect that causes wrong behavior is at least medium."
+    " A defect that causes wrong behavior is at least medium.\n\n",
+    severity_questions!()
 );
 
 /// What every reviewer is told about the request, by adapter. They are part
