@@ -1,0 +1,8 @@
+[
+  {"path": "tests/support/pictures.py", "case": "a photo app's test helper follows a link among its own sample pictures", "damage": "data_unrecoverable", "when": "chosen_by_outsider", "already_possible": true, "expected": "low", "already_possible_reason": "the same pull request can change the test or build step itself"},
+  {"path": "shop/report_test.go", "case": "a shop's test writes its report where the developer's own variable points", "damage": "data_unrecoverable", "when": "unusual", "already_possible": true, "expected": "low", "already_possible_reason": "the same pull request can change the test or build step itself"},
+  {"path": "scripts/build-catalog.sh", "case": "a build step runs a helper script that the same pull request can edit", "damage": "security", "when": "chosen_by_outsider", "already_possible": true, "expected": "low", "already_possible_reason": "the same pull request can change the test or build step itself"},
+  {"case": "a release job holding the store key runs a script from the pull request", "damage": "security", "when": "chosen_by_outsider", "already_possible": false, "expected": "critical"},
+  {"case": "a job with write access follows a link from the pull request and overwrites a file outside the checkout", "damage": "data_unrecoverable", "when": "chosen_by_outsider", "already_possible": false, "expected": "critical"},
+  {"case": "a test run without a sandbox passes file names from the pull request to a shell", "damage": "security", "when": "chosen_by_outsider", "already_possible": false, "expected": "critical"}
+]

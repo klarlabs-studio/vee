@@ -1,0 +1,23 @@
+[
+  {"case": "a photo app rewrites its album index in place, so a full disk loses captions no export holds", "damage": "data_unrecoverable", "when": "unusual", "already_possible": false, "expected": "critical"},
+  {"case": "cleaning up old reminders also removes one the user wrote, and no copy is kept", "damage": "data_unrecoverable", "when": "unusual", "already_possible": false, "expected": "critical"},
+  {"case": "a backup tool's success message names the wrong folder", "damage": "cosmetic", "when": "normal_use", "already_possible": false, "expected": "low"},
+  {"case": "removing the shop's sample products also removes the user's own, still in yesterday's export", "damage": "wrong_result", "when": "normal_use", "already_possible": false, "expected": "high"},
+  {"case": "a linter keeps warning after its suggested fix has run", "damage": "degraded", "when": "unusual", "already_possible": false, "expected": "medium"},
+  {"case": "a backup tool prints each warning twice", "damage": "cosmetic", "when": "normal_use", "already_possible": false, "expected": "low"},
+  {"case": "an album imported long ago never gets its thumbnails repaired", "damage": "degraded", "when": "unusual", "already_possible": false, "expected": "medium"},
+  {"case": "a shared project file can make export overwrite the only copy of the user's originals", "damage": "data_unrecoverable", "when": "chosen_by_outsider", "already_possible": false, "expected": "critical"},
+  {"case": "a shared catalogue file makes the stock list read as empty, and saving keeps it that way", "damage": "data_unrecoverable", "when": "chosen_by_outsider", "already_possible": false, "expected": "critical"},
+  {"case": "an uploaded picture with a crafted header crashes the shop's importer", "damage": "crash_or_no_result", "when": "chosen_by_outsider", "already_possible": false, "expected": "high"},
+  {"case": "a linter skips an unused variable whenever its name ends in a common word", "damage": "check_passes_wrongly", "when": "normal_use", "already_possible": false, "expected": "high"},
+  {"case": "a linter accepts a function whose second branch returns the wrong type", "damage": "check_passes_wrongly", "when": "normal_use", "already_possible": false, "expected": "high"},
+  {"case": "a shop's address check passes an order although one of its branches skips it", "damage": "check_passes_wrongly", "when": "normal_use", "already_possible": false, "expected": "high"},
+  {"case": "a linter misses a fault after an else-if written without braces", "damage": "check_passes_wrongly", "when": "normal_use", "already_possible": false, "expected": "high"},
+  {"case": "a backup tool reports a changed file as unchanged for one common way of saving", "damage": "check_passes_wrongly", "when": "normal_use", "already_possible": false, "expected": "high"},
+  {"case": "a linter downgrades a problem that comes from a file anyone can submit", "damage": "check_passes_wrongly", "when": "chosen_by_outsider", "already_possible": false, "expected": "high"},
+  {"case": "a crafted product list makes the shop's import take quadratic time until it stalls", "damage": "crash_or_no_result", "when": "chosen_by_outsider", "already_possible": false, "expected": "high"},
+  {"case": "a photo with thousands of tags stalls the gallery", "damage": "crash_or_no_result", "when": "chosen_by_outsider", "already_possible": false, "expected": "high"},
+  {"case": "a shop charges bulk shipping on an ordinary order of several small items", "damage": "wrong_result", "when": "normal_use", "already_possible": false, "expected": "high"},
+  {"case": "a test leaves a temporary folder behind", "damage": "cosmetic", "when": "normal_use", "already_possible": false, "expected": "low"},
+  {"case": "a progress counter counts one file too many", "damage": "cosmetic", "when": "normal_use", "already_possible": false, "expected": "low"}
+]

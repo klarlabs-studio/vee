@@ -1580,6 +1580,7 @@ mod tests {
         let mut store = open_store(directory.path()).unwrap();
         let findings = (0..205)
             .map(|index| vee_core::Finding {
+                rating: None,
                 known: None,
                 cited_lines: Vec::new(),
                 restated_fingerprints: Vec::new(),
@@ -1733,6 +1734,7 @@ mod tests {
         trust_committed_config(directory.path());
         let mut store = open_store(directory.path()).unwrap();
         let finding = vee_core::Finding {
+            rating: None,
             known: None,
             cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
@@ -2088,6 +2090,7 @@ mod tests {
                 "block",
                 "{}",
                 &[vee_core::Finding {
+                    rating: None,
                     known: None,
                     cited_lines: Vec::new(),
                     restated_fingerprints: Vec::new(),
@@ -2289,6 +2292,7 @@ mod tests {
         git(&["add", "."]);
         git(&["commit", "-qm", "baseline"]);
         let finding = |id: &str, fingerprint: &str| vee_core::Finding {
+            rating: None,
             known: None,
             cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
@@ -2383,6 +2387,7 @@ mod tests {
         let change_set =
             vee_application::capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
         let finding = vee_core::Finding {
+            rating: None,
             known: None,
             cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),

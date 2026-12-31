@@ -1614,7 +1614,8 @@ fn a_push_keeps_findings_on_the_unchanged_parts_of_a_changed_file() {
     assert!(files[0].get("carried_line_ranges").is_none());
     // Without carried findings the request asks nothing more: no carried
     // findings, and the output schema as before, which for a reviewer
-    // without web search is the published one without `sources` (#188).
+    // without web search is the published one without `sources` (#188) and
+    // with the answers of ADR 0085 required.
     assert!(files[0].get("carried_findings").is_none());
     let mut published: serde_json::Value = serde_json::from_str(include_str!(
         "../../../schemas/provider-findings-v1.schema.json"
@@ -1624,6 +1625,12 @@ fn a_push_keeps_findings_on_the_unchanged_parts_of_a_changed_file() {
         .as_object_mut()
         .unwrap()
         .remove("sources");
+    let item = &mut published["properties"]["findings"]["items"];
+    item["properties"]["facts"]["type"] = "object".into();
+    item["required"]
+        .as_array_mut()
+        .unwrap()
+        .push("facts".into());
     assert_eq!(requests[0]["output_schema"], published);
 
     // 2. A push edits line 5 again and inserts a line above line 30. The file

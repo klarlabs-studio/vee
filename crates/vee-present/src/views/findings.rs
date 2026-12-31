@@ -2,6 +2,7 @@ use crate::tone;
 use crate::view::{summary, Cell, Span, Style, ToView, Tone, View};
 use crate::views::verification::verification_status;
 use vee_application::operations::{FindingDetail, FindingStatusUpdate, FindingsPage};
+use vee_core::severity::Rating;
 
 const SUMMARY_WIDTH: usize = 72;
 
@@ -102,6 +103,9 @@ impl ToView for FindingDetail {
             .filter(|text| !text.trim().is_empty())
         {
             view = view.paragraph(Cell::plain(paragraph.trim()));
+        }
+        if let Some(note) = finding.rating.as_ref().and_then(Rating::note) {
+            view = view.note(Tone::Info, note);
         }
         if finding.advisory {
             view = view.note(

@@ -1,7 +1,27 @@
 {
   "project_id": "vee",
-  "version": 4,
+  "version": 8,
   "task_states": {
+    "task-34cae2e2": {
+      "status": "blocked",
+      "path": "",
+      "elapsed_minutes": 0,
+      "block": {
+        "detail": "in triage: nobody accepted this task yet (set by roady)",
+        "by": "roady",
+        "at": "2026-12-31T14:04:56.935716+01:00"
+      }
+    },
+    "task-4267b883": {
+      "status": "blocked",
+      "path": "",
+      "elapsed_minutes": 0,
+      "block": {
+        "detail": "in triage: nobody accepted this task yet (set by roady)",
+        "by": "roady",
+        "at": "2026-12-31T15:17:19.11456+01:00"
+      }
+    },
     "task-gh-207": {
       "status": "pending",
       "path": "",
@@ -13,5 +33,5 @@
       "elapsed_minutes": 0
     }
   },
-  "updated_at": "2026-12-30T06:28:29.234783+01:00"
+  "updated_at": "2026-12-31T15:17:19.11456+01:00"
 }

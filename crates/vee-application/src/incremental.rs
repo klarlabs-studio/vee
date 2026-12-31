@@ -1055,6 +1055,7 @@ mod tests {
 
     fn finding(path: Option<&str>, reviewer: &str) -> Finding {
         Finding {
+            rating: None,
             known: None,
             cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),

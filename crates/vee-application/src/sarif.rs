@@ -475,7 +475,8 @@ pub fn review_log(review: &crate::ReviewResult) -> serde_json::Value {
                     "veeFindingId": finding.id,
                     "confidence": finding.confidence,
                     "provenance": finding.provenance,
-                    "evidenceIds": finding.evidence_ids
+                    "evidenceIds": finding.evidence_ids,
+                    "severityNote": finding.rating.as_ref().and_then(vee_core::severity::Rating::note)
                 }
             })
         })

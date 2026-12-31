@@ -33,6 +33,7 @@ impl Recorded {
         // Findings of one category, file and line share an identity, as in a review.
         let fingerprint = format!("{}\0{:?}\0{:?}", self.category, self.path, self.line);
         Finding {
+            rating: None,
             id: fingerprint.clone(),
             fingerprint,
             category: self.category,

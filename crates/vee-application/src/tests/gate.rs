@@ -522,6 +522,7 @@ fn standing_approvers_are_people_whose_latest_review_approves_the_head() {
 #[test]
 fn a_blocking_finding_merged_as_a_restatement_maps_to_its_representative() {
     let finding = |id: &str, fingerprint: &str| vee_core::Finding {
+        rating: None,
         known: None,
         cited_lines: Vec::new(),
         id: id.into(),

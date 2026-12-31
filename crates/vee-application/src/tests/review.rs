@@ -142,6 +142,7 @@ fn source_evidence_marks_unchanged_finding_lines_as_unknown() {
     let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
     let mut findings = vec![
         vee_core::Finding {
+            rating: None,
             known: None,
             cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
@@ -163,6 +164,7 @@ fn source_evidence_marks_unchanged_finding_lines_as_unknown() {
             sources: Vec::new(),
         },
         vee_core::Finding {
+            rating: None,
             known: None,
             cited_lines: Vec::new(),
             restated_fingerprints: Vec::new(),
@@ -223,6 +225,7 @@ fn source_evidence_marks_unchanged_finding_lines_as_unknown() {
 
 fn finding_at(id: &str, line: u32) -> vee_core::Finding {
     vee_core::Finding {
+        rating: None,
         known: None,
         cited_lines: Vec::new(),
         restated_fingerprints: Vec::new(),
@@ -397,6 +400,7 @@ fn invalid_finding_line_preserves_other_source_evidence_and_is_reported() {
     std::fs::write(root.join("source.rs"), "fn after() {}\n").unwrap();
     let snapshot = capture_change_set(root, vee_git::ChangeScope::WorkingTree).unwrap();
     let make_finding = |id: &str, line| vee_core::Finding {
+        rating: None,
         known: None,
         cited_lines: Vec::new(),
         restated_fingerprints: Vec::new(),
@@ -445,6 +449,7 @@ fn legacy_review_without_policy_findings_falls_back_to_display_findings() {
         severity_floors: Vec::new(),
     };
     let finding = vee_core::Finding {
+        rating: None,
         known: None,
         cited_lines: Vec::new(),
         restated_fingerprints: Vec::new(),
@@ -4697,4 +4702,206 @@ fn a_reviewer_that_looks_outside_the_repository_is_known() {
     assert!(asks(", web_search: true", "other"));
     assert!(asks(", mcp_servers: [docs]", "other"));
     assert!(!asks(", web_search: true", "plain"));
+}
+
+/// ADR 0085: the prompt asks the closed questions, the published schema leaves
+/// the answers optional, and a reviewer is required to give them.
+#[test]
+fn the_reviewer_is_asked_for_the_facts() {
+    let prompt = provider_request_prompt(
+        &serde_json::json!({"context_files": []}),
+        "Review the supplied change context.",
+        "review request",
+    )
+    .unwrap();
+    let published: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../schemas/provider-findings-v1.schema.json"
+    ))
+    .unwrap();
+    let item = &published["properties"]["findings"]["items"];
+    let facts = &item["properties"]["facts"];
+    assert!(prompt.contains(SEVERITY_QUESTIONS));
+    assert!(!item["required"]
+        .as_array()
+        .unwrap()
+        .contains(&"facts".into()));
+    for (field, name) in [
+        ("damage", "data_unrecoverable"),
+        ("when", "chosen_by_outsider"),
+    ] {
+        let allowed = facts["properties"][field]["enum"].as_array().unwrap();
+        assert!(allowed.contains(&name.into()), "{field}");
+    }
+    let asked = review_output_schema().unwrap();
+    let item = &asked["properties"]["findings"]["items"];
+    assert!(item["required"]
+        .as_array()
+        .unwrap()
+        .contains(&"facts".into()));
+    assert_eq!(item["properties"]["facts"]["type"], "object");
+}
+
+/// The rating travels with the severity when two reports of a defect merge.
+#[test]
+fn merging_reports_keeps_the_rating_of_the_severity_it_keeps() {
+    let report = |severity: &str, facts: &str| {
+        let output = format!(
+            r#"{{"schema_version":1,"findings":[{{"category":"c","severity":"{severity}","rationale":"r"{facts}}}]}}"#
+        );
+        let mut finding =
+            vee_core::parse_provider_findings(output.as_bytes(), std::path::Path::new("/"))
+                .unwrap()
+                .remove(0);
+        finding.fingerprint = "same".into();
+        finding
+    };
+    let merged = deduplicate_findings(vec![
+        report("low", ""),
+        report(
+            "low",
+            r#","facts":{"damage":"security","when":"normal_use"}"#,
+        ),
+    ]);
+    assert_eq!(merged[0].severity, vee_core::Severity::Critical);
+    assert!(matches!(
+        merged[0].rating,
+        Some(vee_core::severity::Rating::Facts { .. })
+    ));
+}
+
+/// ADR 0085: a finding with its rating is what the published output schemas
+/// describe, lowered, decided from facts or with the reviewer's own severity.
+#[test]
+fn a_rated_finding_matches_the_published_output_schemas() {
+    let output = br#"{"schema_version":1,"findings":[
+        {"category":"c","severity":"high","rationale":"lowered","path":"tests/a.rs","line":1,"facts":{"damage":"security","when":"unusual","evidence":"e","already_possible":true,"already_possible_reason":"r"}},
+        {"category":"c","severity":"high","rationale":"decided","facts":{"damage":"degraded","when":"normal_use"}},
+        {"category":"c","severity":"high","rationale":"own"}]}"#;
+    let findings =
+        vee_core::parse_provider_findings(output, std::path::Path::new("/")).expect("parses");
+    for (name, text, pointer) in [
+        (
+            "review-output-v2",
+            include_str!("../../../../schemas/review-output-v2.schema.json"),
+            "/properties/findings/items",
+        ),
+        (
+            "findings-list-v2",
+            include_str!("../../../../schemas/findings-list-v2.schema.json"),
+            "/$defs/finding",
+        ),
+        (
+            "finding-detail-v2",
+            include_str!("../../../../schemas/finding-detail-v2.schema.json"),
+            "/properties/finding/properties/finding",
+        ),
+    ] {
+        let schema: serde_json::Value = serde_json::from_str(text).unwrap();
+        let mut finding_schema = schema.pointer(pointer).expect(name).clone();
+        assert!(finding_schema["properties"]["rating"].is_object(), "{name}");
+        if let Some(definitions) = schema.get("$defs") {
+            finding_schema["$defs"] = definitions.clone();
+        }
+        let validator = jsonschema::validator_for(&finding_schema).expect(name);
+        for finding in &findings {
+            let value = serde_json::to_value(finding).unwrap();
+            let errors: Vec<String> = validator
+                .iter_errors(&value)
+                .map(|error| error.to_string())
+                .collect();
+            assert!(
+                errors.is_empty(),
+                "{name} {}: {errors:?}",
+                finding.rationale
+            );
+        }
+        // `by` says which of the other fields a rating has.
+        let facts = serde_json::json!({"damage": "degraded", "when": "normal_use"});
+        let lowered = serde_json::json!({"from": "high", "reason": "r"});
+        for rating in [
+            serde_json::json!({"by": "facts"}),
+            serde_json::json!({"by": "facts", "lowered": lowered}),
+            serde_json::json!({"by": "reviewer", "facts": facts}),
+            serde_json::json!({"by": "reviewer", "lowered": lowered}),
+        ] {
+            let mut value = serde_json::to_value(&findings[0]).unwrap();
+            value["rating"] = rating.clone();
+            assert!(!validator.is_valid(&value), "{name} accepts {rating}");
+        }
+    }
+}
+
+/// Every answer the code knows is one the published schemas allow, and the
+/// other way round. The matches make a new variant fail to compile until it
+/// is listed here.
+#[test]
+fn the_schemas_list_exactly_the_answers_the_code_knows() {
+    use vee_core::severity::{Damage, When};
+    let damages: Vec<Damage> =
+        std::iter::successors(Some(Damage::DataUnrecoverable), |damage| match damage {
+            Damage::DataUnrecoverable => Some(Damage::Security),
+            Damage::Security => Some(Damage::WrongResult),
+            Damage::WrongResult => Some(Damage::CheckPassesWrongly),
+            Damage::CheckPassesWrongly => Some(Damage::CrashOrNoResult),
+            Damage::CrashOrNoResult => Some(Damage::Degraded),
+            Damage::Degraded => Some(Damage::Cosmetic),
+            Damage::Cosmetic => None,
+        })
+        .collect();
+    let whens: Vec<When> = std::iter::successors(Some(When::NormalUse), |when| match when {
+        When::NormalUse => Some(When::ChosenByOutsider),
+        When::ChosenByOutsider => Some(When::Unusual),
+        When::Unusual => None,
+    })
+    .collect();
+    let damages = serde_json::to_value(damages).unwrap();
+    let whens = serde_json::to_value(whens).unwrap();
+    for (name, text, pointer) in [
+        (
+            "provider-findings-v1",
+            include_str!("../../../../schemas/provider-findings-v1.schema.json"),
+            "/properties/findings/items/properties/facts",
+        ),
+        (
+            "review-output-v2",
+            include_str!("../../../../schemas/review-output-v2.schema.json"),
+            "/properties/findings/items/properties/rating/properties/facts",
+        ),
+        (
+            "findings-list-v2",
+            include_str!("../../../../schemas/findings-list-v2.schema.json"),
+            "/$defs/finding/properties/rating/properties/facts",
+        ),
+        (
+            "finding-detail-v2",
+            include_str!("../../../../schemas/finding-detail-v2.schema.json"),
+            "/properties/finding/properties/finding/properties/rating/properties/facts",
+        ),
+    ] {
+        let schema: serde_json::Value = serde_json::from_str(text).unwrap();
+        let facts = schema.pointer(pointer).expect(name);
+        assert_eq!(facts["properties"]["damage"]["enum"], damages, "{name}");
+        assert_eq!(facts["properties"]["when"]["enum"], whens, "{name}");
+        let validator = jsonschema::validator_for(facts).expect(name);
+        for damage in damages.as_array().unwrap() {
+            for when in whens.as_array().unwrap() {
+                let answers = serde_json::json!({"damage": damage, "when": when});
+                assert!(validator.is_valid(&answers), "{name} refuses {answers}");
+                let stored = serde_json::to_value(
+                    vee_core::severity::SeverityFacts::from_provider(answers).expect(name),
+                )
+                .unwrap();
+                assert!(validator.is_valid(&stored), "{name} refuses {stored}");
+            }
+        }
+        for wrong in [
+            serde_json::json!({}),
+            serde_json::json!({"damage": "degraded"}),
+            serde_json::json!({"when": "unusual"}),
+            serde_json::json!({"damage": "other", "when": "unusual"}),
+            serde_json::json!({"damage": "degraded", "when": "unusual", "extra": 1}),
+        ] {
+            assert!(!validator.is_valid(&wrong), "{name} accepts {wrong}");
+        }
+    }
 }

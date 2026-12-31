@@ -313,3 +313,29 @@ fn an_incomplete_review_names_each_cause() {
         ["required review did not complete"]
     );
 }
+
+/// ADR 0085: a lowered severity is visible wherever the finding is, and the
+/// full report says when a severity is the reviewer's own.
+#[test]
+fn a_lowered_severity_says_what_it_was() {
+    let mut lowered = finding("lowered", "low", Some("a.sh"), Some(1), "Follows a link.");
+    lowered.rating = Some(
+        serde_json::from_value(serde_json::json!({
+            "by": "facts",
+            "facts": {"damage": "security", "when": "unusual", "already_possible": true},
+            "lowered": {"from": "high", "reason": "the step is editable"}
+        }))
+        .unwrap(),
+    );
+    let mut own = finding("own", "medium", Some("b.sh"), Some(2), "Drops a row.");
+    own.rating = Some(serde_json::from_value(serde_json::json!({"by": "reviewer"})).unwrap());
+    let result = review(vec![lowered, own], Vec::new(), true);
+    let summary = markdown::render(&result.to_view());
+    assert!(summary.contains("lowered from high"), "{summary}");
+    let report = markdown::render(&vee_present::review_report(&result));
+    assert!(report.contains("the step is editable"), "{report}");
+    assert!(
+        report.contains("the reviewer's own") || report.contains("the reviewer\\'s own"),
+        "{report}"
+    );
+}
