@@ -7,6 +7,7 @@ pub mod packs;
 pub mod paths;
 pub mod ports;
 pub mod sampling;
+pub mod severity;
 pub use lifecycle::{ActorName, FindingStatusChange, Reason, RuleApprovalStatus};
 pub use packs::{PackReference, PolicyPack};
 pub use sampling::{
