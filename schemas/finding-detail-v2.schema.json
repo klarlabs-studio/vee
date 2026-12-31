@@ -67,7 +67,7 @@
               "minimum": 0,
               "maximum": 100
             },
-            "rating": {"type": "object", "required": ["by"], "properties": {"by": {"enum": ["facts", "reviewer"]}, "facts": {"type": "object"}, "lowered": {"type": "object", "required": ["from", "reason"], "properties": {"from": {"enum": ["critical", "high", "medium", "low", "info"]}, "reason": {"type": "string"}}}}, "description": "How the severity came about (ADR 0085): by facts, with what it was lowered from, or the reviewer's own. Absent on findings recorded before."},
+            "rating": {"type": "object", "required": ["by"], "properties": {"by": {"enum": ["facts", "reviewer"]}, "facts": {"type": "object"}, "lowered": {"type": "object", "required": ["from", "reason"], "properties": {"from": {"enum": ["critical", "high", "medium", "low", "info"]}, "reason": {"type": "string"}}}}, "description": "How the severity came about (ADR 0085): by facts, with what it was lowered from, or the reviewer's own. Absent on findings recorded before.", "oneOf": [{"properties": {"by": {"const": "facts"}}, "required": ["facts"]}, {"properties": {"by": {"const": "reviewer"}}, "not": {"anyOf": [{"required": ["facts"]}, {"required": ["lowered"]}]}}]},
             "rationale": {
               "type": "string"
             },

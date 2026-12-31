@@ -204,6 +204,11 @@ fn without_usable_facts_the_reviewers_severity_stays_and_says_so() {
         r#","facts":{"damage":"catastrophic","when":"normal_use"}"#,
         r#","facts":{"damage":"security"}"#,
         r#","facts":"security""#,
+        // only an object with named answers counts
+        r#","facts":["security","normal_use"]"#,
+        r#","facts":["security","normal_use","e",true,"r"]"#,
+        r#","facts":{"damage":{"security":null},"when":"normal_use"}"#,
+        r#","facts":{"damage":"security","when":{"normal_use":null}}"#,
     ] {
         let finding = reviewed(fields);
         assert_eq!(finding.severity, Medium, "{fields}");
@@ -267,6 +272,7 @@ fn a_test_a_build_script_or_a_workflow_may_be_lowered() {
         "build.rs",
         "crates/shop/build.rs",
         "scripts/pack.sh",
+        "scripts/seed/main_test.go",
     ] {
         assert!(may_be_lowered(path), "{path}");
     }
@@ -293,6 +299,11 @@ fn any_other_path_is_product_code() {
         "src/main/java/shop/test/Probe.java",
         "src/main/java/shop/CartTest.java",
         "tests/store.go",
+        // a Go file that is not `_test.go` may ship, wherever it lies
+        "__tests__/store.go",
+        "web/__tests__/server.go",
+        "scripts/seed/main.go",
+        ".circleci/tool.go",
         // case
         "Tests/Cart.swift",
         "TEST/cart.js",

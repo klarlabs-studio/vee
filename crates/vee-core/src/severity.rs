@@ -55,6 +55,12 @@ impl SeverityFacts {
     /// or not the ones asked for. Never an error: a bad answer must not
     /// invalidate the findings.
     pub fn from_provider(answers: serde_json::Value) -> Option<Self> {
+        // serde would also read an array in field order, or `{"security": null}`
+        // for a named answer. Only an object with the answers as text counts.
+        let named = |field| answers.get(field).is_some_and(serde_json::Value::is_string);
+        if !(named("damage") && named("when")) {
+            return None;
+        }
         let mut facts: Self = serde_json::from_value(answers).ok()?;
         for text in [&mut facts.evidence, &mut facts.already_possible_reason] {
             *text = text
@@ -207,6 +213,10 @@ pub fn may_be_lowered(path: &str) -> bool {
     let Some((name, folders)) = parts.split_last() else {
         return false;
     };
+    // Go ships every file but `_test.go`, wherever it lies.
+    if name.ends_with(".go") && !name.ends_with("_test.go") {
+        return false;
+    }
     if CI_FILES.contains(&path) || CI_FOLDERS.iter().any(|folder| path.starts_with(folder)) {
         return true;
     }
@@ -230,11 +240,10 @@ pub fn may_be_lowered(path: &str) -> bool {
         return false;
     };
     // Below `src`, only `src/test` is known not to ship: a `tests` folder
-    // there may be compiled into the product. Go ships every file but
-    // `_test.go`, wherever it lies.
+    // there may be compiled into the product.
     let under_source = folders[..at].contains(&"src");
     let source_test = at > 0 && folders[at - 1] == "src" && folders[at] == "test";
-    (!under_source || source_test) && !name.ends_with(".go")
+    !under_source || source_test
 }
 
 /// The severity of a finding with these facts in the file at `path`.

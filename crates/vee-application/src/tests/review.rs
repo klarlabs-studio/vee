@@ -4815,5 +4815,18 @@ fn a_rated_finding_matches_the_published_output_schemas() {
                 finding.rationale
             );
         }
+        // `by` says which of the other fields a rating has.
+        let facts = serde_json::json!({"damage": "degraded", "when": "normal_use"});
+        let lowered = serde_json::json!({"from": "high", "reason": "r"});
+        for rating in [
+            serde_json::json!({"by": "facts"}),
+            serde_json::json!({"by": "facts", "lowered": lowered}),
+            serde_json::json!({"by": "reviewer", "facts": facts}),
+            serde_json::json!({"by": "reviewer", "lowered": lowered}),
+        ] {
+            let mut value = serde_json::to_value(&findings[0]).unwrap();
+            value["rating"] = rating.clone();
+            assert!(!validator.is_valid(&value), "{name} accepts {rating}");
+        }
     }
 }
