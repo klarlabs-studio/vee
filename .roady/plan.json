@@ -272,10 +272,21 @@
       "feature_id": "",
       "origin": "human",
       "source": {}
+    },
+    {
+      "id": "task-4267b883",
+      "title": "Show how a severity came about in the local web interface",
+      "description": "A finding now carries how its severity was decided (ADR 0085): from the reviewer's answers, lowered from a higher one with a reason, or the reviewer's own. The command line, the review report, the pull request thread and SARIF say so; the local web interface shows only the severity. Add the note to the finding list and the finding drawer, with a test, and rebuild web/dist.",
+      "priority": "medium",
+      "estimate": "",
+      "depends_on": [],
+      "feature_id": "",
+      "origin": "human",
+      "source": {}
     }
   ],
   "approval_status": "pending",
   "created_at": "2026-12-30T06:28:23.039876+01:00",
-  "updated_at": "2026-12-31T14:04:56.942178+01:00",
-  "version": 5
+  "updated_at": "2026-12-31T15:17:19.116884+01:00",
+  "version": 6
 }
