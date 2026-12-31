@@ -1,0 +1,79 @@
+# ADR 0085: Severity is decided from facts
+
+- **Status:** Proposed
+- **Date:** 2026-12-31
+- **Issues:** [#226](https://github.com/klarlabs-studio/vee/issues/226), [#173](https://github.com/klarlabs-studio/vee/issues/173)
+
+## Context
+
+A reviewer picks a finding's severity from a paragraph of prose. Under today's wording most findings can end up critical; a
+reworded description rated nothing critical, because its sentences about who can trigger a defect worked against the sentences
+about damage. Prose rules interact in ways nobody can test without model runs.
+
+## Decision
+
+The reviewer answers closed questions about each finding, and code decides the severity.
+
+| Question | Answers |
+|---|---|
+| `damage`: what is the worst thing that happens? | `data_unrecoverable`: data the user cannot restore is lost or corrupted, and the program keeps no copy. `security`: the defect itself lets someone do or read what they may not. `wrong_result`: a result or action is wrong. `check_passes_wrongly`: a check, scan or gate passes what it should report. `crash_or_no_result`: it crashes, hangs or runs out of memory. `degraded`: something the user relies on works worse or stays unrepaired. `cosmetic`: only a message, a log line, a count or a leftover file is wrong. |
+| `when` does it happen? | `normal_use`: with input or state that occurs in ordinary use, with nobody intending it. `chosen_by_outsider`: only when someone outside arranges the input or state. `unusual`: only with a rare input, state or timing that nobody outside arranges. The first that fits. |
+| `already_possible`: could the same party do the same harm directly, without this defect (by changing the test, the build script, the workflow or their own settings)? | `yes` or `no`, with one sentence why. `no` when a trusted job runs untrusted content with secrets or write access. |
+
+`evidence` is one short sentence naming the code that shows `damage` and `when`.
+
+### The table
+
+| damage | normal_use | chosen_by_outsider | unusual |
+|---|---|---|---|
+| data_unrecoverable | critical | critical | critical |
+| security | critical | critical | high |
+| wrong_result | high | high | medium |
+| check_passes_wrongly | high | high | medium |
+| crash_or_no_result | high | high | medium |
+| degraded | medium | medium | medium |
+| cosmetic | low | low | low |
+
+The table never gives `info`. Confidence stays separate: how sure Vee is that the finding is true.
+
+**Lost data that cannot be restored is critical, also behind `unusual`.** #226 asks that `critical` need no unusual preconditions.
+We choose otherwise for lost data only, because nobody can repair it afterwards.
+
+### `already_possible: yes` hides nothing quietly
+
+It makes a finding at most low, and only when all of this holds:
+
+- `when` is `chosen_by_outsider` or `unusual`: harm that happens in ordinary use needs no one to do it.
+- `damage` is not `check_passes_wrongly`: a check exists to stop the party who could do the harm directly.
+- The answer comes with a reason that is not empty. Without one the finding keeps the table's severity.
+
+When it lowers a finding, the finding and the output say so, with the severity it would have had and the reason, so that a person
+can disagree.
+
+### What stays as it is
+
+- **Recorded findings** keep their severity. Facts are optional on a finding and are never computed for an old one. Facts are not
+  part of a finding's identity, so decisions and waivers still match.
+- **`severity_floors`** apply on top of the decided severity and can only raise it.
+- **Reviewers that send no facts** (their schema cannot carry them, or the answers are missing or not in the list) keep the severity
+  they sent. The finding carries no facts, and the output says the severity is the reviewer's own. An invalid answer never
+  invalidates the findings.
+- **Old CLIs** read new records, ignore `facts` and show the decided severity. One that writes a record again drops the facts.
+  The published finding schemas must list the new field.
+
+## Where the table can hide a high or critical finding
+
+1. `already_possible: yes` given wrongly, with a reason that sounds right. The finding then says what it was lowered from.
+2. A wrong result, a missed detection or a crash behind `unusual` is medium, which does not block by default.
+3. A security breach behind `unusual` is high, not critical.
+4. Lost data answered as `wrong_result` because some copy existed for a while.
+5. A hang answered as `degraded` instead of `crash_or_no_result`.
+
+## Left for the mode setting ([#245](https://github.com/klarlabs-studio/vee/issues/245))
+
+It needs only the decided severity, as today, and the rule that a mode never changes it. No facts.
+
+## Not chosen
+
+- **Another wording of the severity paragraph:** its effect cannot be tested without model runs.
+- **Separate answers for normal use and common input:** every row would be the same, and no recorded case tells them apart.
