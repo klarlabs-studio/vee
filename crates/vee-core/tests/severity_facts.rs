@@ -274,6 +274,8 @@ fn a_test_a_build_script_or_a_workflow_may_be_lowered() {
         "src/__tests__/conftest.py",
         "src/test/resources/Dockerfile",
         "scripts/pack.sh",
+        "scripts/tool/Makefile",
+        "scripts/tool/src/__tests__/cli.ts",
         "scripts/seed/main_test.go",
     ] {
         assert!(may_be_lowered(path), "{path}");
@@ -301,6 +303,10 @@ fn any_other_path_is_product_code() {
         "src/main/java/shop/test/Probe.java",
         "src/main/java/shop/CartTest.java",
         "tests/store.go",
+        // a `src` folder below the root `scripts` is a program of its own
+        "scripts/tool/src/lib.rs",
+        "scripts/tool/src/build.rs",
+        "scripts/src/render.js",
         // below a `src` folder these names are ordinary files
         "src/build.rs",
         "crates/shop/src/build.rs",

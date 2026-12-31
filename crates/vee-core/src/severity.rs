@@ -229,7 +229,8 @@ pub fn may_be_lowered(path: &str) -> bool {
         || TEST_NAME_ENDINGS
             .iter()
             .any(|ending| name.ends_with(ending))
-        || folders.first() == Some(&"scripts")
+        // A `src` folder below `scripts` is a program of its own.
+        || (folders.first() == Some(&"scripts") && !folders.contains(&"src"))
         || folders.contains(&"__tests__")
     {
         return true;

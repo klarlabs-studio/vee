@@ -87,6 +87,8 @@ A `.go` file that does not end in `_test.go` never counts, wherever it lies: in 
 Below a `src` folder, a file named `build.rs`, `Dockerfile`, `Makefile` or `conftest.py` may be an ordinary part of the
 product, so its name alone does not count; in `src/test` or `__tests__` it does, as any file there.
 
+A `src` folder below the root `scripts` folder ends it: what lies there is a program of its own, so product code.
+
 Nothing under `src/main/` counts. Vee cannot see what a release ships: a `build.rs` or a script a package runs on install is
 read as a build script. The three test-path helpers in the application crate are not used: they serve ordering and pairing,
 disagree with each other and lean towards calling a file a test.
