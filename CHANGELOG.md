@@ -15,8 +15,9 @@ change configuration and output contracts.
 
 - A finding's severity is decided from the reviewer's answers to closed questions, not picked by the reviewer
   ([#226](https://github.com/klarlabs-studio/vee/issues/226), [#173](https://github.com/klarlabs-studio/vee/issues/173),
-  [ADR 0085](docs/adr/0085-severity-is-decided-from-facts.md)). Recorded findings keep their severity. A severity lowered
-  because the same party could do the harm directly says what it was and why. A review request is somewhat longer.
+  [ADR 0085](docs/adr/0085-severity-is-decided-from-facts.md)). Recorded findings keep their severity. A severity is lowered
+  because the same party could do the harm directly only in a test, a build script or a workflow, and says what it was
+  and why. A review request is somewhat longer.
 
 ### Fixes
 

@@ -1241,10 +1241,14 @@ where
 
 /// The severity of a provider finding: decided from its facts, or the
 /// reviewer's own without usable ones.
-fn rated(reviewers: Severity, answers: serde_json::Value) -> (Severity, severity::Rating) {
+fn rated(
+    reviewers: Severity,
+    path: Option<&str>,
+    answers: serde_json::Value,
+) -> (Severity, severity::Rating) {
     match severity::SeverityFacts::from_provider(answers) {
         Some(facts) => {
-            let decided = severity::decide_severity(&facts);
+            let decided = severity::decide_severity(&facts, path);
             let rating = severity::Rating::Facts {
                 facts,
                 lowered: decided.lowered,
@@ -1282,7 +1286,8 @@ where
         .findings
         .into_iter()
         .map(|finding| {
-            let (severity, rating) = rated(finding.severity, finding.facts);
+            let (severity, rating) =
+                rated(finding.severity, finding.path.as_deref(), finding.facts);
             Finding {
                 rating: Some(rating),
                 known: finding.known,

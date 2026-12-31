@@ -47,6 +47,9 @@ We choose otherwise for lost data only, because nobody can repair it afterwards.
 
 It makes a finding at most low, and only when all of this holds:
 
+- The finding's file is a test, a build script or a workflow. Code decides that from the path; the model's answer alone lowers
+  nothing. Elsewhere the answer is kept and shown, and the table's severity stands.
+
 - `when` is `chosen_by_outsider` or `unusual`: harm that happens in ordinary use needs no one to do it.
 - `damage` is not `check_passes_wrongly`: a check exists to stop the party who could do the harm directly.
 - The answer comes with a reason that is not empty. Without one the finding keeps the table's severity.
@@ -66,9 +69,26 @@ The local web interface does not show it yet.
 - **Old CLIs** read new records, ignore `facts` and show the decided severity. One that writes a record again drops the facts.
   The published finding schemas must list the new field.
 
+### Which files are tests, build scripts or workflows
+
+The list is closed and compares case exactly. A path that is not on it is product code, and so is any path with `..`, `.`, a
+backslash, a leading or a doubled slash, and a finding without a path.
+
+| Kind | Paths |
+|---|---|
+| Test folders | `tests`, `test`, `__tests__`, `testdata`. Below a `src` folder only `src/test` and `__tests__` count. Not for `.go` files. |
+| Test files | `*_test.go`, `*.test.*` and `*.spec.*` of TypeScript and JavaScript, `conftest.py` |
+| Build | `Makefile`, `Dockerfile`, `build.rs`, and the root folder `scripts/` |
+| Workflows and CI, at the root only | `.github/workflows/`, `.circleci/`, `.buildkite/`, `.gitlab-ci.yml`, `azure-pipelines.yml`, `bitbucket-pipelines.yml`, `Jenkinsfile` |
+
+Nothing under `src/main/` counts. Vee cannot see what a release ships: a `build.rs` or a script a package runs on install is
+read as a build script. The three test-path helpers in the application crate are not used: they serve ordering and pairing,
+disagree with each other and lean towards calling a file a test.
+
 ## Where the table can hide a high or critical finding
 
-1. `already_possible: yes` given wrongly, with a reason that sounds right. The finding then says what it was lowered from.
+1. `already_possible: yes` given wrongly in a test, build script or workflow, with a reason that sounds right, for example harm that
+   happens by accident although the same person could do it on purpose. The finding then says what it was lowered from.
 2. A wrong result, a missed detection or a crash behind `unusual` is medium, which does not block by default.
 3. A security breach behind `unusual` is high, not critical.
 4. Lost data answered as `wrong_result` because some copy existed for a while.

@@ -2524,7 +2524,7 @@ mod tests {
     /// read from that thread is still about the finding's own text.
     #[test]
     fn a_lowered_findings_thread_says_so_and_a_decision_reads_its_text() {
-        let output = br#"{"schema_version":1,"findings":[{"category":"c","severity":"high","rationale":"The step follows a link.","path":"a.sh","line":1,"facts":{"damage":"security","when":"chosen_by_outsider","already_possible":true,"already_possible_reason":"the same change\ncan edit @the step"}}]}"#;
+        let output = br#"{"schema_version":1,"findings":[{"category":"c","severity":"high","rationale":"The step follows a link.","path":"scripts/a.sh","line":1,"facts":{"damage":"security","when":"chosen_by_outsider","already_possible":true,"already_possible_reason":"the same change\ncan edit @the step"}}]}"#;
         let finding = vee_core::parse_provider_findings(output, std::path::Path::new("/"))
             .unwrap()
             .remove(0);
@@ -2542,9 +2542,15 @@ mod tests {
             },
             number: 1,
         };
-        let body =
-            crate::publication::finding_thread(&published[0], "a.sh", 1, &pull_request, "s", "k")
-                .body;
+        let body = crate::publication::finding_thread(
+            &published[0],
+            "scripts/a.sh",
+            1,
+            &pull_request,
+            "s",
+            "k",
+        )
+        .body;
         assert!(body.contains("\n\nLowered from critical: "), "{body}");
         assert!(!body.contains(" @the"), "{body}");
         assert_eq!(

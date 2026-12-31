@@ -1,6 +1,8 @@
 //! ADR 0085: the reviewer answers closed questions, and code decides the severity.
 
-use vee_core::severity::{decide_severity, Damage, Lowered, Rating, SeverityFacts, When};
+use vee_core::severity::{
+    decide_severity, may_be_lowered, Damage, Lowered, Rating, SeverityFacts, When,
+};
 use vee_core::Severity::{self, Critical, High, Low, Medium};
 
 fn facts(damage: Damage, when: When) -> SeverityFacts {
@@ -39,13 +41,14 @@ fn the_table_decides_the_severity() {
             .into_iter()
             .zip(expected)
         {
-            let decided = decide_severity(&facts(damage, when));
+            let decided = decide_severity(&facts(damage, when), Some(TEST_FILE));
             assert_eq!(decided.severity, severity, "{damage:?} {when:?}");
             assert_eq!(decided.lowered, None);
         }
     }
 }
 
+const TEST_FILE: &str = "tests/upload.rs";
 const REASON: &str = "the same pull request can change the build step";
 
 #[test]
@@ -55,7 +58,7 @@ fn harm_the_party_could_do_directly_is_low_and_says_what_it_was() {
         (Damage::DataUnrecoverable, When::Unusual, Critical),
         (Damage::WrongResult, When::Unusual, Medium),
     ] {
-        let decided = decide_severity(&possible(damage, when, REASON));
+        let decided = decide_severity(&possible(damage, when, REASON), Some(TEST_FILE));
         assert_eq!(decided.severity, Low);
         assert_eq!(
             decided.lowered,
@@ -69,14 +72,20 @@ fn harm_the_party_could_do_directly_is_low_and_says_what_it_was() {
 
 #[test]
 fn harm_in_normal_use_is_not_lowered() {
-    let decided = decide_severity(&possible(Damage::WrongResult, When::NormalUse, REASON));
+    let decided = decide_severity(
+        &possible(Damage::WrongResult, When::NormalUse, REASON),
+        Some(TEST_FILE),
+    );
     assert_eq!((decided.severity, decided.lowered), (High, None));
 }
 
 #[test]
 fn a_check_that_passes_wrongly_is_never_lowered() {
     for (when, severity) in [(When::ChosenByOutsider, High), (When::Unusual, Medium)] {
-        let decided = decide_severity(&possible(Damage::CheckPassesWrongly, when, REASON));
+        let decided = decide_severity(
+            &possible(Damage::CheckPassesWrongly, when, REASON),
+            Some(TEST_FILE),
+        );
         assert_eq!((decided.severity, decided.lowered), (severity, None));
     }
 }
@@ -89,20 +98,25 @@ fn already_possible_without_a_reason_lowers_nothing() {
             already_possible_reason: reason.map(str::to_owned),
             ..facts(Damage::Security, When::ChosenByOutsider)
         };
-        let decided = decide_severity(&answered);
+        let decided = decide_severity(&answered, Some(TEST_FILE));
         assert_eq!((decided.severity, decided.lowered), (Critical, None));
     }
 }
 
 #[test]
 fn a_finding_already_low_is_not_reported_as_lowered() {
-    let decided = decide_severity(&possible(Damage::Cosmetic, When::Unusual, REASON));
+    let decided = decide_severity(
+        &possible(Damage::Cosmetic, When::Unusual, REASON),
+        Some(TEST_FILE),
+    );
     assert_eq!((decided.severity, decided.lowered), (Low, None));
 }
 
 #[derive(serde::Deserialize)]
 struct Case {
     case: String,
+    #[serde(default)]
+    path: Option<String>,
     #[serde(flatten)]
     facts: SeverityFacts,
     expected: Severity,
@@ -114,7 +128,7 @@ fn check(fixtures: &str, count: usize) {
     let wrong: Vec<String> = cases
         .iter()
         .filter_map(|case| {
-            let got = decide_severity(&case.facts).severity;
+            let got = decide_severity(&case.facts, case.path.as_deref()).severity;
             (got != case.expected)
                 .then(|| format!("{}: {got:?}, expected {:?}", case.case, case.expected))
         })
@@ -140,13 +154,17 @@ fn example_findings_get_their_expected_severity() {
 /// was added for it (ADR 0085).
 #[test]
 fn a_recoverable_overwrite_after_a_rare_failure_is_medium() {
-    let decided = decide_severity(&facts(Damage::WrongResult, When::Unusual));
+    let decided = decide_severity(&facts(Damage::WrongResult, When::Unusual), None);
     assert_eq!(decided.severity, Medium);
 }
 
 fn reviewed(finding_fields: &str) -> vee_core::Finding {
+    reviewed_at(TEST_FILE, finding_fields)
+}
+
+fn reviewed_at(path: &str, finding_fields: &str) -> vee_core::Finding {
     let output = format!(
-        r#"{{"schema_version":1,"findings":[{{"category":"c","severity":"medium","rationale":"r"{finding_fields}}}]}}"#
+        r#"{{"schema_version":1,"findings":[{{"category":"c","severity":"medium","rationale":"r","path":"{path}"{finding_fields}}}]}}"#
     );
     vee_core::parse_provider_findings(output.as_bytes(), std::path::Path::new("/"))
         .expect("findings parse")
@@ -217,4 +235,107 @@ fn a_long_reason_is_cut() {
     };
     assert_eq!(facts.evidence.map(|text| text.len()), Some(500));
     assert_eq!(lowered.map(|lowered| lowered.reason.len()), Some(500));
+}
+
+/// Only in a test, a build script or a workflow can the model's answer lower a
+/// severity (ADR 0085). The path decides, and a doubtful one is product code.
+#[test]
+fn a_test_a_build_script_or_a_workflow_may_be_lowered() {
+    for path in [
+        "tests/upload.rs",
+        "crates/shop/tests/support/mod.rs",
+        "test/helpers.js",
+        "shop/__tests__/cart.ts",
+        "src/__tests__/cart.ts",
+        "src/test/java/shop/CartTest.java",
+        "shop/cart_test.go",
+        "web/cart.test.tsx",
+        "web/cart.spec.js",
+        "shop/conftest.py",
+        "parser/testdata/broken.json",
+        ".github/workflows/release.yml",
+        ".circleci/config.yml",
+        ".buildkite/pipeline.yml",
+        ".gitlab-ci.yml",
+        "azure-pipelines.yml",
+        "bitbucket-pipelines.yml",
+        "Jenkinsfile",
+        "Makefile",
+        "services/api/Makefile",
+        "Dockerfile",
+        "services/api/Dockerfile",
+        "build.rs",
+        "crates/shop/build.rs",
+        "scripts/pack.sh",
+    ] {
+        assert!(may_be_lowered(path), "{path}");
+    }
+}
+
+#[test]
+fn any_other_path_is_product_code() {
+    for path in [
+        "src/cart.rs",
+        // names that only look like a test
+        "contest/entry.py",
+        "latest/report.js",
+        "shop/testing/fake_store.go",
+        "testutil/clock.go",
+        "shop/test_mode.py",
+        "shop/cart_test.py",
+        "shop/CartTest.java",
+        "src/cart_test.rs",
+        "spec/openapi.yaml",
+        "shop/fixtures/prices.json",
+        // shipped code beside tests
+        "src/tests/cart.rs",
+        "shop/src/test_support.rs",
+        "src/main/java/shop/test/Probe.java",
+        "src/main/java/shop/CartTest.java",
+        "tests/store.go",
+        // case
+        "Tests/Cart.swift",
+        "TEST/cart.js",
+        "makefile",
+        ".GitHub/workflows/release.yml",
+        // tricks and doubt
+        "tests/../src/cart.rs",
+        "tests/./cart.rs",
+        "/tests/cart.rs",
+        "tests\\..\\src\\cart.rs",
+        "tests//cart.rs",
+        "tests",
+        "",
+        // the same names elsewhere
+        "examples/.github/workflows/release.yml",
+        ".github/actions/setup/action.yml",
+        "docs/Jenkinsfile",
+        "src/scripts/render.js",
+        "action.yml",
+        "package.json",
+    ] {
+        assert!(!may_be_lowered(path), "{path}");
+    }
+}
+
+#[test]
+fn in_product_code_the_answer_is_kept_and_shown_but_lowers_nothing() {
+    for path in [Some("src/cart.rs"), None] {
+        let decided = decide_severity(
+            &possible(Damage::Security, When::ChosenByOutsider, REASON),
+            path,
+        );
+        assert_eq!((decided.severity, decided.lowered), (Critical, None));
+    }
+    let finding = reviewed_at(
+        "src/cart.rs",
+        r#","facts":{"damage":"security","when":"unusual","already_possible":true,"already_possible_reason":"they hold the key"}"#,
+    );
+    assert_eq!(finding.severity, High);
+    let rating = finding.rating.expect("rated");
+    assert_eq!(rating.lowered_from(), None);
+    assert_eq!(
+        rating.note().as_deref(),
+        Some("The reviewer says the same party could do this directly: they hold the key. The severity stands.")
+    );
 }
