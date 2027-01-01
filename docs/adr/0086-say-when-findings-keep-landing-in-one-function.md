@@ -47,7 +47,8 @@ since the last review, and the same hint.
   reflog entries after 90 days, 30 for commits no longer on the branch.
 - **Settings** come from the default branch's `.vee.yaml`, as in CI.
 
-Not covered: there is no line on the default branch or a detached head; a
+Not covered: there is no line on the default branch (`main` or `master` when no
+remote names one) or on a detached head; a
 review made before the branch's first own commit does not count; after reflog
 entries expire, the hint can come again. With more than 200 saved reviews, the
 hint is off unless the reflog shows that the branch was created after the
@@ -55,6 +56,9 @@ oldest one searched was saved. An incomplete review counts nowhere.
 
 ## Limits
 
+- On a pull request, an incomplete review's findings are still what the next
+  one is compared with, so they are not counted as new later: the hint can
+  only come later.
 - A record drops its oldest rounds when it holds more than 50 or grows too
   large for a comment. Each round keeps its number, and once rounds are
   missing there is no hint: it could not know whether it was given before.

@@ -75,7 +75,11 @@ fn only_what_a_review_covered_is_compared() {
         reviewed(&two, &narrow),
         reviewed(&three, &both),
     ];
-    assert_eq!(said(&history).len(), 1);
+    // Nor is it new to the line shown.
+    assert_eq!(
+        said(&history),
+        ["Since `0000000`: 0 new finding(s), 0 fixed, 0 not raised again, 2 still there."]
+    );
 }
 
 #[test]

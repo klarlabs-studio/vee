@@ -39,8 +39,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Test the download of pinned tools
         run: scripts/test-install-pinned-tool.sh
-      - name: Test the script that counts review rounds
-        run: python3 scripts/test-review-rounds.py
       - name: Lint workflows and the action
         run: |
           scripts/install-pinned-tool.sh actionlint

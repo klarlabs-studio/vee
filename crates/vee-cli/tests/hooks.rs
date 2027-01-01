@@ -429,8 +429,23 @@ fn pushes_of_one_branch_count_as_rounds_of_one_change() {
     assert!(said.contains("Since `"), "{said}");
     git(root, &["checkout", "-q", "src/lib.rs"]);
 
+    // The default branch has no rounds, ahead of the remote or not.
+    git(root, &["checkout", "-q", "main"]);
+    for number in [5, 6] {
+        fixture.write(&format!("pub fn run() {{\n    BUG({number});\n}}\n"));
+        git(root, &["commit", "-qam", "on main"]);
+        let reviewed = vee()
+            .args(["review", "--base", "origin/main"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&reviewed.stdout);
+        assert!(said.contains("BUG marks code"), "{said}");
+        assert!(!said.contains("Since `"), "{said}");
+    }
+
     // Another branch begins its own count.
-    git(root, &["checkout", "-q", "-b", "other", "main"]);
+    git(root, &["checkout", "-q", "-b", "other", "origin/main"]);
     fixture.write("pub fn run() {\n    BUG(9);\n}\n");
     git(root, &["commit", "-qam", "other"]);
     let other = push(root, &["-u", "origin", "other"]);

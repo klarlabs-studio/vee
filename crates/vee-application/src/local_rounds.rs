@@ -71,6 +71,9 @@ fn of_branch(
     let (Some(head), Some(branch), true) = (head, branch, looked) else {
         return Ok(Vec::new());
     };
+    if vee_git::is_default_branch(root, &branch) {
+        return Ok(Vec::new());
+    }
     // Without a remote's default branch, the base the review was given.
     let mut mainline = vee_git::remote_default_commits(root);
     if mainline.is_empty() {
@@ -233,7 +236,11 @@ fn compare_rounds(
                 .collect();
             let head = before.change_set.head_oid.clone()?;
             let record = crate::incremental::ReviewRecord::of_findings(head, earlier);
-            review_rounds::compare(last.findings, last.each, last.fixes, &record)
+            let mut since = review_rounds::compare(last.findings, last.each, last.fixes, &record)?;
+            // New is what no earlier round had, as the rounds count it.
+            since.new = rounds.last()?.new_findings;
+            since.still_there = last.findings.len() - since.new;
+            Some(since)
         });
     since
         .as_ref()

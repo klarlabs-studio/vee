@@ -205,6 +205,28 @@ pub fn branch_commits(
         .collect())
 }
 
+/// Whether `reference` is a local branch of the name a remote gives its
+/// default branch; `main` or `master` when no remote names one.
+pub fn is_default_branch(root: &Path, reference: &str) -> bool {
+    let Some(name) = reference.strip_prefix("refs/heads/") else {
+        return false;
+    };
+    let pattern = "refs/remotes/*/HEAD";
+    let targets = git(root, &["for-each-ref", "--format=%(symref)", pattern])
+        .ok()
+        .and_then(|output| String::from_utf8(output).ok())
+        .unwrap_or_default();
+    // refs/remotes/REMOTE/NAME, where NAME may hold slashes.
+    let mut defaults = targets
+        .lines()
+        .filter_map(|target| target.splitn(4, '/').nth(3))
+        .peekable();
+    if defaults.peek().is_none() {
+        return matches!(name, "main" | "master");
+    }
+    defaults.any(|default| default == name)
+}
+
 /// When the local branch `reference` was created, as `YYYY-MM-DD HH:MM:SS` in
 /// UTC; `None` once its reflog no longer says.
 pub fn branch_created(root: &Path, reference: &str) -> Option<String> {
@@ -2142,6 +2164,8 @@ mod tests {
         );
         assert!(branch_commits(root, "--all", &mainline).is_err());
         assert_eq!(remote_default_commits(root), Vec::<String>::new());
+        assert!(is_default_branch(root, "refs/heads/master"));
+        assert!(!is_default_branch(root, feature));
         repo.git(&["update-ref", "refs/remotes/origin/main", &base]);
         repo.git(&[
             "symbolic-ref",
@@ -2149,6 +2173,9 @@ mod tests {
             "refs/remotes/origin/main",
         ]);
         assert_eq!(remote_default_commits(root), vec![base]);
+        assert!(is_default_branch(root, "refs/heads/main"));
+        assert!(!is_default_branch(root, "refs/heads/master"));
+        assert!(!is_default_branch(root, feature));
         repo.git(&["checkout", "-q", "--detach"]);
         assert_eq!(current_branch(root), None);
     }
