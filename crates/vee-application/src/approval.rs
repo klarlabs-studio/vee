@@ -44,6 +44,7 @@ pub fn evaluate_approval(
     root: &Path,
     guards: &vee_core::ApprovalConfig,
     policy: &vee_core::PolicyConfig,
+    mode: Option<vee_core::Mode>,
     review: &ReviewResult,
     current: bool,
     risk: Option<&ChangeRisk>,
@@ -119,6 +120,8 @@ pub fn evaluate_approval(
         )
     });
 
+    stages.extend(mode.map(|mode| mode_stage(mode, policy, review)));
+
     let allowed = guards.max_risk();
     stages.push(match risk {
         None => stage(
@@ -184,6 +187,53 @@ pub fn evaluate_approval(
         snapshot_id: review.snapshot_id.clone(),
         eligible: stages.iter().all(|stage| stage.passed),
         stages,
+    }
+}
+
+/// A pass only a mode below `regular` gives is left to a person (ADR 0089).
+fn mode_stage(
+    mode: vee_core::Mode,
+    policy: &vee_core::PolicyConfig,
+    review: &ReviewResult,
+) -> ApprovalStage {
+    if mode >= vee_core::Mode::Regular {
+        return stage("mode", true, "The mode is at least regular.");
+    }
+    let regular = vee_core::Policy {
+        block_severities: vec![vee_core::Severity::Critical, vee_core::Severity::High],
+        severity_floors: policy.severity_floors.clone(),
+        minimum_confidence: policy.minimum_confidence.min(80),
+        required_review_complete: false,
+        required_verifications: Vec::new(),
+        analyzer_block_levels: Default::default(),
+        strictness: Default::default(),
+    };
+    let threshold = regular.minimum_confidence;
+    let passed_over = review
+        .policy_findings
+        .as_ref()
+        .unwrap_or(&review.findings)
+        .iter()
+        .filter(|finding| {
+            !finding.advisory
+                && finding.meets_sample_quorum()
+                && finding.unsupported_citation().is_none()
+                && finding.confidence.unwrap_or(0) >= threshold
+                && regular.blocks_at(&regular.block_severities, finding)
+        })
+        .count();
+    if passed_over == 0 {
+        stage(
+            "mode",
+            true,
+            "regular would have stopped on nothing either.",
+        )
+    } else {
+        stage(
+            "mode",
+            false,
+            format!("The mode does not stop on {passed_over} finding(s) that regular would; a person must approve."),
+        )
     }
 }
 

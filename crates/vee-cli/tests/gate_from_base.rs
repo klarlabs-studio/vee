@@ -103,6 +103,11 @@ impl Fixture {
     }
 
     fn run(&self, trusted: Option<&str>, more: &[&str]) -> std::process::Output {
+        let review = ["review", "--base", "main", "--output", "json"];
+        self.vee(trusted, &[&review[..], more].concat())
+    }
+
+    fn vee(&self, trusted: Option<&str>, args: &[&str]) -> std::process::Output {
         let user_config = self.outside.path().join("user.yaml");
         // Without a trusted ref only the user's own configuration may name
         // a program.
@@ -117,8 +122,7 @@ impl Fixture {
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_vee"));
         command
             .current_dir(self.directory.path())
-            .args(["review", "--base", "main", "--output", "json"])
-            .args(more)
+            .args(args)
             .env("NO_COLOR", "1")
             // Names no trusted ref; only VEE_TRUSTED_BASE does here.
             .env("VEE_CONFIG", &user_config)
@@ -799,4 +803,41 @@ fn a_mode_the_base_does_not_set_is_shown_beside_its_settings() {
 fn without_a_mode_the_output_says_nothing_of_one() {
     let plain = config(REVIEWER, "");
     assert!(!reasons(&with(&plain, "MEDBUG();", &plain)).contains("mode"));
+}
+
+/// Whether Vee would approve the change without a person, stage by stage.
+fn approval_stage(mode: &str, body: &str, id: &str) -> Option<bool> {
+    let settings = config(REVIEWER, mode);
+    let fixture = with(&settings, body, &settings);
+    let review: serde_json::Value =
+        serde_json::from_slice(&fixture.run(Some("main"), &[]).stdout).unwrap();
+    assert_eq!(review["gate"]["status"], "pass", "{review}");
+    let review_id = review["review_id"].as_str().unwrap();
+    let output = fixture.vee(
+        Some("main"),
+        &[
+            "gate", "approval", "--review", review_id, "--output", "json",
+        ],
+    );
+    let approval: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+    approval["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|stage| stage["id"] == id)
+        .map(|stage| stage["passed"].as_bool().unwrap())
+}
+
+#[test]
+fn a_pass_only_a_lower_mode_gives_is_left_to_a_person() {
+    let advisory = "mode: advisory\n";
+    assert_eq!(approval_stage(advisory, "HIGHBUG();", "mode"), Some(false));
+    assert_eq!(approval_stage(advisory, "MEDBUG();", "mode"), Some(true));
+    assert_eq!(
+        approval_stage("mode: regular\n", "MEDBUG();", "mode"),
+        Some(true)
+    );
+    // Without a mode there is no such stage.
+    assert_eq!(approval_stage("", "MEDBUG();", "mode"), None);
 }
