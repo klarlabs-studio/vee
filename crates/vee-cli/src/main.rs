@@ -3468,7 +3468,8 @@ fn run() -> Result<u8> {
             let report = vee_application::clean::clean(&workspace, &commit, base.as_deref())?;
             match output {
                 Output::Json => emit_json(&report)?,
-                Output::Text => print!("{}", report.text()),
+                // Not `print!`, which panics on a closed pipe.
+                Output::Text => std::io::stdout().write_all(report.text().as_bytes())?,
             }
             std::io::stdout().flush()?;
             Ok(report.answer.exit_code())

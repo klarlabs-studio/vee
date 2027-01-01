@@ -36,6 +36,20 @@ fn git(root: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
+fn schema() -> jsonschema::Validator {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/clean-v1.schema.json");
+    jsonschema::validator_for(&serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap())
+        .unwrap()
+}
+
+fn assert_valid(answer: &serde_json::Value) {
+    let errors: Vec<String> = schema()
+        .iter_errors(answer)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}\n{answer:#}");
+}
+
 /// A repository on a branch off `main`, whose reviewer reports what the change
 /// holds: `MEDIUM`, `CRIT` or `LOW` give a finding at line 2, `FAIL` no answer.
 /// While the file `quiet` exists, the reviewer finds nothing.
@@ -56,10 +70,28 @@ impl Fixture {
             )
         };
         let none = "printf '%s' '{\"schema_version\":1,\"findings\":[]}'";
+        let answer = |findings: &str| {
+            format!("printf '%s' '{{\"schema_version\":1,\"findings\":[{findings}]}}'")
+        };
+        let at = |path: &str, line: &str, more: &str| {
+            format!("{{\"category\":\"correctness\",\"severity\":\"medium\",\"confidence\":90,\"rationale\":\"The result of this call is dropped, so the caller never learns of it.\",\"path\":\"{path}\"{line}{more}}}")
+        };
+        // Two findings that say the same, which are shown as one.
+        let long = |line: &str| {
+            at("src/lib.rs", line, "").replace("learns of it.", "learns that writing the order to the database failed and reports success to the customer.")
+        };
+        let twice = answer(&format!("{},{}", long(",\"line\":2"), long(",\"line\":3")));
+        // A claim that the base has the same defect.
+        let in_base = answer(&at(
+            "src/lib.rs",
+            ",\"line\":2",
+            ",\"known\":{\"kind\":\"in_base\",\"quote\":\"MEDIUM_CALL(result);\"}",
+        ));
+        let elsewhere = answer(&at("other.txt", "", ""));
         std::fs::write(
             &provider,
             format!(
-                "#!/bin/sh\ninput=$(cat)\nif [ -e '{}' ]; then {none}; exit 0; fi\ncase \"$input\" in\n  *FAIL*) exit 1 ;;\n  *CRIT*) {} ;;\n  *MEDIUM*) {} ;;\n  *LOW*) {} ;;\n  *) {none} ;;\nesac\n",
+                "#!/bin/sh\ninput=$(cat)\nif [ -e '{}' ]; then {none}; exit 0; fi\ncase \"$input\" in\n  *FAIL*) exit 1 ;;\n  *ELSEWHERE*) {elsewhere} ;;\n  *TWICE*) {twice} ;;\n  *INBASE*) {in_base} ;;\n  *CRIT*) {} ;;\n  *MEDIUM*) {} ;;\n  *LOW*) {} ;;\n  *) {none} ;;\nesac\n",
                 quiet.display(),
                 finding("critical"),
                 finding("medium"),
@@ -125,6 +157,7 @@ impl Fixture {
             .unwrap();
         let answer = serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+        assert_valid(&answer);
         (output.status.code().unwrap(), answer)
     }
 
@@ -266,4 +299,162 @@ fn an_incomplete_review_and_one_with_other_settings_do_not_count() {
     fixture.review(&[]);
     let answer = fixture.expect(2);
     assert_eq!(answer["not_reviewed"][0]["reason"], "other_settings");
+}
+
+/// A reader may act on `next` alone, and on a settlement's explanation, so the
+/// schema refuses answers that contradict themselves.
+#[test]
+fn the_schema_refuses_an_answer_that_does_not_fit_together() {
+    let finding = serde_json::json!({
+        "id": "f", "snapshot_id": "s", "category": "c", "severity": "medium",
+        "path": "a", "line": 1, "rationale": "r"
+    });
+    let settled = |severity: &str| {
+        let mut settled = finding.clone();
+        settled["severity"] = severity.into();
+        for (name, value) in [
+            ("label", "false_positive"),
+            ("reason", "r"),
+            ("reviewer", "a"),
+            ("source", "agent"),
+        ] {
+            settled[name] = value.into();
+        }
+        settled
+    };
+    let answer =
+        |answer: &str, next: &str, open: &[serde_json::Value], done: &[serde_json::Value]| {
+            serde_json::json!({
+                "schema_version": 1, "answer": answer, "next": next, "commit": "c", "base": "b",
+                "files": 1, "not_reviewed": [], "open": open, "listed": [], "settled": done
+            })
+        };
+    let validator = schema();
+    assert!(validator.is_valid(&answer("clean", "done", &[], &[settled("medium")])));
+    assert!(validator.is_valid(&answer("open", "fix", std::slice::from_ref(&finding), &[])));
+    for wrong in [
+        answer("open", "done", std::slice::from_ref(&finding), &[]),
+        answer("not_reviewed", "done", &[], &[]),
+        answer("clean", "done", std::slice::from_ref(&finding), &[]),
+        answer("open", "fix", &[], &[]),
+        answer("clean", "done", &[], std::slice::from_ref(&finding)),
+        answer("clean", "done", &[], &[settled("high")]),
+        answer("clean", "done", &[], &[settled("critical")]),
+    ] {
+        assert!(!validator.is_valid(&wrong), "{wrong:#}");
+    }
+}
+
+/// Findings merged into one name several lines; each has to change.
+#[test]
+fn a_merged_finding_stays_while_any_of_its_lines_does() {
+    let fixture = Fixture::new();
+    fixture.commit("TWICE_A(result);\n    TWICE_B(result);");
+    fixture.review(&[]);
+    assert_eq!(fixture.expect(1)["open"].as_array().unwrap().len(), 1);
+    // A full review carries nothing over, so its silence is all it says.
+    std::fs::write(fixture.outside.path().join("quiet"), "").unwrap();
+    // Whichever of the two lines is shown, fixing one leaves the other.
+    for body in [
+        "fixed();\n    TWICE_B(result);",
+        "TWICE_A(result);\n    fixed();",
+    ] {
+        fixture.commit(body);
+        fixture.review(&["--full"]);
+        fixture.expect(1);
+    }
+    fixture.commit("fixed();\n    also_fixed();");
+    fixture.review(&["--full"]);
+    fixture.expect(0);
+}
+
+#[test]
+fn a_claim_that_the_base_has_a_defect_counts_only_for_that_base() {
+    let fixture = Fixture::new();
+    fixture.commit("MEDIUM_CALL(result);");
+    fixture.commit("MEDIUM_CALL(result);\n    INBASE();");
+    // Against the commit before, the line was there already.
+    let reviewed = vee(fixture.root())
+        .args(["review", "--base", "HEAD~1"])
+        .output()
+        .unwrap();
+    assert!(reviewed.status.success());
+    std::fs::write(fixture.outside.path().join("quiet"), "").unwrap();
+    fixture.review(&["--full"]);
+    fixture.expect(1);
+}
+
+#[test]
+fn settings_that_are_not_the_bases_leave_nothing_out() {
+    let fixture = Fixture::new();
+    fixture.commit("MEDIUM();");
+    let file = fixture.root().join(".vee.yaml");
+    let settings = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{settings}review:\n  exclude: ['**']\n")).unwrap();
+    let answer = fixture.expect(2);
+    assert_eq!(
+        answer["not_reviewed"][0]["path"], "src/lib.rs",
+        "{answer:#}"
+    );
+}
+
+/// Another branch may share a file; what it found elsewhere is its own.
+#[test]
+fn another_branchs_findings_on_files_not_in_this_change_are_not_this_ones() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    git(root, &["checkout", "-q", "-b", "other"]);
+    std::fs::write(root.join("other.txt"), "ELSEWHERE\n").unwrap();
+    fixture.commit("fine();");
+    fixture.review(&[]);
+    git(root, &["checkout", "-q", "feature"]);
+    fixture.commit("fine();");
+    fixture.expect(0);
+}
+
+/// Effort chosen by the machine's setting is how such a user's reviews are
+/// made, so they count.
+#[test]
+fn a_review_routed_by_the_machines_setting_counts() {
+    let fixture = Fixture::new();
+    fixture.commit("fine();");
+    let config = fixture.outside.path().join("config.yaml");
+    std::fs::write(
+        &config,
+        "version: 1\ntrusted_base: working-tree\nreview:\n  effort: auto\n",
+    )
+    .unwrap();
+    let routed = |args: &[&str]| {
+        vee(fixture.root())
+            .env("VEE_CONFIG", &config)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(routed(&["review", "--base", "main"]).status.success());
+    let answer = routed(&["clean", "--base", "main"]);
+    assert_eq!(
+        answer.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&answer.stdout)
+    );
+}
+
+/// A gate may stop reading; that is an error to report, not a crash.
+#[test]
+fn a_closed_pipe_does_not_make_it_panic() {
+    let fixture = Fixture::new();
+    fixture.commit("fine();");
+    let mut child = vee(fixture.root())
+        .args(["clean", "--base", "main"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!said.contains("panicked"), "{said}");
+    assert_ne!(output.status.code(), Some(0), "{said}");
 }

@@ -2,15 +2,16 @@
 //! Read from the saved reviews; no model is asked and nothing is changed.
 
 use crate::failure::usage_failure;
+use crate::incremental::CarriedFix;
 use crate::local_rounds::{content, recorded_mode};
 use crate::operations::Workspace;
 use crate::ReviewResult;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use std::path::Path;
 use vee_core::{
-    decision_covers, ChangeSet, DecidedFinding, Finding, FindingFeedback, FindingFeedbackLabel,
-    KnownFinding, Severity, SnapshotFile,
+    decision_covers, ChangeSet, DecidedFinding, EffortRoutingSource, Finding, FindingFeedback,
+    FindingFeedbackLabel, KnownFinding, ReviewEffort, Severity, SnapshotFile,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -127,54 +128,111 @@ fn normalized(line: &str) -> String {
     line.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// A finding over all reviews of the change.
+/// A finding over all reviews of the change. Where reports of it disagree,
+/// the one that keeps it open wins.
 struct Tracked {
     finding: Finding,
     snapshot_id: String,
     severity: Severity,
     blocking: bool,
-    /// The text of the line it named, as the review that reported it read it.
-    line: Option<String>,
-    fixed: bool,
+    advisory: bool,
+    /// Every report claimed the base has it, and the base asked about does.
+    in_base: bool,
+    /// The lines it named, as the reviews that reported it read them.
+    lines: BTreeSet<String>,
+    /// A report named no line, or one that can no longer be read.
+    unplaced: bool,
+    fix: Option<CarriedFix>,
 }
 
-/// Take what `review` reported and proved fixed into `tracked`.
-fn track(root: &Path, tracked: &mut BTreeMap<String, Tracked>, review: &ReviewResult) {
+fn fingerprints(finding: &Finding) -> impl Iterator<Item = &String> {
+    std::iter::once(&finding.fingerprint).chain(&finding.restated_fingerprints)
+}
+
+/// Take what `review` reported and proved fixed into `tracked`, of the files
+/// `only` names when it is given. `change` is the change asked about.
+fn track(
+    root: &Path,
+    tracked: &mut BTreeMap<String, Tracked>,
+    review: &ReviewResult,
+    change: &ChangeSet,
+    only: Option<&BTreeSet<&str>>,
+) {
     for fix in &review.carried_fixes {
         if let Some(found) = tracked.get_mut(&fix.fingerprint) {
-            found.fixed = true;
+            found.fix = Some(fix.clone());
         }
     }
-    for finding in &review.findings {
-        let line = finding
-            .path
-            .as_deref()
-            .zip(finding.line)
-            .and_then(|(path, line)| {
-                let text = content(root, &review.change_set, path)?;
-                let text = normalized(text.lines().nth(line.checked_sub(1)? as usize)?);
-                (!text.is_empty()).then_some(text)
-            });
-        let earlier = std::iter::once(&finding.fingerprint)
-            .chain(&finding.restated_fingerprints)
-            .find_map(|one| tracked.remove(one));
-        let blocking = review.gate.blocking_findings.contains(&finding.id);
-        tracked.insert(
-            finding.fingerprint.clone(),
-            Tracked {
-                finding: finding.clone(),
-                snapshot_id: review.snapshot_id.clone(),
-                // The most severe anyone called it.
-                severity: earlier
-                    .as_ref()
-                    .map(|earlier| earlier.severity)
-                    .filter(|severity| severity.rank() > finding.severity.rank())
-                    .unwrap_or(finding.severity),
-                blocking: blocking || earlier.as_ref().is_some_and(|earlier| earlier.blocking),
-                line: line.or_else(|| earlier.and_then(|earlier| earlier.line)),
-                fixed: false,
-            },
-        );
+    // Several reports can be shown as one finding, each naming its own line.
+    let reports = review.policy_findings.as_deref().unwrap_or_default();
+    let shown: BTreeSet<&String> = review.findings.iter().flat_map(fingerprints).collect();
+    let alone = reports
+        .iter()
+        .filter(|report| !shown.contains(&report.fingerprint));
+    for finding in review.findings.iter().chain(alone) {
+        let merged: BTreeSet<&String> = fingerprints(finding).collect();
+        let members: Vec<&Finding> = std::iter::once(finding)
+            .chain(
+                reports
+                    .iter()
+                    .filter(|one| merged.contains(&one.fingerprint)),
+            )
+            .collect();
+        let asked = |one: &&Finding| {
+            only.is_none_or(|only| one.path.as_deref().is_some_and(|path| only.contains(path)))
+        };
+        if !members.iter().any(asked) {
+            continue;
+        }
+        let mut found = Tracked {
+            finding: finding.clone(),
+            snapshot_id: review.snapshot_id.clone(),
+            severity: finding.severity,
+            blocking: review.gate.blocking_findings.contains(&finding.id),
+            advisory: finding.advisory,
+            in_base: true,
+            lines: BTreeSet::new(),
+            unplaced: false,
+            fix: None,
+        };
+        for member in members {
+            let line = member
+                .path
+                .as_deref()
+                .zip(member.line)
+                .and_then(|(path, line)| {
+                    let text = content(root, &review.change_set, path)?;
+                    let text = normalized(text.lines().nth(line.checked_sub(1)? as usize)?);
+                    (!text.is_empty()).then_some(text)
+                });
+            found.unplaced |= line.is_none();
+            found.lines.extend(line);
+            let mut claim = [member.clone()];
+            crate::held_back::verify_in_base_claims(root, change, &mut claim);
+            found.in_base &= matches!(claim[0].known, Some(KnownFinding::InBase { .. }));
+        }
+        for earlier in fingerprints(finding).filter_map(|one| tracked.remove(one)) {
+            if earlier.severity.rank() > found.severity.rank() {
+                found.severity = earlier.severity;
+            }
+            found.blocking |= earlier.blocking;
+            found.advisory &= earlier.advisory;
+            found.in_base &= earlier.in_base;
+            found.unplaced |= earlier.unplaced;
+            found.lines.extend(earlier.lines);
+        }
+        tracked.insert(finding.fingerprint.clone(), found);
+    }
+}
+
+/// Whether what proved `fix` is still so in its file, given as its normalized
+/// lines; `None` when the file is gone.
+fn fix_holds(fix: &CarriedFix, lines: Option<&BTreeSet<String>>) -> bool {
+    let quote = normalized(&fix.quote);
+    match lines {
+        Some(lines) if fix.removed => !lines.iter().any(|line| line.contains(&quote)),
+        Some(lines) => lines.contains(&quote),
+        None => fix.removed,
     }
 }
 
@@ -268,10 +326,13 @@ pub fn clean(workspace: &Workspace, commit: &str, base: Option<&str>) -> anyhow:
         None => Default::default(),
     };
 
+    // Settings that are not the base's decide nothing: no review counts, no
+    // file is left out.
+    let differ = settings_differ(root, &base, &config).map_err(anyhow::Error::msg)?;
     // The files asked about, and what their change is.
     let mut wanted = Vec::new();
     for file in &change.files {
-        if !crate::review::review_path_is_included(&file.path, &config.review) {
+        if !differ && !crate::review::review_path_is_included(&file.path, &config.review) {
             continue;
         }
         let bytes = vee_git::read_snapshot_file(root, &change, Path::new(&file.path))
@@ -282,12 +343,29 @@ pub fn clean(workspace: &Workspace, commit: &str, base: Option<&str>) -> anyhow:
         wanted.push((file, bytes, patch, Missing::NoReview, false));
     }
 
-    let current = match &store {
-        Some(store) if !settings_differ(root, &base, &config).map_err(anyhow::Error::msg)? => Some(
-            crate::review::current_config_digest(root, &config, &**store)
-                .map_err(anyhow::Error::msg)?,
-        ),
-        _ => None,
+    // A review routed by this machine's setting is compared with what such a
+    // review would have now.
+    let mut digests: BTreeMap<Option<ReviewEffort>, String> = BTreeMap::new();
+    let mut expected = |review: &ReviewResult| -> anyhow::Result<Option<String>> {
+        let Some(store) = store.as_ref().filter(|_| !differ) else {
+            return Ok(None);
+        };
+        let routing = review.effort_routing.as_ref().filter(|routing| {
+            config.machine_effort_auto && routing.source == EffortRoutingSource::Machine
+        });
+        let key = routing.map(|routing| routing.effort);
+        let slot = match digests.entry(key) {
+            Entry::Occupied(found) => return Ok(Some(found.get().clone())),
+            Entry::Vacant(slot) => slot,
+        };
+        let mut routed = config.clone();
+        if let Some(routing) = routing {
+            routed.apply_machine_effort(routing.effort);
+            routed.effort_routing = Some(routing.clone());
+        }
+        let (digest, _) = crate::review::current_config_digest(root, &routed, &**store)
+            .map_err(anyhow::Error::msg)?;
+        Ok(Some(slot.insert(digest).clone()))
     };
     let mut own = vee_git::commits_between(root, &base, &commit).map_err(anyhow::Error::msg)?;
     if let Some(branch) = vee_git::current_branch(root) {
@@ -301,14 +379,14 @@ pub fn clean(workspace: &Workspace, commit: &str, base: Option<&str>) -> anyhow:
 
     let mut tracked = BTreeMap::new();
     for review in &reviews {
-        let counts = match &current {
-            Some((digest, _)) => {
+        let counts = match expected(review)? {
+            Some(digest) => {
                 let mut on_base = review.change_set.clone();
                 on_base.base_oid = Some(base.clone());
                 let (standards, _) =
                     crate::review_standards::standards_for_review(root, &on_base, &config.review)
                         .map_err(anyhow::Error::msg)?;
-                review.effective_config_digest == *digest
+                review.effective_config_digest == digest
                     && review.vee_version.as_deref() == Some(crate::incremental::VEE_VERSION)
                     && review.standards_digest
                         == crate::review_standards::standards_digest(&standards)
@@ -345,8 +423,12 @@ pub fn clean(workspace: &Workspace, commit: &str, base: Option<&str>) -> anyhow:
             }
         }
         let head = review.change_set.head_oid.as_ref();
-        if of_this_patch || head.is_some_and(|head| own.contains(head)) {
-            track(root, &mut tracked, review);
+        if head.is_some_and(|head| own.contains(head)) {
+            track(root, &mut tracked, review, &change, None);
+        } else if of_this_patch {
+            // Another branch's review: what it found elsewhere is its own.
+            let paths = change.files.iter().map(|file| file.path.as_str()).collect();
+            track(root, &mut tracked, review, &change, Some(&paths));
         }
     }
 
@@ -362,26 +444,28 @@ pub fn clean(workspace: &Workspace, commit: &str, base: Option<&str>) -> anyhow:
 
     let (mut open, mut listed, mut settled) = (Vec::new(), Vec::new(), Vec::new());
     let mut lines: BTreeMap<String, Option<BTreeSet<String>>> = BTreeMap::new();
-    for found in tracked.into_values() {
-        if found.fixed {
-            continue;
-        }
-        if let Some((path, line)) = found.finding.path.as_deref().zip(found.line.as_deref()) {
-            let present = lines.entry(path.to_owned()).or_insert_with(|| {
+    let mut at_commit = |path: &str| {
+        lines
+            .entry(path.to_owned())
+            .or_insert_with(|| {
                 let bytes = vee_git::read_tree_file(root, &commit, Path::new(path))
                     .ok()
                     .flatten()?;
-                Some(
-                    String::from_utf8_lossy(&bytes)
-                        .lines()
-                        .map(normalized)
-                        .collect(),
-                )
-            });
-            if !present
-                .as_ref()
-                .is_some_and(|present| present.contains(line))
-            {
+                let text = String::from_utf8_lossy(&bytes);
+                Some(text.lines().map(normalized).collect())
+            })
+            .clone()
+    };
+    for found in tracked.into_values() {
+        if let Some(fix) = &found.fix {
+            if fix_holds(fix, at_commit(&fix.path).as_ref()) {
+                continue;
+            }
+        }
+        if let Some(path) = found.finding.path.as_deref().filter(|_| !found.unplaced) {
+            let present = at_commit(path);
+            let still = |line| present.as_ref().is_some_and(|there| there.contains(line));
+            if !found.lines.iter().any(still) {
                 continue;
             }
         }
@@ -394,12 +478,9 @@ pub fn clean(workspace: &Workspace, commit: &str, base: Option<&str>) -> anyhow:
             line: found.finding.line,
             rationale: found.finding.rationale.clone(),
         };
-        let in_base = matches!(found.finding.known, Some(KnownFinding::InBase { .. }))
-            && found.severity.rank() < Severity::High.rank();
+        let in_base = found.in_base && found.severity.rank() < Severity::High.rank();
         let left = found.blocking
-            || (found.severity.rank() >= Severity::Medium.rank()
-                && !found.finding.advisory
-                && !in_base);
+            || (found.severity.rank() >= Severity::Medium.rank() && !found.advisory && !in_base);
         let same_wording = config.review.decision_same_wording();
         if let Some(label) = settlement(&found, &feedback, &reviews, same_wording) {
             settled.push(Settled {
@@ -490,3 +571,7 @@ impl Clean {
         text
     }
 }
+
+#[cfg(test)]
+#[path = "tests/clean.rs"]
+mod tests;

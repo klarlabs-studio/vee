@@ -170,11 +170,16 @@ The automatic loop waits until severity is decided well enough (ADR 0085).
 
 - The base is `--base`, else the remote's default branch.
 - A review counts when its configuration digest is the one a review would
-  have now, and `.vee.yaml` and the instruction files are as on the base. A
-  change to them cannot be answered as clean yet. With automatic effort
-  routing, a routed review does not count.
+  have now, with the effort this machine's setting routed it to, and
+  `.vee.yaml` and the instruction files are as on the base. Settings that are
+  not the base's count no review and leave no file out. A change to them
+  cannot be answered as clean yet; `--effort auto` counts as other settings.
 - A file a review left unreviewed is not covered by it; its others are.
-- Findings come from saved reviews of this branch's commits or of the same
-  patch. One is closed when the line it named is no longer in the file;
-  without a line or a readable old content it stays.
+- Findings come from saved reviews of this branch's commits, and from other
+  reviews of the same patch as far as they are about files of this change.
+- A finding stays while any line it was reported on is in the file, also the
+  same text elsewhere in it, which can keep one open that was fixed. Without
+  a line or a readable old content it stays. A proven fix counts while the
+  line that proved it is still so.
+- The base is said to have a defect only if the base asked about does.
 - Waivers and lifecycle status are not read.
