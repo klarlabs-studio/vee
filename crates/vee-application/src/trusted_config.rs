@@ -30,6 +30,21 @@ static CI_BASE: OnceLock<(String, String)> = OnceLock::new();
 static REFUSE_WORKING_TREE: AtomicBool = AtomicBool::new(false);
 static NOTICE_SHOWN: Mutex<bool> = Mutex::new(false);
 
+static RUN_MODE: OnceLock<Option<vee_core::Mode>> = OnceLock::new();
+
+/// `--mode` of this run.
+pub fn set_run_mode(mode: Option<vee_core::Mode>) {
+    let _ = RUN_MODE.set(mode);
+}
+
+pub(crate) fn run_mode() -> Option<vee_core::Mode> {
+    RUN_MODE.get().copied().flatten()
+}
+
+pub(crate) fn in_ci() -> bool {
+    CI_BASE.get().is_some()
+}
+
 /// In `vee ci`: trust the base commit of the CI event, named `label`.
 pub fn trust_ci_base(oid: &str, label: &str) {
     let _ = CI_BASE.set((oid.to_owned(), label.to_owned()));

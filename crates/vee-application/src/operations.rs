@@ -1471,7 +1471,7 @@ pub fn approval_eligibility(
     let config = crate::load_repository_config(workspace.root()).map_err(configuration_failure)?;
     let (mut detail, current) = review_detail_and_currency(workspace, review_id)?;
     if let Ok(gate) = current_gate(workspace, &detail.review) {
-        detail.review.gate = gate;
+        replace_gate(&mut detail.review, gate);
     }
     let policy = review_policy(config.clone(), &detail.review)?;
     let mut eligibility = crate::evaluate_approval(
@@ -1643,7 +1643,7 @@ pub fn review_session(
         // Without the inputs to re-evaluate (for example a work item whose
         // token is not set), the last recorded decision stands.
         if let Ok(gate) = current_gate(workspace, &detail.review) {
-            detail.review.gate = gate;
+            replace_gate(&mut detail.review, gate);
         }
         let policy = review_policy(config.clone(), &detail.review)?;
         let approval = crate::evaluate_approval(
@@ -3215,6 +3215,18 @@ pub fn change_package(
 /// The direct package dependencies between explicitly selected local checkouts.
 pub fn repository_map(repositories: &[PathBuf]) -> Result<crate::repository_map::RepositoryMap> {
     crate::repository_map::build(repositories).map_err(anyhow::Error::msg)
+}
+
+/// The gate as it stands now; that a run lowered the mode stays with the
+/// review, which therefore never approves by itself (ADR 0089).
+fn replace_gate(review: &mut ReviewResult, mut gate: vee_core::GateDecision) {
+    let lowered = review
+        .gate
+        .reasons
+        .iter()
+        .filter(|reason| reason.starts_with(vee_core::LOWERED));
+    gate.reasons.extend(lowered.cloned());
+    review.gate = gate;
 }
 
 #[cfg(test)]

@@ -841,3 +841,38 @@ fn a_pass_only_a_lower_mode_gives_is_left_to_a_person() {
     // Without a mode there is no such stage.
     assert_eq!(approval_stage("", "MEDBUG();", "mode"), None);
 }
+
+#[test]
+fn a_lowering_mode_of_a_run_is_named_and_never_approves() {
+    let strict = config(REVIEWER, "mode: strict\n");
+    let fixture = with(&strict, "HIGHBUG();", &strict);
+    let output = fixture.run(Some("main"), &["--mode", "advisory"]);
+    let review: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(review["gate"]["status"], "pass", "{review}");
+    let reasons = review["gate"]["reasons"].to_string();
+    assert!(
+        reasons.contains("mode lowered from strict to advisory for this run by --mode"),
+        "{reasons}"
+    );
+    let review_id = review["review_id"].as_str().unwrap();
+    let output = fixture.vee(
+        Some("main"),
+        &[
+            "gate", "approval", "--review", review_id, "--output", "json",
+        ],
+    );
+    let approval: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(approval["eligible"], false, "{approval}");
+    let stages = approval["stages"].to_string();
+    assert!(stages.contains("lowered"), "{stages}");
+}
+
+#[test]
+fn a_raising_mode_of_a_run_applies_and_is_not_called_lowered() {
+    let regular = config(REVIEWER, "mode: regular\n");
+    let fixture = with(&regular, "MEDBUG();", &regular);
+    let output = fixture.run(Some("main"), &["--mode", "strict"]);
+    let review: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(review["gate"]["status"], "block", "{review}");
+    assert!(!review["gate"]["reasons"].to_string().contains("lowered"));
+}

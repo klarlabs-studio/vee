@@ -275,6 +275,7 @@ pub(crate) fn mode_report(config: &vee_core::RepositoryConfig) -> Option<vee_cor
     config.mode.map(|mode| vee_core::ModeReport {
         mode,
         base_settings_too: config.trust.mode_only_in_change,
+        lowered_from: config.trust.lowered_from,
     })
 }
 

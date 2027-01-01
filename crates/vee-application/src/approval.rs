@@ -121,6 +121,20 @@ pub fn evaluate_approval(
     });
 
     stages.extend(mode.map(|mode| mode_stage(mode, policy, review)));
+    stages.extend(
+        review
+            .gate
+            .reasons
+            .iter()
+            .find(|reason| reason.starts_with(vee_core::LOWERED))
+            .map(|reason| {
+                stage(
+                    "mode_run",
+                    false,
+                    format!("{reason}; a person must approve."),
+                )
+            }),
+    );
 
     let allowed = guards.max_risk();
     stages.push(match risk {

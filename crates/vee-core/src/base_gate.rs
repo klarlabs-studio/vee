@@ -26,6 +26,7 @@ impl RepositoryConfig {
             rule_mining: _,   // Only `vee rules mine`, never a review.
             mcp_servers: _,   // take_guarded_from
             mode: base_mode,
+            ci_may_lower_mode: _, // take_guarded_from
             modes: base_modes,
             self_review: base_self_review,
             approval: base_approval,

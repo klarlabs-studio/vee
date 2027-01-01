@@ -12,6 +12,9 @@ pub enum Mode {
     Strict,
 }
 
+/// How the gate's note of a lowered run begins: such a run never approves.
+pub const LOWERED: &str = "mode lowered from ";
+
 /// A mode for the files under some paths; it can only raise the repository's.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +45,10 @@ pub struct ModeReport {
     pub mode: Mode,
     /// The base branch sets none: its single settings count beside it.
     pub base_settings_too: bool,
+    /// `--mode` lowered this run, from the configured mode or, with none,
+    /// from the configured settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lowered_from: Option<Option<Mode>>,
 }
 
 impl Strictness {
@@ -115,7 +122,8 @@ impl Mode {
 impl RepositoryConfig {
     /// Turn `mode` into the single settings it stands for, adding what `raw`
     /// writes itself where that is stricter. Without a mode nothing changes.
-    pub(crate) fn apply_mode(&mut self, raw: &str) -> Result<(), String> {
+    pub(crate) fn apply_mode(&mut self, raw: &str, run: Option<Mode>) -> Result<(), String> {
+        self.mode = run.or(self.mode);
         if self.modes.iter().any(|one| one.paths.is_empty()) {
             return Err("modes entries need at least one path".into());
         }
@@ -144,6 +152,18 @@ impl RepositoryConfig {
             policy.on_unreviewed = mode.on_unreviewed().into();
         }
         Ok(())
+    }
+}
+
+impl RepositoryConfig {
+    /// Whether `run` stops less than `self` does.
+    pub fn stops_more_than(&self, run: &Self) -> bool {
+        let (ours, theirs) = (&self.policy, &run.policy);
+        ours.block_severities
+            .iter()
+            .any(|severity| !theirs.block_severities.contains(severity))
+            || theirs.minimum_confidence > ours.minimum_confidence
+            || (ours.on_unreviewed == "block" && theirs.on_unreviewed != "block")
     }
 }
 
@@ -206,6 +226,13 @@ impl Policy {
             })
             .count();
         let mut notes = vec![head];
+        if let Some(from) = report.lowered_from {
+            notes.push(format!(
+                "{LOWERED}{} to {} for this run by --mode",
+                from.map_or_else(|| "the configured settings".to_owned(), name),
+                name(report.mode)
+            ));
+        }
         if unsure > 0 {
             notes.push(format!(
                 "{unsure} high or critical finding{} did not stop the change: Vee is less than {threshold}% sure",

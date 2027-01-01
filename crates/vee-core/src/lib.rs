@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 mod base_gate;
 mod strictness;
-pub use strictness::{Mode, ModeReport, PathMode, Strictness};
+pub use strictness::{Mode, ModeReport, PathMode, Strictness, LOWERED};
 pub mod lifecycle;
 pub mod packs;
 pub mod paths;
@@ -5103,6 +5103,10 @@ pub struct RepositoryConfig {
     /// (ADR 0089). Unset, the single settings alone decide.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<Mode>,
+    /// Whether `vee ci` may take a `--mode` lower than the configured one;
+    /// read from the base branch only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ci_may_lower_mode: bool,
     /// A stricter mode for the files under some paths.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modes: Vec<PathMode>,
@@ -6877,6 +6881,8 @@ pub struct ConfigTrust {
     pub base_profiles: std::collections::BTreeSet<String>,
     /// The change sets a mode and the trusted source's configuration none.
     pub mode_only_in_change: bool,
+    /// A run's `--mode` lowered the configured mode; see [`ModeReport`].
+    pub lowered_from: Option<Option<Mode>>,
 }
 
 /// The committed `.vee.yaml` of the trusted source, for
@@ -7062,6 +7068,12 @@ impl RepositoryConfig {
         );
         self.verification = trusted.verification.clone();
         differ(
+            "ci_may_lower_mode",
+            json_of(&self.ci_may_lower_mode),
+            json_of(&trusted.ci_may_lower_mode),
+        );
+        self.ci_may_lower_mode = trusted.ci_may_lower_mode;
+        differ(
             "mcp_servers",
             json_of(&self.mcp_servers),
             json_of(&trusted.mcp_servers),
@@ -7147,16 +7159,29 @@ impl RepositoryConfig {
         force_offline: bool,
         trusted: Option<TrustedSource<'_>>,
     ) -> Result<Self, String> {
+        Self::load_for_run(path, root, user_config_path, force_offline, trusted, None)
+    }
+
+    /// As [`Self::load_with_trust`], for a run with a `--mode` of its own,
+    /// which takes the place of the repository's.
+    pub fn load_for_run(
+        path: &Path,
+        root: &Path,
+        user_config_path: Option<&Path>,
+        force_offline: bool,
+        trusted: Option<TrustedSource<'_>>,
+        run: Option<Mode>,
+    ) -> Result<Self, String> {
         let raw = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut config: Self =
             serde_yaml::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
-        config.apply_mode(&raw)?;
+        config.apply_mode(&raw, run)?;
         let guarded = trusted.is_some();
         if let Some(trusted) = trusted {
             let mut trusted_config: Self =
                 serde_yaml::from_str(trusted.yaml.unwrap_or("version: 1\n"))
                     .map_err(|error| format!("{} .vee.yaml: {error}", trusted.source))?;
-            trusted_config.apply_mode(trusted.yaml.unwrap_or("version: 1\n"))?;
+            trusted_config.apply_mode(trusted.yaml.unwrap_or("version: 1\n"), run)?;
             let untrusted = config.take_guarded_from(&trusted_config);
             // Without a configuration there is nothing to hold the gate to.
             let mut gate = Vec::new();
@@ -7197,6 +7222,7 @@ impl RepositoryConfig {
                 removed_packs,
                 base_profiles,
                 mode_only_in_change,
+                lowered_from: None,
                 source: trusted.source.to_owned(),
                 missing: trusted.missing.map(str::to_owned),
                 untrusted,

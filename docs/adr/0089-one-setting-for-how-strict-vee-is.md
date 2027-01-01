@@ -50,7 +50,9 @@ so once it is merged. A base without a mode counts with its own settings.
    A file counts as renamed when its content is unchanged; one that is moved and edited is a new file.
 4. **A policy profile is added on top of a mode** and can only make it stricter. Without a mode, profiles work as before.
 5. **The protected policy can set the lowest mode.** A repository and a run can only be stricter than it. A run's `--mode`
-   replaces the repository's `mode`, also downwards, as `--policy-profile` does today; folders still apply.
+   replaces the repository's `mode`, also downwards, as `--policy-profile` does today; folders still apply. A lowering one is
+   named in the output (`mode lowered from strict to advisory for this run by --mode`), never approves by itself, and
+   `vee ci` ignores it unless the base branch sets `ci_may_lower_mode`.
 6. **No automatic approval through a lower mode.** A change that passes only because its mode does not stop on a finding
    that `regular` would stop on is left to a person.
 

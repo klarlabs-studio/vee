@@ -10,17 +10,53 @@ pub fn load_repository_config(root: &Path) -> Result<RepositoryConfig, String> {
     let user_config = user_config_path();
     let force_offline = offline_override_enabled()?;
     let trusted = crate::trusted_config::resolve(root, user_config.as_deref());
-    let mut config = RepositoryConfig::load_with_trust(
-        &repository_config,
+    let mut config = load_for_run(
         root,
+        &repository_config,
         user_config.as_deref(),
         force_offline,
-        trusted.as_source(),
-    )
-    .inspect_err(|_| crate::trusted_config::show_missing(&trusted))?;
+        &trusted,
+    )?;
     crate::trusted_config::hold_files(root, &trusted, &mut config);
     crate::trusted_config::show_notice(&config.trust);
     Ok(config)
+}
+
+/// Load, and apply this run's `--mode` where it may count: in `vee ci` a
+/// lowering one only where the base allows it.
+fn load_for_run(
+    root: &Path,
+    path: &Path,
+    user_config: Option<&Path>,
+    force_offline: bool,
+    trusted: &crate::trusted_config::Resolved,
+) -> Result<RepositoryConfig, String> {
+    let load = |mode| {
+        RepositoryConfig::load_for_run(
+            path,
+            root,
+            user_config,
+            force_offline,
+            trusted.as_source(),
+            mode,
+        )
+        .inspect_err(|_| crate::trusted_config::show_missing(trusted))
+    };
+    let configured = load(None)?;
+    let Some(mode) = crate::trusted_config::run_mode() else {
+        return Ok(configured);
+    };
+    let mut run = load(Some(mode))?;
+    if configured.stops_more_than(&run) {
+        if crate::trusted_config::in_ci() && !configured.ci_may_lower_mode {
+            eprintln!(
+                "vee: --mode is ignored: `vee ci` lowers the mode only where the base branch sets ci_may_lower_mode."
+            );
+            return Ok(configured);
+        }
+        run.trust.lowered_from = Some(configured.mode);
+    }
+    Ok(run)
 }
 
 /// Load repository configuration merged with an explicit user provider config
@@ -31,14 +67,13 @@ pub fn load_repository_config_with_user_config(
 ) -> Result<RepositoryConfig, String> {
     let user_config = user_config.filter(|path| path.exists());
     let trusted = crate::trusted_config::resolve(root, user_config);
-    let mut config = RepositoryConfig::load_with_trust(
-        &root.join(".vee.yaml"),
+    let mut config = load_for_run(
         root,
+        &root.join(".vee.yaml"),
         user_config,
         offline_override_enabled()?,
-        trusted.as_source(),
-    )
-    .inspect_err(|_| crate::trusted_config::show_missing(&trusted))?;
+        &trusted,
+    )?;
     crate::trusted_config::hold_files(root, &trusted, &mut config);
     crate::trusted_config::show_notice(&config.trust);
     Ok(config)

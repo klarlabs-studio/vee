@@ -165,6 +165,7 @@
       "$ref": "#/$defs/hosting"
     },
     "mode": { "enum": ["advisory", "regular", "strict"] },
+    "ci_may_lower_mode": { "type": "boolean" },
     "modes": {
       "type": "array",
       "items": {
