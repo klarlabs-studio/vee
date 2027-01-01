@@ -87,11 +87,12 @@ impl Fixture {
             ",\"line\":2",
             ",\"known\":{\"kind\":\"in_base\",\"quote\":\"MEDIUM_CALL(result);\"}",
         ));
+        let high = answer(&at("src/lib.rs", ",\"line\":2", "").replace("\"medium\"", "\"high\""));
         let elsewhere = answer(&at("other.txt", "", ""));
         std::fs::write(
             &provider,
             format!(
-                "#!/bin/sh\ninput=$(cat)\nif [ -e '{}' ]; then {none}; exit 0; fi\ncase \"$input\" in\n  *FAIL*) exit 1 ;;\n  *ELSEWHERE*) {elsewhere} ;;\n  *TWICE*) {twice} ;;\n  *INBASE*) {in_base} ;;\n  *CRIT*) {} ;;\n  *MEDIUM*) {} ;;\n  *LOW*) {} ;;\n  *) {none} ;;\nesac\n",
+                "#!/bin/sh\ninput=$(cat)\nif [ -e '{}' ]; then {none}; exit 0; fi\ncase \"$input\" in\n  *FAIL*) exit 1 ;;\n  *HIGHBUG*) {high} ;;\n  *ELSEWHERE*) {elsewhere} ;;\n  *TWICE*) {twice} ;;\n  *INBASE*) {in_base} ;;\n  *CRIT*) {} ;;\n  *MEDIUM*) {} ;;\n  *LOW*) {} ;;\n  *) {none} ;;\nesac\n",
                 quiet.display(),
                 finding("critical"),
                 finding("medium"),
@@ -466,4 +467,148 @@ fn a_closed_pipe_does_not_make_it_panic() {
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(!said.contains("panicked"), "{said}");
     assert_ne!(output.status.code(), Some(0), "{said}");
+}
+
+/// A model's silence about a new version is no fix: a high finding of an
+/// earlier commit of the change stays while the line it cites does.
+#[test]
+fn a_high_finding_stays_while_its_line_stands_however_silent_later_reviews_are() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    fixture.commit("HIGHBUG();");
+    fixture.review(&[]);
+    fixture.expect(1);
+    std::fs::write(fixture.outside.path().join("quiet"), "").unwrap();
+    std::fs::write(root.join("other.txt"), "two\n").unwrap();
+    git(root, &["commit", "-qam", "unrelated"]);
+    fixture.review(&["--full"]);
+    let answer = fixture.expect(1);
+    assert_eq!(answer["open"][0]["severity"], "high", "{answer:#}");
+
+    fixture.commit("fixed();");
+    fixture.review(&["--full"]);
+    fixture.expect(0);
+}
+
+/// Reviewed before it was committed and fixed before it was: nothing of the
+/// faulty line is left to hold it open. Committed unfixed, it is held.
+#[test]
+fn a_high_finding_of_an_uncommitted_version_follows_its_line() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let faulty = "pub fn run() {\n    HIGHBUG();\n}\n";
+    std::fs::write(root.join("src/lib.rs"), faulty).unwrap();
+    fixture.review(&[]);
+    std::fs::write(fixture.outside.path().join("quiet"), "").unwrap();
+    // Committed with a further change, the reviewed content is nowhere.
+    std::fs::write(root.join("src/lib.rs"), format!("{faulty}// more\n")).unwrap();
+    git(root, &["commit", "-qam", "unfixed"]);
+    fixture.review(&["--full"]);
+    fixture.expect(1);
+
+    fixture.commit("fixed();");
+    fixture.review(&["--full"]);
+    fixture.expect(0);
+}
+
+/// Change the newest saved review as it is stored.
+fn rewrite(root: &Path, change: impl FnOnce(String) -> String) {
+    let store = rusqlite::Connection::open(root.join(".vee/vee.sqlite")).unwrap();
+    let (id, payload): (String, String) = store
+        .query_row(
+            "SELECT id,payload FROM reviews ORDER BY rowid DESC LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    store
+        .execute(
+            "UPDATE reviews SET payload=?1 WHERE id=?2",
+            [change(payload), id],
+        )
+        .unwrap();
+}
+
+/// What cannot be read may have found anything.
+#[test]
+fn a_saved_review_that_cannot_be_read_is_not_passed_over() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    // One of another change says nothing about this one.
+    git(root, &["checkout", "-q", "-B", "other", "main"]);
+    std::fs::write(root.join("other.txt"), "two\n").unwrap();
+    git(root, &["commit", "-qam", "other"]);
+    fixture.review(&[]);
+    rewrite(root, |_| "{".into());
+    git(root, &["checkout", "-q", "feature"]);
+    fixture.commit("MEDIUM();");
+    fixture.review(&[]);
+    fixture.expect(1);
+
+    rewrite(root, |_| "{".into());
+    std::fs::write(fixture.outside.path().join("quiet"), "").unwrap();
+    fixture.review(&["--full"]);
+    assert_eq!(fixture.expect(2)["not_reviewed"][0]["reason"], "unreadable");
+}
+
+/// The gate's blocking list is what blocked: an analyzer's result stands
+/// nowhere else.
+#[test]
+fn what_the_gate_blocked_is_open_whether_or_not_a_reviewer_reported_it() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    fixture.commit("fine();");
+    let gate = |status: &str, blocking: &[&str]| {
+        fixture.review(&["--full"]);
+        rewrite(root, |payload| {
+            let mut review: serde_json::Value = serde_json::from_str(&payload).unwrap();
+            review["gate"]["status"] = status.into();
+            review["gate"]["blocking_findings"] = serde_json::json!(blocking);
+            review.to_string()
+        });
+    };
+    // A gate that could not decide is no complete review.
+    gate("incomplete", &[]);
+    assert_eq!(fixture.expect(2)["not_reviewed"][0]["reason"], "incomplete");
+    gate("block", &["analyzer:nox:1"]);
+    let answer = fixture.expect(1);
+    assert_eq!(answer["open"][0]["id"], "analyzer:nox:1", "{answer:#}");
+}
+
+#[test]
+fn a_gate_that_blocked_without_naming_anything_is_not_clean() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    fixture.commit("fine();");
+    fixture.review(&[]);
+    rewrite(root, |payload| {
+        let mut review: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        review["gate"]["status"] = "block".into();
+        review.to_string()
+    });
+    fixture.expect(1);
+}
+
+/// A review of other files is none of this change's, readable or not.
+#[test]
+fn a_review_of_other_files_is_not_read() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    let add = |branch: &str, file: &str| {
+        git(root, &["checkout", "-q", "-B", branch, "main"]);
+        std::fs::write(root.join(file), "x\n").unwrap();
+        git(root, &["add", "."]);
+        fixture.commit("MEDIUM();");
+    };
+    add("other", "c.txt");
+    fixture.review(&[]);
+    rewrite(root, |payload| {
+        let mut review: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        review["change_set"]["base_oid"] = "0123456789012345678901234567890123456789".into();
+        review.to_string()
+    });
+    add("feature", "z.txt");
+    std::fs::write(fixture.outside.path().join("quiet"), "").unwrap();
+    fixture.review(&[]);
+    fixture.expect(0);
 }

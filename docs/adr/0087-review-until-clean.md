@@ -51,11 +51,19 @@ A review counts only when it:
 
 ### What is left
 
-Findings are collected over all reviews of exactly this content, and none of
-them is cancelled by another: running again until a model says nothing clears
-nothing. A finding is gone when the content changes and a complete review of
-the new content no longer reports it, or when it is **settled** with a reason,
-as below.
+Three rules, in plain words:
+
+- **What a review of exactly this content found, stays.** Where several
+  reviews cover the same content, none cancels another, so running again until
+  a model says nothing clears nothing. It can be **settled** with a reason, as
+  below.
+- **A high or critical finding of an earlier commit stays while the line it
+  cites does.** A model's silence about a new version is no fix. The finding
+  is closed when that line is no longer in the file at the commit asked about.
+  One that names no line stays until it is settled, which no local label does.
+  A file that cannot be read means not reviewed.
+- **Medium and low findings of earlier versions are closed by silence:** a
+  complete review of exactly the new content that does not report them.
 
 Left are findings of medium severity or higher, and any finding that blocks.
 Low and info findings are listed and do not keep a change from being clean.
@@ -71,7 +79,9 @@ changes. Every answer lists what was settled, why, and whether by a person or
 an agent.
 
 **A high or critical finding is never settled by these labels.** It is closed
-by 1 or 2 only. Vee cannot tell whether a person or an agent typed a command:
+only by a fix: for an earlier commit of the change, the line it cites is gone
+from the file; for the content asked about, the content has to change and a
+complete review of it no longer reports it. Vee cannot tell whether a person or an agent typed a command:
 the source is what the caller declares. So the rule does not depend on it. A
 person who disagrees decides outside this loop: in the pull request's thread,
 where the host knows who wrote, or by going on without a clean answer. A later
@@ -129,6 +139,12 @@ Then, each on its own: the stop rules and exit 3; the hooks; pull requests
 
 ## Limits
 
+- What the gate blocked without a reviewer's finding, such as an analyzer's
+  result, is open for the content it was blocked on; no label settles it.
+- Findings merged in one review and reported singly in another can appear as
+  two, one of which a label does not settle.
+- A saved review that cannot be read, and could be about the change, keeps the
+  answer at not reviewed.
 - The store is a file of the user who runs the agent. An agent that edits or
   deletes it can fake or lose history. The answer guards against error and
   against the easy shortcut, not against an adversary on the same account. A
@@ -166,8 +182,9 @@ The automatic loop waits until severity is decided well enough (ADR 0085).
 - A review is of this content when the patch of its whole change is the patch
   asked about. Reusing reviews, findings and fixes across versions produced
   wrong answers in one place after another, so a changed patch costs a new
-  review, and a full review of it that stays silent closes what an older
-  version showed. A push review covers only what the remote lacks: ask for
+  review; only the guard for high and critical findings looks further back.
+  It follows ancestors of the commit, so an amended or rebased history leaves
+  the guard behind. A push review covers only what the remote lacks: ask for
   one with `--base`.
 - A review counts when it is complete and its configuration digest is the one
   a review would have now, with the effort this machine's setting routed it

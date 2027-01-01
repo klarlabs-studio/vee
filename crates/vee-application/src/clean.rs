@@ -2,7 +2,7 @@
 //! Read from the saved reviews; no model is asked and nothing is changed.
 
 use crate::failure::usage_failure;
-use crate::local_rounds::recorded_mode;
+use crate::local_rounds::{content, recorded_mode};
 use crate::operations::Workspace;
 use crate::ReviewResult;
 use serde::Serialize;
@@ -10,7 +10,7 @@ use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use std::path::Path;
 use vee_core::{
     decision_covers, ChangeSet, DecidedFinding, EffortRoutingSource, Finding, FindingFeedback,
-    FindingFeedbackLabel, KnownFinding, ReviewEffort, Severity, SnapshotFile,
+    FindingFeedbackLabel, GateStatus, KnownFinding, ReviewEffort, Severity, SnapshotFile,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -146,7 +146,9 @@ fn of_this_change(
     wanted: &[(&SnapshotFile, Vec<u8>, Patch)],
 ) -> Result<bool, String> {
     let files = &review.change_set.files;
-    if files.len() != wanted.len() {
+    // Every path before any content: another change need not be readable.
+    let named = |path: &str| files.iter().any(|one| one.path == path);
+    if files.len() != wanted.len() || !wanted.iter().all(|(file, ..)| named(&file.path)) {
         return Ok(false);
     }
     for (file, bytes, expected) in wanted {
@@ -222,6 +224,78 @@ fn track(
     }
 }
 
+fn normalized(line: &str) -> String {
+    line.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether the line `finding` of `review` cites still stands in its file at
+/// `commit`; a finding that names no line always does.
+fn line_stands(
+    root: &Path,
+    commit: &str,
+    review: &ReviewResult,
+    finding: &Finding,
+) -> Result<bool, String> {
+    let (Some(path), Some(line)) = (finding.path.as_deref(), finding.line) else {
+        return Ok(true);
+    };
+    let Some(now) = vee_git::read_tree_file(root, commit, Path::new(path))? else {
+        return Ok(false);
+    };
+    let now = String::from_utf8_lossy(&now);
+    let cited = content(root, &review.change_set, path)
+        .and_then(|text| {
+            text.lines()
+                .nth(line.checked_sub(1)? as usize)
+                .map(normalized)
+        })
+        .filter(|cited| !cited.is_empty());
+    Ok(now.lines().map(normalized).any(|now| match &cited {
+        Some(cited) => now == *cited,
+        // The reviewed content was never committed: the finding's identity
+        // is made from the line it names.
+        None => vee_core::fingerprint(&finding.category, Some(path), &now) == finding.fingerprint,
+    }))
+}
+
+/// Whether the review of this snapshot, which cannot be read itself, could be
+/// about the change: by what its stored manifest says, or without one.
+fn could_be_about(
+    root: &Path,
+    manifest: Option<String>,
+    change: &ChangeSet,
+    base: &str,
+    commit: &str,
+) -> bool {
+    type Manifest = (
+        u32,
+        Option<String>,
+        Option<String>,
+        String,
+        Vec<SnapshotFile>,
+    );
+    let Some((_, _, head, _, files)) =
+        manifest.and_then(|one| serde_json::from_str::<Manifest>(&one).ok())
+    else {
+        return true;
+    };
+    let paths = |files: &[SnapshotFile]| -> BTreeSet<String> {
+        files.iter().map(|file| file.path.clone()).collect()
+    };
+    paths(&files) == paths(&change.files) || led_to(root, head.as_deref(), base, commit)
+}
+
+/// Whether `head` is `commit` or a version the change has built on: not one
+/// the base has already moved past.
+fn led_to(root: &Path, head: Option<&str>, base: &str, commit: &str) -> bool {
+    let Some(head) = head else {
+        return false;
+    };
+    let within =
+        |from: &str, to: &str| vee_git::merge_base_of(root, from, to).as_deref() == Some(from);
+    within(head, commit) && (head == base || !within(head, base))
+}
+
 /// The newest label that settles `found`. None does for a high or critical
 /// one: Vee cannot tell who typed a command.
 fn settlement<'a>(
@@ -292,6 +366,7 @@ pub fn clean(workspace: &Workspace, commit: &str, base: Option<&str>) -> anyhow:
     let scope = vee_git::commit_scope(&format!("{base}..{commit}")).map_err(usage_failure)?;
     let change = crate::capture_change_set(root, scope).map_err(anyhow::Error::msg)?;
     let store = workspace.existing_store()?;
+    let mut unread = Vec::new();
     let (reviews, feedback) = match &store {
         Some(store) => {
             let mut reviews = Vec::new();
@@ -302,7 +377,10 @@ pub fn clean(workspace: &Workspace, commit: &str, base: Option<&str>) -> anyhow:
                 .rev()
             {
                 let payload = store.get(&summary.review_id).map_err(anyhow::Error::msg)?;
-                reviews.extend(payload.and_then(|one| crate::deserialize_review_result(&one).ok()));
+                match payload.and_then(|one| crate::deserialize_review_result(&one).ok()) {
+                    Some(review) => reviews.push(review),
+                    None => unread.push(summary.snapshot_id.clone()),
+                }
             }
             (
                 reviews,
@@ -358,7 +436,21 @@ pub fn clean(workspace: &Workspace, commit: &str, base: Option<&str>) -> anyhow:
         Ok(Some(slot.insert(digest).clone()))
     };
     let mut tracked = BTreeMap::new();
+    // What the gate blocked that no reviewer reported, such as an analyzer's
+    // result, with the snapshot and why.
+    let mut blockers: BTreeMap<String, (String, String)> = BTreeMap::new();
     let (mut covered, mut moved, mut missing) = (false, true, Missing::NoReview);
+    for snapshot in &unread {
+        let manifest = match &store {
+            Some(store) => store
+                .snapshot_manifest(snapshot)
+                .map_err(anyhow::Error::msg)?,
+            None => None,
+        };
+        if could_be_about(root, manifest, &change, &base, &commit) {
+            missing = Missing::Unreadable;
+        }
+    }
     for review in &reviews {
         match of_this_change(root, review, &wanted) {
             Ok(false) => continue,
@@ -372,8 +464,28 @@ pub fn clean(workspace: &Workspace, commit: &str, base: Option<&str>) -> anyhow:
             }
         }
         track(root, &mut tracked, review, &change);
+        let reported: BTreeSet<&str> = review
+            .findings
+            .iter()
+            .chain(review.policy_findings.iter().flatten())
+            .map(|finding| finding.id.as_str())
+            .collect();
+        let why = review.gate.reasons.join("; ");
+        let mut unnamed = review.gate.blocking_findings.clone();
+        // A gate that blocked and names nothing blocked all the same.
+        if unnamed.is_empty() && review.gate.status == GateStatus::Block {
+            unnamed.push("gate".to_owned());
+        }
+        for id in unnamed {
+            if !reported.contains(id.as_str()) {
+                blockers.insert(id, (review.snapshot_id.clone(), why.clone()));
+            }
+        }
         let left_out = crate::review_scope::not_reviewed_paths(review);
-        if !review.analysis_complete || asked.iter().any(|path| left_out.contains(path)) {
+        if !review.analysis_complete
+            || review.gate.status == GateStatus::Incomplete
+            || asked.iter().any(|path| left_out.contains(path))
+        {
             missing = missing.max(Missing::Incomplete);
             continue;
         }
@@ -396,6 +508,37 @@ pub fn clean(workspace: &Workspace, commit: &str, base: Option<&str>) -> anyhow:
             moved &= review.change_set.base_oid.as_ref() != Some(&base);
         } else {
             missing = missing.max(Missing::OtherSettings);
+        }
+    }
+
+    // A model's silence about a new version is no fix: a high or critical
+    // finding of a version the commit builds on stays while its line does.
+    for review in reviews
+        .iter()
+        .filter(|review| led_to(root, review.change_set.head_oid.as_deref(), &base, &commit))
+    {
+        let reports = review.policy_findings.iter().flatten();
+        for finding in review.findings.iter().chain(reports) {
+            if finding.severity.rank() < Severity::High.rank()
+                || fingerprints(finding).any(|one| tracked.contains_key(one))
+            {
+                continue;
+            }
+            match line_stands(root, &commit, review, finding) {
+                Ok(false) => {}
+                Ok(true) => {
+                    let found = Tracked {
+                        finding: finding.clone(),
+                        snapshot_id: review.snapshot_id.clone(),
+                        severity: finding.severity,
+                        blocking: review.gate.blocking_findings.contains(&finding.id),
+                        advisory: finding.advisory,
+                        in_base: false,
+                    };
+                    tracked.insert(finding.fingerprint.clone(), found);
+                }
+                Err(_) => missing = Missing::Unreadable,
+            }
         }
     }
 
@@ -439,6 +582,19 @@ pub fn clean(workspace: &Workspace, commit: &str, base: Option<&str>) -> anyhow:
             listed.push(shown);
         }
     }
+    open.extend(
+        blockers
+            .into_iter()
+            .map(|(id, (snapshot_id, rationale))| CleanFinding {
+                id,
+                snapshot_id,
+                category: "gate".to_owned(),
+                severity: Severity::High,
+                path: None,
+                line: None,
+                rationale,
+            }),
+    );
     open.sort_by_key(|finding| std::cmp::Reverse(finding.severity.rank()));
 
     let (answer, next) = if !not_reviewed.is_empty() {

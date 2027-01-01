@@ -157,7 +157,7 @@ pub(crate) fn recorded_mode(mode: u32) -> u32 {
 
 /// A file as the review of `change_set` read it; `None` when it changed since
 /// and was never committed.
-fn content(root: &Path, change_set: &ChangeSet, path: &str) -> Option<String> {
+pub(crate) fn content(root: &Path, change_set: &ChangeSet, path: &str) -> Option<String> {
     let relative = Path::new(path);
     let bytes = vee_git::read_snapshot_file(root, change_set, relative)
         .ok()
