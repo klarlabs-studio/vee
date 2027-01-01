@@ -214,7 +214,7 @@ fn a_version_is_clean_only_once_it_was_reviewed() {
     git(root, &["commit", "-qam", "main moves"]);
     git(root, &["checkout", "-q", "feature"]);
     git(root, &["rebase", "-q", "main"]);
-    fixture.expect(0);
+    assert_eq!(fixture.expect(0)["base_moved"], true);
 
     // A change after the review is a version nobody reviewed.
     fixture.commit("other();");
@@ -222,7 +222,7 @@ fn a_version_is_clean_only_once_it_was_reviewed() {
 }
 
 #[test]
-fn a_finding_stays_until_its_line_changes_however_silent_later_runs_are() {
+fn a_finding_stays_while_the_content_does_however_silent_later_runs_are() {
     let fixture = Fixture::new();
     fixture.commit("MEDIUM();");
     fixture.review(&[]);
@@ -322,13 +322,17 @@ fn the_schema_refuses_an_answer_that_does_not_fit_together() {
         }
         settled
     };
-    let answer =
-        |answer: &str, next: &str, open: &[serde_json::Value], done: &[serde_json::Value]| {
-            serde_json::json!({
-                "schema_version": 1, "answer": answer, "next": next, "commit": "c", "base": "b",
-                "files": 1, "not_reviewed": [], "open": open, "listed": [], "settled": done
-            })
-        };
+    let answer = |answer: &str,
+                  next: &str,
+                  open: &[serde_json::Value],
+                  done: &[serde_json::Value]| {
+        serde_json::json!({
+            "schema_version": 1, "answer": answer, "next": next, "commit": "c", "base": "b",
+            "base_moved": false, "files": 1, "not_reviewed": [], "open": open, "listed": [], "settled": done
+        })
+    };
+    let mut unexplained = settled("medium");
+    unexplained["reason"] = "".into();
     let validator = schema();
     assert!(validator.is_valid(&answer("clean", "done", &[], &[settled("medium")])));
     assert!(validator.is_valid(&answer("open", "fix", std::slice::from_ref(&finding), &[])));
@@ -340,48 +344,43 @@ fn the_schema_refuses_an_answer_that_does_not_fit_together() {
         answer("clean", "done", &[], std::slice::from_ref(&finding)),
         answer("clean", "done", &[], &[settled("high")]),
         answer("clean", "done", &[], &[settled("critical")]),
+        answer("clean", "done", &[], &[unexplained]),
     ] {
         assert!(!validator.is_valid(&wrong), "{wrong:#}");
     }
 }
 
-/// Findings merged into one name several lines; each has to change.
+/// A rebase keeps the review of the same patch, says that the base moved, and
+/// checks again what the review said about the base.
 #[test]
-fn a_merged_finding_stays_while_any_of_its_lines_does() {
+fn a_claim_that_the_base_has_a_defect_is_checked_against_the_base_asked_about() {
     let fixture = Fixture::new();
-    fixture.commit("TWICE_A(result);\n    TWICE_B(result);");
+    let root = fixture.root();
+    let base = |defect: &str| {
+        let filler = "// kept\n".repeat(8);
+        format!("fn old() {{\n    {defect}\n}}\n{filler}")
+    };
+    let write = |text: String| {
+        std::fs::write(root.join("src/lib.rs"), text).unwrap();
+        git(root, &["commit", "-qam", "change"]);
+    };
+    git(root, &["checkout", "-q", "main"]);
+    write(base("MEDIUM_CALL(result);"));
+    git(root, &["checkout", "-q", "-B", "feature"]);
+    write(format!(
+        "{}fn new() {{ INBASE(); }}\n",
+        base("MEDIUM_CALL(result);")
+    ));
     fixture.review(&[]);
-    assert_eq!(fixture.expect(1)["open"].as_array().unwrap().len(), 1);
-    // A full review carries nothing over, so its silence is all it says.
-    std::fs::write(fixture.outside.path().join("quiet"), "").unwrap();
-    // Whichever of the two lines is shown, fixing one leaves the other.
-    for body in [
-        "fixed();\n    TWICE_B(result);",
-        "TWICE_A(result);\n    fixed();",
-    ] {
-        fixture.commit(body);
-        fixture.review(&["--full"]);
-        fixture.expect(1);
-    }
-    fixture.commit("fixed();\n    also_fixed();");
-    fixture.review(&["--full"]);
-    fixture.expect(0);
-}
+    assert_eq!(fixture.expect(0)["base_moved"], false);
 
-#[test]
-fn a_claim_that_the_base_has_a_defect_counts_only_for_that_base() {
-    let fixture = Fixture::new();
-    fixture.commit("MEDIUM_CALL(result);");
-    fixture.commit("MEDIUM_CALL(result);\n    INBASE();");
-    // Against the commit before, the line was there already.
-    let reviewed = vee(fixture.root())
-        .args(["review", "--base", "HEAD~1"])
-        .output()
-        .unwrap();
-    assert!(reviewed.status.success());
-    std::fs::write(fixture.outside.path().join("quiet"), "").unwrap();
-    fixture.review(&["--full"]);
-    fixture.expect(1);
+    // The base loses the line; the patch stays what it was.
+    git(root, &["checkout", "-q", "main"]);
+    write(base("fixed();"));
+    git(root, &["checkout", "-q", "feature"]);
+    git(root, &["rebase", "-q", "main"]);
+    let answer = fixture.expect(1);
+    assert_eq!(answer["base_moved"], true, "{answer:#}");
 }
 
 #[test]
@@ -398,18 +397,28 @@ fn settings_that_are_not_the_bases_leave_nothing_out() {
     );
 }
 
-/// Another branch may share a file; what it found elsewhere is its own.
+/// The whole change is what was reviewed: a file shared with another change is
+/// not enough, and the same change is the same one on any branch.
 #[test]
-fn another_branchs_findings_on_files_not_in_this_change_are_not_this_ones() {
+fn only_a_review_of_exactly_this_change_counts() {
     let fixture = Fixture::new();
     let root = fixture.root();
-    git(root, &["checkout", "-q", "-b", "other"]);
-    std::fs::write(root.join("other.txt"), "ELSEWHERE\n").unwrap();
-    fixture.commit("fine();");
+    let on = |branch: &str, other: &str| {
+        git(root, &["checkout", "-q", "-B", branch, "main"]);
+        std::fs::write(root.join("other.txt"), other).unwrap();
+        fixture.commit("fine();");
+    };
+    on("shares-a-file", "two\n");
     fixture.review(&[]);
-    git(root, &["checkout", "-q", "feature"]);
+    git(root, &["checkout", "-q", "-B", "feature", "main"]);
     fixture.commit("fine();");
-    fixture.expect(0);
+    assert_eq!(fixture.expect(2)["not_reviewed"][0]["reason"], "no_review");
+
+    // A finding without a line, from a review on another branch.
+    on("first", "ELSEWHERE\n");
+    fixture.review(&[]);
+    on("again", "ELSEWHERE\n");
+    fixture.expect(1);
 }
 
 /// Effort chosen by the machine's setting is how such a user's reviews are

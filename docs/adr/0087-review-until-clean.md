@@ -51,17 +51,11 @@ A review counts only when it:
 
 ### What is left
 
-Findings are collected over all reviews of the change, not only the last. A
-finding stays **left** until one of these:
-
-1. **Proven fixed:** a reviewer showed the fix and Vee found the quoted line
-   (ADR 0079).
-2. **Its line changed** and a later counting review of that file does not
-   report it.
-3. **Settled** with a reason, as below.
-
-A later review that is only silent closes nothing. So running again until the
-model forgets does not help.
+Findings are collected over all reviews of exactly this content, and none of
+them is cancelled by another: running again until a model says nothing clears
+nothing. A finding is gone when the content changes and a complete review of
+the new content no longer reports it, or when it is **settled** with a reason,
+as below.
 
 Left are findings of medium severity or higher, and any finding that blocks.
 Low and info findings are listed and do not keep a change from being clean.
@@ -141,7 +135,7 @@ Then, each on its own: the stop rules and exit 3; the hooks; pull requests
   review in CI remains the check that the change's author does not control.
 - "Its line changed" is a weak test: a reformatted line counts, and a fix
   elsewhere needs the reviewer's proof.
-- Rounds are counted from the branch's reflog (ADR 0086). A new branch starts
+- When the loop counts rounds, it counts them from the branch's reflog (ADR 0086). A new branch starts
   again, and entries expire.
 - A patch that stays the same can mean something else on a moved base
   (ADR 0083). `--full` is there for that.
@@ -169,17 +163,19 @@ The automatic loop waits until severity is decided well enough (ADR 0085).
 ## What the first slice does
 
 - The base is `--base`, else the remote's default branch.
-- A review counts when its configuration digest is the one a review would
-  have now, with the effort this machine's setting routed it to, and
-  `.vee.yaml` and the instruction files are as on the base. Settings that are
-  not the base's count no review and leave no file out. A change to them
-  cannot be answered as clean yet; `--effort auto` counts as other settings.
-- A file a review left unreviewed is not covered by it; its others are.
-- Findings come from saved reviews of this branch's commits, and from other
-  reviews of the same patch as far as they are about files of this change.
-- A finding stays while any line it was reported on is in the file, also the
-  same text elsewhere in it, which can keep one open that was fixed. Without
-  a line or a readable old content it stays. A proven fix counts while the
-  line that proved it is still so.
+- A review is of this content when the patch of its whole change is the patch
+  asked about. Reusing reviews, findings and fixes across versions produced
+  wrong answers in one place after another, so a changed patch costs a new
+  review, and a full review of it that stays silent closes what an older
+  version showed. A push review covers only what the remote lacks: ask for
+  one with `--base`.
+- A review counts when it is complete and its configuration digest is the one
+  a review would have now, with the effort this machine's setting routed it
+  to, and `.vee.yaml` and the instruction files are as on the base. Settings
+  that are not the base's count no review and leave no file out. A change to
+  them cannot be answered as clean yet; `--effort auto` counts as other
+  settings.
+- A review that found something and can no longer be read keeps the answer at
+  not reviewed.
 - The base is said to have a defect only if the base asked about does.
 - Waivers and lifecycle status are not read.

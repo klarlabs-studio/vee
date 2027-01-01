@@ -1,31 +1,45 @@
 use super::*;
 
-fn fix(quote: &str, removed: bool) -> CarriedFix {
-    CarriedFix {
-        finding_id: "f".into(),
-        fingerprint: "fp".into(),
-        path: "a.rs".into(),
-        line: 2,
-        quote: quote.into(),
-        removed,
-    }
-}
-
-/// A fix counts for the commit asked about only while what proved it is so
-/// there: the branch may have gone back to the faulty one.
+/// A review that cannot be read is not the same as one of other content: the
+/// answer must not go on without it.
 #[test]
-fn a_fix_counts_only_while_its_proof_holds() {
-    let lines = |text: &str| Some(text.lines().map(normalized).collect::<BTreeSet<_>>());
-    let added = fix("check(result)?;", false);
-    assert!(fix_holds(&added, lines("  check(result)?;\n").as_ref()));
-    assert!(!fix_holds(&added, lines("run();\n").as_ref()));
-    assert!(!fix_holds(&added, None));
-
-    let removed = fix("unsafe_call();", true);
-    assert!(fix_holds(&removed, lines("run();\n").as_ref()));
-    assert!(!fix_holds(
-        &removed,
-        lines("x(); unsafe_call();\n").as_ref()
-    ));
-    assert!(fix_holds(&removed, None));
+fn an_unreadable_review_is_an_error_not_other_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git")
+            .current_dir(root)
+            .args([
+                "-c",
+                "user.email=vee@example.com",
+                "-c",
+                "user.name=Vee test"
+            ])
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["init", "-q"]);
+    std::fs::write(root.join("a.rs"), "one\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    let head = vee_git::head_oid(root).unwrap();
+    let file = SnapshotFile {
+        path: "a.rs".into(),
+        mode: 0o100_644,
+        content_digest: vee_core::digest(b"one\n"),
+        status: "present".into(),
+    };
+    let change = |base: &str| {
+        ChangeSet::from_entries(
+            Some(base.into()),
+            Some(head.clone()),
+            "base_and_worktree",
+            vec![file.clone()],
+        )
+    };
+    assert!(patch(root, &change(&head), &file, &file, b"one\n").is_ok());
+    let gone = change("0123456789012345678901234567890123456789");
+    assert!(patch(root, &gone, &file, &file, b"one\n").is_err());
 }
