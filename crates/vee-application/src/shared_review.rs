@@ -399,3 +399,40 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod signer_tests {
+    use super::base_signers;
+
+    #[test]
+    fn signers_are_the_base_commits_not_the_checkouts() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}");
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        let signers = |id: &str| {
+            format!("version: 1\nreview_signers:\n  - {{ id: {id}, public_key: 11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo= }}\n")
+        };
+        git(&["init", "-q"]);
+        std::fs::write(root.join(".vee.yaml"), signers("base")).unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        std::fs::write(root.join(".vee.yaml"), signers("change")).unwrap();
+        git(&["commit", "-qam", "change"]);
+        let ids: Vec<String> = base_signers(root, &base)
+            .into_iter()
+            .map(|signer| signer.id)
+            .collect();
+        assert_eq!(ids, ["base"]);
+    }
+}

@@ -102,8 +102,9 @@ pub fn run_provider_task(
             reviewer.provider
         ));
     }
-    let instructions_bytes = read_repository_file(root, Path::new(&reviewer.instructions_file))
-        .map_err(|error| format!("reading reviewer instructions: {error}"))?;
+    let instructions_bytes =
+        crate::trusted_config::reviewer_instructions(root, config, reviewer_id, reviewer)
+            .map_err(|error| format!("reading reviewer instructions: {error}"))?;
     let instructions = String::from_utf8(instructions_bytes)
         .map_err(|_| "reviewer instructions are not UTF-8".to_string())?;
     if reviewer.context_files.len() > config.review.max_context_files {

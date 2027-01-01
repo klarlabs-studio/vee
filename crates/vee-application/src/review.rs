@@ -852,6 +852,22 @@ pub fn run_review_with_provider_and_selection_context(
     let (review_standards, omitted_standards) =
         crate::review_standards::standards_for_review(root, &change_set, &config.review)?;
     let standards_digest = crate::review_standards::standards_digest(&review_standards);
+    let rules = crate::review_standards::changed_documents(root, &change_set, &config.review)?;
+    let (used, unused): (Vec<_>, Vec<_>) = rules
+        .into_iter()
+        .partition(|path| review_standards.iter().any(|one| one.path == *path));
+    if !used.is_empty() {
+        eprintln!(
+            "warning: this change edits documents that tell reviewers how to judge ({}); the base's text is used.",
+            used.join(", ")
+        );
+    }
+    if !unused.is_empty() {
+        eprintln!(
+            "warning: this change edits documents that tell reviewers how to judge, and they were not sent to reviewers ({}): not on the base, empty there, not meant for these files, or over review.max_standards_bytes.",
+            unused.join(", ")
+        );
+    }
     // Other checkouts' uses of what the change defines (ADR 0053). A broken
     // index leaves reviewers without them rather than failing the review.
     let (repository_index_digest, cross_repository_references) =
@@ -970,7 +986,9 @@ pub fn run_review_with_provider_and_selection_context(
         .iter()
         .filter_map(|id| config.reviewers.get(id).map(|reviewer| (id, reviewer)))
         .collect();
-    let mut complete = !enabled_reviewers.is_empty() && required_reviewers_available;
+    let mut complete = !enabled_reviewers.is_empty()
+        && required_reviewers_available
+        && config.trust.unreadable.is_empty();
     let applicable_rule_guidance =
         applicable_rule_guidance(&active_approvals, &config.pack_rules, &change_set.files)?;
     // Impact is computed from the immutable snapshot and is used only to select
@@ -1027,13 +1045,14 @@ pub fn run_review_with_provider_and_selection_context(
             });
             continue;
         }
-        let instruction_bytes = read_repository_file(root, Path::new(&reviewer.instructions_file))
-            .map_err(|error| {
-                format!(
-                    "reading reviewer instructions {}: {error}",
-                    reviewer.instructions_file
-                )
-            })?;
+        let instruction_bytes =
+            crate::trusted_config::reviewer_instructions(root, config, reviewer_id, reviewer)
+                .map_err(|error| {
+                    format!(
+                        "reading reviewer instructions {}: {error}",
+                        reviewer.instructions_file
+                    )
+                })?;
         let mut instructions = String::from_utf8(instruction_bytes).map_err(|error| {
             format!(
                 "reviewer instructions {} are not UTF-8: {error}",

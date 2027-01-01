@@ -187,11 +187,7 @@ fn candidates(
         let prefix = format!("{directory}/");
         for path in vee_git::list_tree_directory_recursive(root, base, Path::new(directory))?
             .into_iter()
-            .filter(|path| {
-                path.strip_prefix(&prefix)
-                    .and_then(|rest| rest.strip_suffix("/SKILL.md"))
-                    .is_some_and(|name| !name.is_empty() && !name.contains('/'))
-            })
+            .filter(|path| is_skill(&prefix, path))
             .take(MAX_RULE_FILES)
         {
             candidates.push((path, "repository skill".to_owned()));
@@ -200,6 +196,55 @@ fn candidates(
     let mut seen = std::collections::BTreeSet::new();
     candidates.retain(|(path, _)| seen.insert(path.clone()));
     Ok(candidates)
+}
+
+/// `<prefix><name>/SKILL.md`.
+fn is_skill(prefix: &str, path: &str) -> bool {
+    path.strip_prefix(prefix)
+        .and_then(|rest| rest.strip_suffix("/SKILL.md"))
+        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+}
+
+/// Whether `path` is where a rules document is looked for in a folder: one
+/// the change adds there is not in the base's listing.
+fn in_rules_folder(path: &str) -> bool {
+    SKILL_DIRECTORIES
+        .iter()
+        .any(|directory| is_skill(&format!("{directory}/"), path))
+        || RULE_DIRECTORIES.iter().any(|(directory, extension)| {
+            Path::new(path).parent() == Some(Path::new(directory))
+                && path.ends_with(&format!(".{extension}"))
+        })
+        || (path.starts_with(&format!("{INSTRUCTIONS_DIRECTORY}/"))
+            && path.ends_with(".instructions.md"))
+}
+
+/// The documents `change_set` edits that tell reviewers how to judge.
+pub(crate) fn changed_documents(
+    root: &Path,
+    change_set: &ChangeSet,
+    review: &ReviewConfig,
+) -> Result<Vec<String>, String> {
+    let Some(base) = change_set.base_oid.as_deref() else {
+        return Ok(Vec::new());
+    };
+    if review.max_standards_bytes == 0 {
+        return Ok(Vec::new());
+    }
+    let changed: Vec<&str> = change_set
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    let listed: std::collections::BTreeSet<String> = candidates(root, base, &changed, review)?
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect();
+    Ok(changed
+        .into_iter()
+        .filter(|path| listed.contains(*path) || in_rules_folder(path))
+        .map(str::to_owned)
+        .collect())
 }
 
 /// The standards for a review of `change_set`, within
