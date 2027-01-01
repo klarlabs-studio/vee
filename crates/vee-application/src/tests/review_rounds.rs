@@ -154,6 +154,7 @@ fn an_edited_head_is_never_shown() {
 #[test]
 fn a_round_names_the_places_of_new_medium_and_lower_findings_only() {
     let first = vec![ReviewRound {
+        number: 1,
         head_oid: EARLIER.into(),
         new_findings: 1,
         places: vec![],
@@ -167,11 +168,12 @@ fn a_round_names_the_places_of_new_medium_and_lower_findings_only() {
         finding("no-source", "low", "gone.rs", 2),
     ];
     let source = Source::default();
-    let rounds = with_this_round(&source, &findings, Some(&earlier), HEAD);
+    let rounds = with_this_round(&source, &findings, Some(&earlier), HEAD, true);
     assert_eq!(rounds[..1], first[..]);
     assert_eq!(
         rounds[1],
         ReviewRound {
+            number: 2,
             head_oid: HEAD.into(),
             new_findings: 4,
             places: vec![FindingPlace {
@@ -185,7 +187,7 @@ fn a_round_names_the_places_of_new_medium_and_lower_findings_only() {
     assert!(!serde_json::to_string(&rounds).unwrap().contains("secret"));
 
     // The first review is a round too, and all of its findings are new.
-    let rounds = with_this_round(&source, &findings, None, HEAD);
+    let rounds = with_this_round(&source, &findings, None, HEAD, true);
     assert_eq!((rounds.len(), rounds[0].new_findings), (1, 5));
 }
 
@@ -193,12 +195,13 @@ fn a_round_names_the_places_of_new_medium_and_lower_findings_only() {
 fn a_second_review_of_the_same_head_is_no_new_round() {
     let mut earlier = record(vec![], vec![]);
     earlier.head_oid = HEAD.into();
-    earlier.rounds = with_this_round(&Source::default(), &[], None, HEAD);
+    earlier.rounds = with_this_round(&Source::default(), &[], None, HEAD, true);
     let again = with_this_round(
         &Source::default(),
         &[finding("late", "low", "a.rs", 2)],
         Some(&earlier),
         HEAD,
+        true,
     );
     assert_eq!(again, earlier.rounds);
 }
@@ -209,7 +212,7 @@ fn a_second_review_of_the_same_head_is_no_new_round() {
 fn everything_a_round_keeps_is_neutralized() {
     let mut hostile = finding("x", "low", "docs/@team\n/merge.rs", 2);
     hostile.category = "<!-- vee:record:\u{2028}/approve @all".into();
-    let rounds = with_this_round(&Source::default(), &[hostile], None, HEAD);
+    let rounds = with_this_round(&Source::default(), &[hostile], None, HEAD, true);
     let place = &rounds[0].places[0];
     for text in [&place.path, &place.function, &place.category] {
         assert!(!text.contains("@t") && !text.contains("@a"), "{text}");
@@ -229,6 +232,7 @@ fn everything_a_round_keeps_is_neutralized() {
 #[test]
 fn a_record_that_is_too_large_loses_its_oldest_rounds_first() {
     let round = |number: usize| ReviewRound {
+        number: 0,
         head_oid: format!("{number:040x}"),
         new_findings: 1,
         places: vec![FindingPlace {
@@ -257,7 +261,7 @@ fn a_record_that_is_too_large_loses_its_oldest_rounds_first() {
 
     // And there is a limit without that too.
     let many = record(vec![], (0..80).map(round).collect());
-    let rounds = with_this_round(&Source::default(), &[], Some(&many), HEAD);
+    let rounds = with_this_round(&Source::default(), &[], Some(&many), HEAD, true);
     assert_eq!(rounds.len(), MAX_ROUNDS);
     assert_eq!(rounds.last().unwrap().head_oid, HEAD);
 }
@@ -269,4 +273,160 @@ fn a_record_without_rounds_reads_as_none() {
     assert!(!text.contains("rounds"));
     let back: ReviewRecord = serde_json::from_str(&text).unwrap();
     assert!(back.rounds.is_empty());
+}
+
+fn numbered(rounds: &[ReviewRound]) -> Vec<ReviewRound> {
+    let mut rounds = rounds.to_vec();
+    for (round, number) in rounds.iter_mut().zip(1..) {
+        round.number = number;
+    }
+    rounds
+}
+
+fn round(places: &[&str]) -> ReviewRound {
+    ReviewRound {
+        number: 0,
+        head_oid: HEAD.into(),
+        new_findings: places.len(),
+        places: places
+            .iter()
+            .map(|function| FindingPlace {
+                path: "a.rs".into(),
+                function: (*function).into(),
+                category: "correctness".into(),
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn a_function_is_named_in_the_review_that_reaches_the_limit_and_only_then() {
+    let mut rounds = vec![round(&["run"]), round(&["run", "other"]), round(&[])];
+    assert_eq!(narrow_claim(&rounds, 3), None);
+
+    rounds.push(round(&["run"]));
+    assert_eq!(
+        narrow_claim(&rounds, 3).unwrap(),
+        "**The code may claim more than it can hold.** `run` in `a.rs` got new \
+         `correctness` findings of medium or lower severity in reviews 1, 2 and 4 of \
+         this pull request. Consider narrowing what it promises instead of adding \
+         another special case."
+    );
+
+    // Once: not again when the next review finds one more.
+    rounds.push(round(&["run"]));
+    assert_eq!(narrow_claim(&rounds, 3), None);
+}
+
+#[test]
+fn nothing_is_said_without_a_new_finding_in_this_review_or_with_the_hint_off() {
+    let rounds = vec![
+        round(&["run"]),
+        round(&["run"]),
+        round(&["run"]),
+        round(&[]),
+    ];
+    assert_eq!(narrow_claim(&rounds, 3), None);
+    assert_eq!(narrow_claim(&rounds[..3], 0), None);
+    assert_eq!(narrow_claim(&[], 3), None);
+}
+
+#[test]
+fn findings_of_another_kind_or_function_do_not_add_up() {
+    let mut security = round(&["run"]);
+    security.places[0].category = "security".into();
+    let rounds = vec![
+        round(&["run"]),
+        security,
+        round(&["other"]),
+        round(&["run"]),
+    ];
+    assert_eq!(narrow_claim(&rounds, 3), None);
+}
+
+/// A record is a comment a person can edit, so its texts are neutralized
+/// again where they are shown.
+#[test]
+fn an_edited_record_cannot_mention_anyone_through_the_hint() {
+    let mut hostile = round(&["run"]);
+    hostile.places[0].function = "@everyone`\n/merge".into();
+    let text = narrow_claim(&[hostile.clone(), hostile], 2).unwrap();
+    assert!(!text.contains("@e"), "{text}");
+    assert!(!text.contains('\n'), "{text}");
+}
+
+/// A record that lost rounds does not know whether it gave the hint before,
+/// and its first round is no longer the first review.
+#[test]
+fn nothing_is_said_once_rounds_are_missing() {
+    let all = numbered(&[
+        round(&[]),
+        round(&["run"]),
+        round(&["run"]),
+        round(&["run"]),
+    ]);
+    assert!(narrow_claim(&all, 3).is_some());
+    assert_eq!(narrow_claim(&all[1..], 3), None);
+}
+
+#[test]
+fn a_round_keeps_its_number_when_older_ones_go() {
+    let mut earlier = record(vec![], vec![]);
+    for number in 0..(MAX_ROUNDS + 2) {
+        let head = format!("{number:040x}");
+        earlier.rounds = with_this_round(&Source::default(), &[], Some(&earlier), &head, true);
+        earlier.head_oid = head;
+    }
+    assert_eq!(earlier.rounds.len(), MAX_ROUNDS);
+    assert_eq!(earlier.rounds[0].number, 3);
+    assert_eq!(earlier.rounds.last().unwrap().number, 52);
+
+    // A record from before rounds had numbers counts on from its length.
+    let old = record(vec![], vec![round(&[]), round(&[])]);
+    let next = with_this_round(&Source::default(), &[], Some(&old), EARLIER, true);
+    assert_eq!(next[2].number, 3);
+}
+
+/// Too large for a comment, a record gives up places and hunks, never the
+/// number of the newest round.
+#[test]
+fn a_record_that_is_too_large_still_says_which_round_it_is() {
+    let mut large = record(
+        vec![],
+        vec![ReviewRound {
+            number: 9,
+            head_oid: HEAD.into(),
+            new_findings: 1,
+            places: vec![FindingPlace {
+                path: "p".repeat(200_000),
+                function: "f".into(),
+                category: "c".into(),
+            }],
+        }],
+    );
+    large.rounds.insert(0, round(&[]));
+    let back = crate::incremental::decode(&crate::incremental::encode(&large).unwrap()).unwrap();
+    assert_eq!(back.rounds.len(), 1);
+    assert_eq!((back.rounds[0].number, back.rounds[0].places.len()), (9, 0));
+}
+
+/// An incomplete review is no round: neither its places nor its head.
+#[test]
+fn an_incomplete_review_is_left_out_of_the_rounds() {
+    let findings = [finding("new", "medium", "a.rs", 2)];
+    let mut earlier = record(
+        vec![],
+        with_this_round(&Source::default(), &[], None, HEAD, true),
+    );
+    let before = earlier.rounds.clone();
+    let after = with_this_round(&Source::default(), &findings, Some(&earlier), HEAD, false);
+    assert_eq!(after, before);
+    let none = with_this_round(&Source::default(), &findings, None, HEAD, false);
+    assert!(none.is_empty());
+
+    // The head it saw counts once it is reviewed completely.
+    earlier.head_oid = HEAD.into();
+    earlier.rounds = vec![];
+    let complete = with_this_round(&Source::default(), &findings, Some(&earlier), HEAD, true);
+    assert_eq!(complete.len(), 1);
 }

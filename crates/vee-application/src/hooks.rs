@@ -522,6 +522,9 @@ pub fn pre_push(workspace: &Workspace, remote: &str, updates: &[PushUpdate]) -> 
                 let taken_over = crate::incremental::taken_over(&review);
                 review.gate.reasons.extend(files.map(|files| files.line()));
                 review.gate.reasons.extend(taken_over);
+                let rounds =
+                    crate::local_rounds::lines(workspace, &review, Some(&update.local_ref));
+                review.gate.reasons.extend(rounds);
                 outcome.reviews.push(PushReview {
                     remote_ref: update.remote_ref.clone(),
                     range,

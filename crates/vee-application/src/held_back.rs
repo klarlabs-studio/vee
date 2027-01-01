@@ -489,16 +489,25 @@ pub(crate) fn below_thread_confidence(
 /// `hosting.min_thread_confidence` from the `.vee.yaml` of the trusted base
 /// commit, never the pull request's own; unset when it cannot be read.
 pub(crate) fn base_min_thread_confidence(root: &std::path::Path, base_oid: &str) -> Option<u8> {
+    base_hosting_number(root, base_oid, "min_thread_confidence").filter(|value| *value <= 100)
+}
+
+/// `hosting.narrow_claim_after_rounds` from the base commit, as above; the
+/// default when it is unset, unreadable or out of range.
+pub(crate) fn base_narrow_claim_after_rounds(root: &std::path::Path, base_oid: &str) -> u8 {
+    base_hosting_number(root, base_oid, "narrow_claim_after_rounds")
+        .filter(|value| vee_core::narrow_claim_rounds_are_valid(*value))
+        .unwrap_or(vee_core::DEFAULT_NARROW_CLAIM_AFTER_ROUNDS)
+}
+
+fn base_hosting_number(root: &std::path::Path, base_oid: &str, key: &str) -> Option<u8> {
     vee_git::validate_revision(base_oid).ok()?;
     let bytes = vee_git::read_tree_file(root, base_oid, std::path::Path::new(".vee.yaml"))
         .ok()
         .flatten()?;
     let config: serde_yaml::Value = serde_yaml::from_slice(&bytes).ok()?;
-    let value = config
-        .get("hosting")?
-        .get("min_thread_confidence")?
-        .as_u64()?;
-    u8::try_from(value).ok().filter(|value| *value <= 100)
+    let value = config.get("hosting")?.get(key)?.as_u64()?;
+    u8::try_from(value).ok()
 }
 
 /// The summary's section listing the findings that opened no thread for

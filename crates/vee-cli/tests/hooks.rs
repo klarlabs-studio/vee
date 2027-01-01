@@ -371,6 +371,88 @@ fn the_pre_push_hook_stops_a_push_the_gate_blocks() {
     assert!(skipped.status.success(), "--no-verify skips the hook");
 }
 
+/// A branch pushed again and again is one change: each push says what changed
+/// since the last, and the third new finding in one function is named (#169).
+#[test]
+fn pushes_of_one_branch_count_as_rounds_of_one_change() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    // A medium finding in `run` whenever the change holds `BUG`.
+    let provider = fixture._outside.path().join("provider");
+    let script = std::fs::read_to_string(&provider)
+        .unwrap()
+        .replace("\"severity\":\"high\"", "\"severity\":\"medium\"")
+        .replace("\"line\":1", "\"line\":2");
+    std::fs::write(&provider, script).unwrap();
+    assert!(vee()
+        .args(["hooks", "install", "--output", "json"])
+        .current_dir(root)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(push(root, &["-u", "origin", "main"]).status.success());
+    git(root, &["remote", "set-head", "origin", "main"]);
+    git(root, &["checkout", "-q", "-b", "feature"]);
+    let round = |number: u32| {
+        fixture.write(&format!("pub fn run() {{\n    BUG({number});\n}}\n"));
+        git(root, &["commit", "-qam", "next"]);
+        let pushed = push(root, &["-u", "origin", "feature"]);
+        let said = String::from_utf8_lossy(&pushed.stderr).into_owned();
+        assert!(pushed.status.success(), "{said}");
+        said
+    };
+    let hint = "The code may claim more than it can hold";
+    let first = round(1);
+    assert!(
+        !first.contains("Since `") && !first.contains(hint),
+        "{first}"
+    );
+    let second = round(2);
+    assert!(
+        second.contains("1 new finding(s), 0 fixed, 1 not raised again, 0 still there."),
+        "{second}"
+    );
+    assert!(!second.contains(hint), "{second}");
+    let third = round(3);
+    assert!(third.contains(hint), "{third}");
+    assert!(third.contains("`run` in `src/lib.rs`"), "{third}");
+    assert!(
+        third.contains("reviews 1, 2 and 3 of this branch"),
+        "{third}"
+    );
+
+    // `vee review` says it too, here about a change not yet committed.
+    fixture.write("pub fn run() {\n    BUG(4);\n}\n");
+    let reviewed = vee().arg("review").current_dir(root).output().unwrap();
+    let said = String::from_utf8_lossy(&reviewed.stdout);
+    assert!(said.contains("Since `"), "{said}");
+    git(root, &["checkout", "-q", "src/lib.rs"]);
+
+    // The default branch has no rounds, ahead of the remote or not.
+    git(root, &["checkout", "-q", "main"]);
+    for number in [5, 6] {
+        fixture.write(&format!("pub fn run() {{\n    BUG({number});\n}}\n"));
+        git(root, &["commit", "-qam", "on main"]);
+        let reviewed = vee()
+            .args(["review", "--base", "origin/main"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&reviewed.stdout);
+        assert!(said.contains("BUG marks code"), "{said}");
+        assert!(!said.contains("Since `"), "{said}");
+    }
+
+    // Another branch begins its own count.
+    git(root, &["checkout", "-q", "-b", "other", "origin/main"]);
+    fixture.write("pub fn run() {\n    BUG(9);\n}\n");
+    git(root, &["commit", "-qam", "other"]);
+    let other = push(root, &["-u", "origin", "other"]);
+    let said = String::from_utf8_lossy(&other.stderr);
+    assert!(!said.contains("Since `") && !said.contains(hint), "{said}");
+}
+
 #[test]
 fn hooks_install_leaves_another_tools_hook_alone() {
     use std::os::unix::fs::PermissionsExt;

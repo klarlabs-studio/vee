@@ -429,12 +429,55 @@ fn the_thread_confidence_is_read_from_the_base_commit_only() {
     .unwrap();
     git(&["commit", "-qam", "the pull request raises it"]);
 
+    assert_eq!(
+        base_narrow_claim_after_rounds(root, &unset_base),
+        vee_core::DEFAULT_NARROW_CLAIM_AFTER_ROUNDS
+    );
     assert_eq!(base_min_thread_confidence(root, &unset_base), None);
     assert_eq!(base_min_thread_confidence(root, &set_base), Some(40));
     assert_eq!(
         base_min_thread_confidence(root, "0000000000000000000000000000000000000000"),
         None
     );
+}
+
+#[test]
+fn the_hints_rounds_are_read_from_the_base_and_never_from_the_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let git = |args: &[&str]| {
+        assert!(std::process::Command::new("git")
+            .current_dir(root)
+            .args([
+                "-c",
+                "user.email=vee@example.com",
+                "-c",
+                "user.name=Vee test"
+            ])
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    let commit = |value: &str| {
+        std::fs::write(
+            root.join(".vee.yaml"),
+            format!("version: 1\nhosting:\n  narrow_claim_after_rounds: {value}\n"),
+        )
+        .unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", value]);
+        vee_git::head_oid(root).unwrap()
+    };
+    git(&["init", "-q"]);
+    let off = commit("0");
+    let five = commit("5");
+    let invalid = commit("1");
+    commit("2");
+
+    assert_eq!(base_narrow_claim_after_rounds(root, &off), 0);
+    assert_eq!(base_narrow_claim_after_rounds(root, &five), 5);
+    assert_eq!(base_narrow_claim_after_rounds(root, &invalid), 3);
 }
 
 fn stated(severity: &str, quote: &str) -> Finding {

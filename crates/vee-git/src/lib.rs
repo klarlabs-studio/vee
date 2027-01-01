@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -134,6 +135,122 @@ pub fn merge_base_of(path: &Path, left: &str, right: &str) -> Option<String> {
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+/// The branch `HEAD` is on, as `refs/heads/NAME`; `None` when detached.
+pub fn current_branch(root: &Path) -> Option<String> {
+    let output = git(root, &["symbolic-ref", "--quiet", "HEAD"]).ok()?;
+    let name = String::from_utf8(output).ok()?.trim().to_owned();
+    (!name.is_empty()).then_some(name)
+}
+
+/// The commits the remotes' default branches point at, as far as known here.
+pub fn remote_default_commits(root: &Path) -> Vec<String> {
+    let pattern = "refs/remotes/*/HEAD";
+    git(root, &["for-each-ref", "--format=%(objectname)", pattern])
+        .ok()
+        .and_then(|output| String::from_utf8(output).ok())
+        .map(|output| output.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+/// Reflog entries [`branch_commits`] looks at, newest first.
+const MAX_BRANCH_ENTRIES: &str = "500";
+
+/// The commits the local branch `reference` has pointed at, by its reflog, and
+/// that no `mainline` commit reaches. The entry that created the branch is
+/// left out: its commit was made for something else. Empty without a reflog.
+pub fn branch_commits(
+    root: &Path,
+    reference: &str,
+    mainline: &[String],
+) -> Result<BTreeSet<String>, String> {
+    validate_revision(reference)?;
+    if !reference.starts_with("refs/heads/") {
+        return Err(format!("{reference:?} is not a local branch"));
+    }
+    let log = git(
+        root,
+        &[
+            "log",
+            "-g",
+            "-n",
+            MAX_BRANCH_ENTRIES,
+            "--format=%H %gs",
+            reference,
+            "--",
+        ],
+    )?;
+    let pointed: BTreeSet<String> = String::from_utf8_lossy(&log)
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(_, subject)| !subject.starts_with("branch: Created from"))
+        .map(|(oid, _)| oid.to_owned())
+        .collect();
+    if pointed.is_empty() {
+        return Ok(pointed);
+    }
+    let mut arguments = vec!["rev-list"];
+    arguments.extend(pointed.iter().map(String::as_str));
+    arguments.push("--not");
+    for commit in mainline {
+        validate_revision(commit)?;
+        arguments.push(commit);
+    }
+    let beyond = git(root, &arguments)?;
+    Ok(String::from_utf8_lossy(&beyond)
+        .lines()
+        .filter(|oid| pointed.contains(*oid))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Whether `reference` is a local branch of the name a remote gives its
+/// default branch; `main` or `master` when no remote names one.
+pub fn is_default_branch(root: &Path, reference: &str) -> bool {
+    let Some(name) = reference.strip_prefix("refs/heads/") else {
+        return false;
+    };
+    let pattern = "refs/remotes/*/HEAD";
+    let targets = git(root, &["for-each-ref", "--format=%(symref)", pattern])
+        .ok()
+        .and_then(|output| String::from_utf8(output).ok())
+        .unwrap_or_default();
+    // refs/remotes/REMOTE/NAME, where NAME may hold slashes.
+    let mut defaults = targets
+        .lines()
+        .filter_map(|target| target.splitn(4, '/').nth(3))
+        .peekable();
+    if defaults.peek().is_none() {
+        return matches!(name, "main" | "master");
+    }
+    defaults.any(|default| default == name)
+}
+
+/// When the local branch `reference` was created, as `YYYY-MM-DD HH:MM:SS` in
+/// UTC; `None` once its reflog no longer says.
+pub fn branch_created(root: &Path, reference: &str) -> Option<String> {
+    validate_revision(reference).ok()?;
+    let output = hardened_git(root)
+        .env("TZ", "UTC0")
+        .args([
+            "log",
+            "-g",
+            "--date=format-local:%Y-%m-%d %H:%M:%S",
+            "--format=%gd%x09%gs",
+            reference,
+            "--",
+        ])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    // Newest first, so the creation is the last line while it is still there.
+    let log = String::from_utf8(output.stdout).ok()?;
+    let (entry, subject) = log.lines().last()?.split_once('\t')?;
+    let (_, time) = entry.split_once("@{")?;
+    subject
+        .starts_with("branch: Created from")
+        .then(|| time.trim_end_matches('}').to_owned())
 }
 
 /// The commit `HEAD` points at, or `None` on an unborn branch.
@@ -2005,6 +2122,62 @@ mod tests {
                 .unwrap()
                 .success());
         }
+    }
+
+    /// A branch's commits are the ones it pointed at that the mainline does
+    /// not have: amended ones too, and not where it was created (#169).
+    #[test]
+    fn branch_commits_lists_what_the_branch_itself_pointed_at() {
+        let repo = Repo::new();
+        let root = repo.path();
+        let base = head_oid(root).unwrap();
+        let mainline = [base.clone()];
+        repo.git(&["checkout", "-qb", "feature"]);
+        let feature = "refs/heads/feature";
+        assert_eq!(current_branch(root).as_deref(), Some(feature));
+        assert_eq!(branch_commits(root, feature, &[]).unwrap(), BTreeSet::new());
+
+        let commit = |content: &str, args: &[&str]| {
+            fs::write(root.join("tracked.rs"), content).unwrap();
+            repo.git(&[&["commit", "-qam", content], args].concat());
+            head_oid(root).unwrap()
+        };
+        let first = commit("one\n", &[]);
+        let amended = commit("two\n", &["--amend"]);
+        let next = commit("three\n", &[]);
+        assert_eq!(
+            branch_commits(root, feature, &mainline).unwrap(),
+            BTreeSet::from([first, amended, next.clone()])
+        );
+
+        let created = branch_created(root, feature).unwrap();
+        assert_eq!(created.len(), "2027-01-01 10:00:00".len(), "{created}");
+        assert!(created.starts_with("20"), "{created}");
+        repo.git(&["reflog", "delete", "refs/heads/feature@{3}"]);
+        assert_eq!(branch_created(root, feature), None);
+
+        // A branch made from this one does not take its commits with it.
+        repo.git(&["checkout", "-qb", "stacked"]);
+        assert_eq!(
+            branch_commits(root, "refs/heads/stacked", &mainline).unwrap(),
+            BTreeSet::new()
+        );
+        assert!(branch_commits(root, "--all", &mainline).is_err());
+        assert_eq!(remote_default_commits(root), Vec::<String>::new());
+        assert!(is_default_branch(root, "refs/heads/master"));
+        assert!(!is_default_branch(root, feature));
+        repo.git(&["update-ref", "refs/remotes/origin/main", &base]);
+        repo.git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ]);
+        assert_eq!(remote_default_commits(root), vec![base]);
+        assert!(is_default_branch(root, "refs/heads/main"));
+        assert!(!is_default_branch(root, "refs/heads/master"));
+        assert!(!is_default_branch(root, feature));
+        repo.git(&["checkout", "-q", "--detach"]);
+        assert_eq!(current_branch(root), None);
     }
 
     /// The new side of each hunk between two commits: added and changed

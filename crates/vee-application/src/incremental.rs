@@ -622,6 +622,29 @@ pub struct ReviewRecord {
     pub reviewed_at: Option<String>,
 }
 
+impl ReviewRecord {
+    /// A record holding only what a comparison of findings needs.
+    pub(crate) fn of_findings(head_oid: String, findings: Vec<Finding>) -> Self {
+        Self {
+            schema_version: 1,
+            repository: String::new(),
+            number: 0,
+            head_oid,
+            review_id: String::new(),
+            config_digest: String::new(),
+            standards_digest: None,
+            files: BTreeMap::new(),
+            findings,
+            approvals: Vec::new(),
+            self_review: None,
+            rounds: Vec::new(),
+            vee_version: None,
+            base_oid: None,
+            reviewed_at: None,
+        }
+    }
+}
+
 /// The pull request's author confirmed, by ticking the box in Vee's
 /// summary, that they read Vee's findings for `head_oid` (ADR 0059).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1000,14 +1023,21 @@ pub(crate) fn compare_bases(root: &Path, change_set: &ChangeSet, summary: &mut C
 
 /// The record as a hidden marker, or `None` when it is too large for a comment.
 ///
-/// When it is, the oldest rounds go first, as they are only counted. When the
-/// hunks still make it too large, they are left out: the next review then
-/// carries whole files only.
+/// When it is, the oldest rounds go first, as they are only counted, and then
+/// the newest one's places; that round stays, as it says how many there were.
+/// When the hunks still make it too large, they are left out: the next review
+/// then carries whole files only.
 pub fn encode(record: &ReviewRecord) -> Option<String> {
     encode_exactly(record).or_else(|| {
         let mut smaller = record.clone();
-        while !smaller.rounds.is_empty() {
+        while smaller.rounds.len() > 1 {
             smaller.rounds.remove(0);
+            if let Some(encoded) = encode_exactly(&smaller) {
+                return Some(encoded);
+            }
+        }
+        if let Some(newest) = smaller.rounds.last_mut() {
+            newest.places.clear();
             if let Some(encoded) = encode_exactly(&smaller) {
                 return Some(encoded);
             }

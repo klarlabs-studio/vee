@@ -33,6 +33,10 @@ pub struct SinceLastReview {
 /// One reviewed head of the pull request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewRound {
+    /// Which review of the pull request this was, from 1; kept when older
+    /// rounds are dropped. 0 in a record from before rounds had numbers.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub number: u32,
     pub head_oid: String,
     /// All findings that were new in this review.
     pub new_findings: usize,
@@ -40,6 +44,10 @@ pub struct ReviewRound {
     /// text nor their source is kept.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<FindingPlace>,
+}
+
+fn is_zero(number: &u32) -> bool {
+    *number == 0
 }
 
 /// The file, function and category of a finding, neutralized: the names come
@@ -68,7 +76,7 @@ impl<'a> ShownAt<'a> {
 }
 
 /// A finding's own fingerprint and those of the findings merged into it.
-fn fingerprints(finding: &Finding) -> impl Iterator<Item = &str> {
+pub(crate) fn fingerprints(finding: &Finding) -> impl Iterator<Item = &str> {
     std::iter::once(finding.fingerprint.as_str())
         .chain(finding.restated_fingerprints.iter().map(String::as_str))
 }
@@ -106,7 +114,7 @@ pub(crate) fn since_last_review(
     )
 }
 
-fn compare(
+pub(crate) fn compare(
     current: &[Finding],
     each_reviewers: &[Finding],
     fixes: &[CarriedFix],
@@ -174,24 +182,106 @@ pub(crate) fn with_this_round(
     findings: &[Finding],
     earlier: Option<&ReviewRecord>,
     head_oid: &str,
+    complete: bool,
 ) -> Vec<ReviewRound> {
     let mut rounds = earlier.map_or_else(Vec::new, |record| record.rounds.clone());
-    if earlier.is_some_and(|record| record.head_oid == head_oid) {
+    // What an incomplete review found or did not find says too little to be
+    // counted, now or later. Its head is a round once reviewed completely.
+    let counted = rounds
+        .last()
+        .is_some_and(|round| round.head_oid == head_oid);
+    if !complete || counted {
         return rounds;
     }
     let new = new_findings(findings, earlier);
+    let places = places_of(&new, |path| source.file_at(head_oid, path));
+    // Rounds from before they had numbers get theirs while none is dropped.
+    for (round, number) in rounds.iter_mut().zip(1..) {
+        if round.number == 0 {
+            round.number = number;
+        }
+    }
+    let number = rounds.last().map_or(0, |round| round.number) + 1;
+    rounds.push(ReviewRound {
+        number,
+        head_oid: head_oid.to_owned(),
+        new_findings: new.len(),
+        places,
+    });
+    let excess = rounds.len().saturating_sub(MAX_ROUNDS);
+    rounds.drain(..excess);
+    rounds
+}
+
+/// Functions one summary names; a hint about many says nothing.
+const MAX_HINTS: usize = 3;
+
+/// The summary's advice when new findings of one category keep landing in one
+/// function (#169): given once per function and category, in the review that
+/// brings the count of such reviews to `after`; 0 is off. A second review of
+/// that head says it again, as the comment is rewritten. Only the record's
+/// places count, so nothing about a high or critical finding, and nothing the
+/// pull request says about itself, reaches it. No model is asked.
+pub(crate) fn narrow_claim(rounds: &[ReviewRound], after: u8) -> Option<String> {
+    narrow_claim_of(rounds, after, "pull request")
+}
+
+/// [`narrow_claim`], saying what the reviews were of.
+pub(crate) fn narrow_claim_of(rounds: &[ReviewRound], after: u8, of: &str) -> Option<String> {
+    let after = usize::from(after);
+    // Without its first rounds a record cannot know whether it gave the hint.
+    if after == 0 || rounds.first().is_some_and(|round| round.number > 1) {
+        return None;
+    }
+    let hints: Vec<String> = rounds
+        .last()?
+        .places
+        .iter()
+        .filter_map(|place| {
+            let seen: Vec<usize> = rounds
+                .iter()
+                .zip(1..)
+                .filter(|(round, _)| round.places.contains(place))
+                .map(|(_, number)| number)
+                .collect();
+            (seen.len() == after).then(|| hint(place, &seen, of))
+        })
+        .take(MAX_HINTS)
+        .collect();
+    (!hints.is_empty()).then(|| hints.join("\n\n"))
+}
+
+fn hint(place: &FindingPlace, seen: &[usize], of: &str) -> String {
+    let code = crate::posted_text::code_span;
+    let mut numbers: Vec<String> = seen.iter().map(usize::to_string).collect();
+    let last = numbers.pop().unwrap_or_default();
+    format!(
+        "**The code may claim more than it can hold.** {} in {} got new {} findings of \
+         medium or lower severity in reviews {} and {last} of this {of}. Consider \
+         narrowing what it promises instead of adding another special case.",
+        code(&place.function),
+        code(&place.path),
+        code(&place.category),
+        numbers.join(", "),
+    )
+}
+
+/// Where the `new` findings of medium or lower severity are; `source` reads a
+/// file of the reviewed content.
+pub(crate) fn places_of(
+    new: &[&Finding],
+    mut source: impl FnMut(&str) -> Option<String>,
+) -> Vec<FindingPlace> {
     let mut files: BTreeMap<&str, Option<String>> = BTreeMap::new();
     let mut places = BTreeSet::new();
-    for finding in &new {
+    for finding in new {
         if matches!(finding.severity, Severity::High | Severity::Critical) {
             continue;
         }
         let (Some(path), Some(line)) = (finding.path.as_deref(), finding.line) else {
             continue;
         };
-        let text = files
-            .entry(path)
-            .or_insert_with(|| source.file_at(head_oid, path));
+        let text = files.entry(path).or_insert_with(|| source(path));
         let function = text
             .as_deref()
             .and_then(|text| crate::held_back::enclosing_function(path, text, line));
@@ -203,14 +293,7 @@ pub(crate) fn with_this_round(
             });
         }
     }
-    rounds.push(ReviewRound {
-        head_oid: head_oid.to_owned(),
-        new_findings: new.len(),
-        places: places.into_iter().take(MAX_PLACES).collect(),
-    });
-    let excess = rounds.len().saturating_sub(MAX_ROUNDS);
-    rounds.drain(..excess);
-    rounds
+    places.into_iter().take(MAX_PLACES).collect()
 }
 
 /// `text` as a record keeps it: safe to post, on one line, and short. In this

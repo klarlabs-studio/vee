@@ -5373,6 +5373,23 @@ pub struct HostingConfig {
     /// from the base branch's `.vee.yaml`, never from the pull request's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_thread_confidence: Option<u8>,
+    /// When this many reviews of a pull request brought new findings of one
+    /// category, medium or lower, in one function, the summary suggests once
+    /// to narrow what that code claims (#169). 0 is off, otherwise 2 to 50;
+    /// [`DEFAULT_NARROW_CLAIM_AFTER_ROUNDS`] when unset. It changes no
+    /// finding and no gate. Read from the base branch like the above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub narrow_claim_after_rounds: Option<u8>,
+}
+
+/// Two reviews can be one fix that missed a case; a third says the next fix
+/// is likely to bring a fourth.
+pub const DEFAULT_NARROW_CLAIM_AFTER_ROUNDS: u8 = 3;
+
+/// Whether `hosting.narrow_claim_after_rounds` can be `rounds`: one review is
+/// no repetition, and a record keeps 50.
+pub fn narrow_claim_rounds_are_valid(rounds: u8) -> bool {
+    rounds == 0 || (2..=50).contains(&rounds)
 }
 /// Documentation sources for `--context-page` (ADR 0055). Secrets are read
 /// from the named environment variables.
@@ -7334,6 +7351,13 @@ impl RepositoryConfig {
             .is_some_and(|confidence| confidence > 100)
         {
             return Err("hosting.min_thread_confidence must be 0..=100".into());
+        }
+        if config
+            .hosting
+            .narrow_claim_after_rounds
+            .is_some_and(|rounds| !narrow_claim_rounds_are_valid(rounds))
+        {
+            return Err("hosting.narrow_claim_after_rounds must be 0 or 2..=50".into());
         }
         if config.policy.on_incomplete != "block" && config.policy.on_incomplete != "allow" {
             return Err("policy.on_incomplete must be 'block' or 'allow'".into());

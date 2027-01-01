@@ -3125,6 +3125,7 @@ fn run() -> Result<u8> {
                 write_markdown_report(&path, report.as_bytes())?;
             }
             let nothing_reviewed = nothing_reviewed_line(out.change_set.files.len(), default_scope);
+            let rounds = vee_application::local_rounds::lines(&workspace, &out, None);
             match output {
                 Output::Json => {
                     emit_json(&out)?;
@@ -3137,13 +3138,21 @@ fn run() -> Result<u8> {
                     if let Some(files) = vee_application::review_scope::NotReviewed::of(&out) {
                         eprintln!("{}", files.line());
                     }
-                    if let Some(line) = nothing_reviewed {
+                    for line in nothing_reviewed
+                        .iter()
+                        .map(ToString::to_string)
+                        .chain(rounds)
+                    {
                         eprintln!("{line}");
                     }
                 }
                 Output::Text => {
                     print_view(&out)?;
-                    if let Some(line) = nothing_reviewed {
+                    for line in nothing_reviewed
+                        .iter()
+                        .map(ToString::to_string)
+                        .chain(rounds)
+                    {
                         println!("{line}");
                     }
                 }
