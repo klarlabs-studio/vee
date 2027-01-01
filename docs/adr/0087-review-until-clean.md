@@ -142,7 +142,8 @@ Then, each on its own: the stop rules and exit 3; the hooks; pull requests
 ## Limits
 
 - The same line is taken for the same defect: a high finding from another
-  branch or an older change stays open where that line stands, and a wrong one
+  branch or an older change stays open where that line stands, also when it
+  stands elsewhere in the file, and a wrong one
   blocks every change of the file: it is closed only by changing the cited
   line, and no local label clears it. Signed settlements come before anything
   blocks on this answer. A short line such as

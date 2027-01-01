@@ -441,8 +441,8 @@ pub fn clean(workspace: &Workspace, commit: &str, base: Option<&str>) -> anyhow:
         Ok(Some(slot.insert(digest).clone()))
     };
     let mut tracked = BTreeMap::new();
-    // What the gate blocked that no reviewer reported, such as an analyzer's
-    // result, with the snapshot and why.
+    // Every id the gate blocked on, with the snapshot and why. One that no
+    // finding in the answer carries, such as an analyzer's, is open itself.
     let mut blockers: BTreeMap<String, (String, String)> = BTreeMap::new();
     let (mut covered, mut moved, mut missing) = (false, true, Missing::NoReview);
     for snapshot in &unread {
@@ -462,29 +462,23 @@ pub fn clean(workspace: &Workspace, commit: &str, base: Option<&str>) -> anyhow:
             Ok(true) => {}
             // What it found cannot be left out on a guess.
             Err(_) => {
-                if !review.findings.is_empty() {
+                let blocked = review.gate.status == GateStatus::Block
+                    || !review.gate.blocking_findings.is_empty();
+                if blocked || !review.findings.is_empty() {
                     missing = Missing::Unreadable;
                 }
                 continue;
             }
         }
         track(root, &mut tracked, review, &change);
-        let reported: BTreeSet<&str> = review
-            .findings
-            .iter()
-            .chain(review.policy_findings.iter().flatten())
-            .map(|finding| finding.id.as_str())
-            .collect();
         let why = review.gate.reasons.join("; ");
-        let mut unnamed = review.gate.blocking_findings.clone();
+        let mut named = review.gate.blocking_findings.clone();
         // A gate that blocked and names nothing blocked all the same.
-        if unnamed.is_empty() && review.gate.status == GateStatus::Block {
-            unnamed.push("gate".to_owned());
+        if named.is_empty() && review.gate.status == GateStatus::Block {
+            named.push("gate".to_owned());
         }
-        for id in unnamed {
-            if !reported.contains(id.as_str()) {
-                blockers.insert(id, (review.snapshot_id.clone(), why.clone()));
-            }
+        for id in named {
+            blockers.insert(id, (review.snapshot_id.clone(), why.clone()));
         }
         let left_out = crate::review_scope::not_reviewed_paths(review);
         if !review.analysis_complete
@@ -527,17 +521,28 @@ pub fn clean(workspace: &Workspace, commit: &str, base: Option<&str>) -> anyhow:
                 Some((path, _)) => change.files.iter().any(|file| file.path == path),
                 None => led_to(root, review.change_set.head_oid.as_deref(), &base, &commit),
             };
-            if finding.severity.rank() < Severity::High.rank()
-                || !asked
-                || fingerprints(finding).any(|one| tracked.contains_key(one))
-            {
+            if finding.severity.rank() < Severity::High.rank() || !asked {
                 continue;
             }
             match line_stands(root, &commit, review, finding) {
                 Ok(false) => {}
                 Ok(true) => {
-                    let found = Tracked::new(review, finding, false);
-                    tracked.insert(finding.fingerprint.clone(), found);
+                    // The highest anyone gave this finding counts.
+                    let same = tracked.values_mut().find(|found| {
+                        fingerprints(&found.finding)
+                            .any(|one| fingerprints(finding).any(|other| one == other))
+                    });
+                    match same {
+                        Some(found) if found.severity.rank() >= finding.severity.rank() => {}
+                        Some(found) => {
+                            found.severity = finding.severity;
+                            found.advisory &= finding.advisory;
+                        }
+                        None => {
+                            let found = Tracked::new(review, finding, false);
+                            tracked.insert(finding.fingerprint.clone(), found);
+                        }
+                    }
                 }
                 Err(_) => missing = Missing::Unreadable,
             }
@@ -584,6 +589,11 @@ pub fn clean(workspace: &Workspace, commit: &str, base: Option<&str>) -> anyhow:
             listed.push(shown);
         }
     }
+    let carried = |id: &str| {
+        let settled = settled.iter().map(|one| &one.finding);
+        open.iter().chain(settled).any(|finding| finding.id == id)
+    };
+    blockers.retain(|id, _| !carried(id));
     open.extend(
         blockers
             .into_iter()

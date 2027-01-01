@@ -668,3 +668,67 @@ fn a_high_finding_in_a_file_outside_the_change_is_left_alone() {
     fixture.review(&[]);
     fixture.expect(0);
 }
+
+fn edit(root: &Path, change: impl FnOnce(&mut serde_json::Value)) {
+    rewrite(root, |payload| {
+        let mut review: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        change(&mut review);
+        review.to_string()
+    });
+}
+
+/// The highest severity anyone gave it counts while its line stands.
+#[test]
+fn a_later_milder_report_does_not_lower_a_high_finding() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    fixture.commit("HIGHBUG();");
+    fixture.review(&[]);
+    std::fs::write(root.join("other.txt"), "two\n").unwrap();
+    git(root, &["commit", "-qam", "unrelated"]);
+    fixture.review(&["--full"]);
+    rewrite(root, |payload| payload.replace("\"high\"", "\"medium\""));
+    assert_eq!(fixture.expect(1)["open"][0]["severity"], "high");
+}
+
+#[test]
+fn a_review_that_blocked_and_cannot_be_read_is_not_passed_over() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    fixture.commit("fine();");
+    fixture.review(&[]);
+    edit(root, |review| {
+        review["change_set"]["base_oid"] = "0123456789012345678901234567890123456789".into();
+        review["gate"]["status"] = "block".into();
+        review["gate"]["blocking_findings"] = serde_json::json!(["analyzer:nox:1"]);
+    });
+    fixture.review(&["--full"]);
+    assert_eq!(fixture.expect(2)["not_reviewed"][0]["reason"], "unreadable");
+}
+
+/// Every id the gate blocked on ends in the answer, through a finding that
+/// carries it or on its own.
+#[test]
+fn a_blocking_id_no_shown_finding_carries_stays_open() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    fixture.commit("MEDIUM();");
+    fixture.review(&[]);
+    edit(root, |review| {
+        let mut merged = review["findings"][0].clone();
+        merged["id"] = "find_merged".into();
+        review["policy_findings"] = serde_json::json!([merged]);
+        review["gate"]["status"] = "block".into();
+        review["gate"]["blocking_findings"] = serde_json::json!(["find_merged"]);
+    });
+    let open = fixture.expect(1);
+    let shown = open["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|finding| finding["id"] != "find_merged")
+        .unwrap();
+    fixture.label(shown, &shown["snapshot_id"], "false-positive");
+    let answer = fixture.expect(1);
+    assert_eq!(answer["open"][0]["id"], "find_merged", "{answer:#}");
+}
