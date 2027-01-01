@@ -205,6 +205,32 @@ pub fn branch_commits(
         .collect())
 }
 
+/// When the local branch `reference` was created, as `YYYY-MM-DD HH:MM:SS` in
+/// UTC; `None` once its reflog no longer says.
+pub fn branch_created(root: &Path, reference: &str) -> Option<String> {
+    validate_revision(reference).ok()?;
+    let output = hardened_git(root)
+        .env("TZ", "UTC0")
+        .args([
+            "log",
+            "-g",
+            "--date=format-local:%Y-%m-%d %H:%M:%S",
+            "--format=%gd%x09%gs",
+            reference,
+            "--",
+        ])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    // Newest first, so the creation is the last line while it is still there.
+    let log = String::from_utf8(output.stdout).ok()?;
+    let (entry, subject) = log.lines().last()?.split_once('\t')?;
+    let (_, time) = entry.split_once("@{")?;
+    subject
+        .starts_with("branch: Created from")
+        .then(|| time.trim_end_matches('}').to_owned())
+}
+
 /// The commit `HEAD` points at, or `None` on an unborn branch.
 pub fn head_oid(path: &Path) -> Option<String> {
     commit_oid(path, "HEAD")
@@ -2101,6 +2127,12 @@ mod tests {
             branch_commits(root, feature, &mainline).unwrap(),
             BTreeSet::from([first, amended, next.clone()])
         );
+
+        let created = branch_created(root, feature).unwrap();
+        assert_eq!(created.len(), "2027-01-01 10:00:00".len(), "{created}");
+        assert!(created.starts_with("20"), "{created}");
+        repo.git(&["reflog", "delete", "refs/heads/feature@{3}"]);
+        assert_eq!(branch_created(root, feature), None);
 
         // A branch made from this one does not take its commits with it.
         repo.git(&["checkout", "-qb", "stacked"]);

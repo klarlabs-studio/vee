@@ -933,6 +933,7 @@ pub(crate) fn publish(
         &review.findings,
         earlier_record.as_ref(),
         &pull_request.head_oid,
+        review.analysis_complete,
     );
     // An incomplete review's findings say too little to advise on (#169).
     let narrow_claim = review

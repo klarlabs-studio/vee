@@ -125,6 +125,27 @@ class ReviewRounds(unittest.TestCase):
         # In time order the finding is there, gone and there again.
         self.assertEqual(result["before"]["new high or critical findings"], 2)
 
+    def test_reads_a_review_whole_or_not_at_all(self):
+        good = review(START, "a", [finding("x")])
+        wrong = {
+            "analysis_complete": "no",
+            "review_id": 7,
+            "change_set": {"digest": ["a"]},
+            "findings": {"x": 1},
+        }
+        reviews = {
+            f"{field}-r1.json": dict(good, **{field: value})
+            for field, value in wrong.items()
+        }
+        for field in ("fingerprint", "severity"):
+            broken = dict(finding("x"), **{field: ["x"]})
+            reviews[f"{field}-r1.json"] = review(START, "a", [broken])
+        reviews["deep-r1.json"] = "[" * 100_000
+        self.assertEqual(
+            json.loads(run(reviews)),
+            {"all": {"changes": 0}, "files left out": len(reviews)},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

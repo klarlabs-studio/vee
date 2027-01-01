@@ -122,3 +122,55 @@ fn only_other_content_is_another_round() {
     ];
     assert!(said(&history)[0].contains("1 still there"));
 }
+
+/// The working tree has a file's permissions, a commit the mode git records.
+#[test]
+fn a_worktree_file_and_the_committed_one_are_one_content() {
+    let committed = change(1, "a", &["a.rs"]);
+    let findings = [finding("x", "a.rs")];
+    for mode in [0o600, 0o644, 0o664] {
+        let mut worktree = change(1, "a", &["a.rs"]);
+        worktree.files[0].mode = mode;
+        let history = [
+            reviewed(&committed, &findings),
+            reviewed(&worktree, &findings),
+        ];
+        assert!(said(&history).is_empty(), "{mode:o}");
+    }
+    // Being executable, or a link, is something git records.
+    for mode in [0o755, 0o120_000] {
+        let mut other = change(1, "a", &["a.rs"]);
+        other.files[0].mode = mode;
+        let history = [reviewed(&committed, &findings), reviewed(&other, &findings)];
+        assert_eq!(said(&history).len(), 1, "{mode:o}");
+    }
+}
+
+#[test]
+fn what_a_repeated_review_found_is_known() {
+    let (one, two) = (change(1, "a", &["a.rs"]), change(2, "b", &["a.rs"]));
+    let first = [finding("x", "a.rs")];
+    let again = [finding("y", "a.rs")];
+    let both = [finding("x", "a.rs"), finding("y", "a.rs")];
+    let history = [
+        reviewed(&one, &first),
+        reviewed(&one, &again),
+        reviewed(&two, &both),
+    ];
+    assert_eq!(
+        said(&history),
+        ["Since `0000000`: 0 new finding(s), 0 fixed, 0 not raised again, 2 still there."]
+    );
+}
+
+#[test]
+fn older_rounds_may_be_missing_unless_the_branch_began_later() {
+    let (early, late) = ("2027-01-01 10:00:00", "2027-01-02 10:00:00");
+    let more = MAX_SEARCHED + 1;
+    assert!(!may_miss_rounds(MAX_SEARCHED, Some(late), None));
+    assert!(!may_miss_rounds(more, Some(early), Some(late)));
+    assert!(may_miss_rounds(more, Some(late), Some(early)));
+    assert!(may_miss_rounds(more, Some(early), Some(early)));
+    assert!(may_miss_rounds(more, Some(early), None));
+    assert!(may_miss_rounds(more, None, Some(late)));
+}

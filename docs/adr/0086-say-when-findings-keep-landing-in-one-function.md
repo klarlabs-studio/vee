@@ -50,7 +50,8 @@ since the last review, and the same hint.
 Not covered: there is no line on the default branch or a detached head; a
 review made before the branch's first own commit does not count; after reflog
 entries expire, the hint can come again. With more than 200 saved reviews, the
-hint is off when the oldest one searched is of this branch.
+hint is off unless the reflog shows that the branch was created after the
+oldest one searched was saved. An incomplete review counts nowhere.
 
 ## Limits
 

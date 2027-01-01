@@ -182,9 +182,15 @@ pub(crate) fn with_this_round(
     findings: &[Finding],
     earlier: Option<&ReviewRecord>,
     head_oid: &str,
+    complete: bool,
 ) -> Vec<ReviewRound> {
     let mut rounds = earlier.map_or_else(Vec::new, |record| record.rounds.clone());
-    if earlier.is_some_and(|record| record.head_oid == head_oid) {
+    // What an incomplete review found or did not find says too little to be
+    // counted, now or later. Its head is a round once reviewed completely.
+    let counted = rounds
+        .last()
+        .is_some_and(|round| round.head_oid == head_oid);
+    if !complete || counted {
         return rounds;
     }
     let new = new_findings(findings, earlier);

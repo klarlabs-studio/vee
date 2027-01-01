@@ -36,6 +36,16 @@ impl<'a> From<&'a ReviewResult> for Reviewed<'a> {
     }
 }
 
+/// Whether rounds of the branch may be among the saved reviews not searched:
+/// there are more than were searched, and the branch is not known to have
+/// begun after the oldest searched one was saved.
+fn may_miss_rounds(saved: usize, oldest_searched: Option<&str>, began: Option<&str>) -> bool {
+    let began_later = oldest_searched
+        .zip(began)
+        .is_some_and(|(searched, began)| searched < began);
+    saved > MAX_SEARCHED && !began_later
+}
+
 /// The lines to show with the local `review` of `branch`, by default the one
 /// checked out. None off a branch, on the default branch, or when the saved
 /// reviews cannot be read: a review never fails over them.
@@ -79,7 +89,6 @@ fn of_branch(
     }
     let saved = store.list_reviews().map_err(anyhow::Error::msg)?;
     let mut earlier = Vec::new();
-    let mut oldest_is_own = false;
     for summary in saved.iter().take(MAX_SEARCHED) {
         let found = store
             .get(&summary.review_id)
@@ -89,12 +98,15 @@ fn of_branch(
                 let head = one.change_set.head_oid.as_ref();
                 one.analysis_complete && head.is_some_and(|head| own.contains(head))
             });
-        oldest_is_own = found.is_some();
         earlier.extend(found.filter(|one| one.review_id != review.review_id));
     }
-    // With more saved than searched, the branch's first rounds may be missing,
-    // and with them whether the hint was given.
-    let after = if saved.len() > MAX_SEARCHED && oldest_is_own {
+    // With rounds possibly missing, it is unknown whether the hint was given.
+    let oldest = saved.iter().take(MAX_SEARCHED).next_back();
+    let after = if may_miss_rounds(
+        saved.len(),
+        oldest.map(|summary| summary.created_at.as_str()),
+        vee_git::branch_created(root, &branch).as_deref(),
+    ) {
         0
     } else {
         crate::held_back::base_narrow_claim_after_rounds(root, trusted)
@@ -110,6 +122,26 @@ fn of_branch(
         |change_set, path| content(root, change_set, path),
         after,
     ))
+}
+
+/// Whether two reviews saw the same files as Git records them: a working
+/// tree has a file's permissions, a commit only whether it can be run.
+fn same_content(one: &ChangeSet, other: &ChangeSet) -> bool {
+    let recorded = |change_set: &ChangeSet| -> Vec<(String, u32, String)> {
+        change_set
+            .files
+            .iter()
+            .map(|file| {
+                let mode = match file.mode & 0o170_000 {
+                    kind @ (0o120_000 | 0o160_000) => kind,
+                    _ if file.mode & 0o100 != 0 => 0o100_755,
+                    _ => 0o100_644,
+                };
+                (file.path.clone(), mode, file.content_digest.clone())
+            })
+            .collect()
+    };
+    recorded(one) == recorded(other)
 }
 
 /// A file as the review of `change_set` read it; `None` when it changed since
@@ -141,33 +173,38 @@ fn compare_rounds(
     let mut rounds: Vec<ReviewRound> = Vec::new();
     let mut seen: BTreeSet<&str> = BTreeSet::new();
     let (mut before, mut last): (Option<Reviewed>, Option<Reviewed>) = (None, None);
+    // The findings of every review of the last content, and of the one before.
+    let mut found: Vec<&Finding> = Vec::new();
+    let mut found_before: Vec<&Finding> = Vec::new();
     let mut repeated = false;
     for one in history.iter().copied() {
         if one.change_set.files.is_empty() {
             continue;
         }
-        repeated = last.is_some_and(|last| last.change_set.files == one.change_set.files);
-        if repeated {
-            continue;
-        }
-        before = last.replace(one);
+        repeated = last.is_some_and(|last| same_content(last.change_set, one.change_set));
         let new: Vec<&Finding> = one
             .findings
             .iter()
             .filter(|finding| !review_rounds::fingerprints(finding).any(|one| seen.contains(one)))
             .collect();
-        rounds.push(ReviewRound {
-            number: rounds.last().map_or(0, |round| round.number) + 1,
-            head_oid: one.change_set.head_oid.clone().unwrap_or_default(),
-            new_findings: new.len(),
-            places: review_rounds::places_of(&new, |path| source(one.change_set, path)),
-        });
         seen.extend(
             one.findings
                 .iter()
                 .chain(one.each)
                 .flat_map(review_rounds::fingerprints),
         );
+        if repeated {
+            found.extend(one.findings);
+            continue;
+        }
+        before = last.replace(one);
+        found_before = std::mem::replace(&mut found, one.findings.iter().collect());
+        rounds.push(ReviewRound {
+            number: rounds.last().map_or(0, |round| round.number) + 1,
+            head_oid: one.change_set.head_oid.clone().unwrap_or_default(),
+            new_findings: new.len(),
+            places: review_rounds::places_of(&new, |path| source(one.change_set, path)),
+        });
     }
     // A second review of the same content says nothing new about changes.
     let since = (!repeated)
@@ -182,16 +219,17 @@ fn compare_rounds(
                 .iter()
                 .map(|file| file.path.as_str())
                 .collect();
-            let earlier: Vec<Finding> = before
-                .findings
+            let mut known = BTreeSet::new();
+            let earlier: Vec<Finding> = found_before
                 .iter()
+                .filter(|finding| known.insert(finding.fingerprint.as_str()))
                 .filter(|finding| {
                     finding
                         .path
                         .as_deref()
                         .is_none_or(|path| reviewed.contains(path))
                 })
-                .cloned()
+                .map(|finding| (*finding).clone())
                 .collect();
             let head = before.change_set.head_oid.clone()?;
             let record = crate::incremental::ReviewRecord::of_findings(head, earlier);
