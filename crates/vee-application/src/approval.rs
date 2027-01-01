@@ -105,9 +105,22 @@ pub fn evaluate_approval(
             "approval.require_self_review is set; the author's confirmation is read from the pull request by `vee ci run`.",
         )
     }));
-    stages.push(if policy.allows_automatic_approval() {
-        stage("policy", true, "The policy allows approval without a person.")
-    } else {
+    // What a mode has to say is a reason of the policy stage, not a stage of
+    // its own: the published v1 document names its stages, and an older
+    // reader would refuse one it does not know.
+    let held_by_mode: Vec<String> = mode
+        .and_then(|mode| passed_over(mode, policy, review))
+        .into_iter()
+        .chain(
+            review
+                .gate
+                .reasons
+                .iter()
+                .find(|reason| reason.starts_with(vee_core::LOWERED))
+                .map(|reason| format!("{reason}; a person must approve.")),
+        )
+        .collect();
+    stages.push(if !policy.allows_automatic_approval() {
         stage(
             "policy",
             false,
@@ -118,23 +131,11 @@ pub fn evaluate_approval(
                 None => "The policy sets automatic_approval: false; a person must approve.".to_owned(),
             },
         )
+    } else if held_by_mode.is_empty() {
+        stage("policy", true, "The policy allows approval without a person.")
+    } else {
+        stage("policy", false, held_by_mode.join(" "))
     });
-
-    stages.extend(mode.map(|mode| mode_stage(mode, policy, review)));
-    stages.extend(
-        review
-            .gate
-            .reasons
-            .iter()
-            .find(|reason| reason.starts_with(vee_core::LOWERED))
-            .map(|reason| {
-                stage(
-                    "mode_run",
-                    false,
-                    format!("{reason}; a person must approve."),
-                )
-            }),
-    );
 
     let allowed = guards.max_risk();
     stages.push(match risk {
@@ -204,14 +205,15 @@ pub fn evaluate_approval(
     }
 }
 
-/// A pass only a mode below `regular` gives is left to a person (ADR 0089).
-fn mode_stage(
+/// Why a pass only a mode below `regular` gives is left to a person
+/// (ADR 0089).
+fn passed_over(
     mode: vee_core::Mode,
     policy: &vee_core::PolicyConfig,
     review: &ReviewResult,
-) -> ApprovalStage {
+) -> Option<String> {
     if mode >= vee_core::Mode::Regular {
-        return stage("mode", true, "The mode is at least regular.");
+        return None;
     }
     let regular = vee_core::Policy {
         block_severities: vec![vee_core::Severity::Critical, vee_core::Severity::High],
@@ -223,7 +225,7 @@ fn mode_stage(
         strictness: Default::default(),
     };
     let threshold = regular.minimum_confidence;
-    let passed_over = review
+    let count = review
         .policy_findings
         .as_ref()
         .unwrap_or(&review.findings)
@@ -236,19 +238,9 @@ fn mode_stage(
                 && regular.blocks_at(&regular.block_severities, finding)
         })
         .count();
-    if passed_over == 0 {
-        stage(
-            "mode",
-            true,
-            "regular would have stopped on nothing either.",
-        )
-    } else {
-        stage(
-            "mode",
-            false,
-            format!("The mode does not stop on {passed_over} finding(s) that regular would; a person must approve."),
-        )
-    }
+    (count > 0).then(|| {
+        format!("The mode does not stop on {count} finding(s) that regular would; a person must approve.")
+    })
 }
 
 /// Author guards apply to the commits in the change. Only the matching

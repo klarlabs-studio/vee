@@ -96,15 +96,20 @@ pub(crate) fn renamed(
     change_set: &ChangeSet,
 ) -> Result<BTreeMap<String, String>, String> {
     let deleted = deleted_files(root, change_set)?;
-    Ok(change_set
-        .files
-        .iter()
-        .filter(|file| file.status != "deleted")
-        .filter_map(|file| match deleted.get(&file.content_digest)?.as_slice() {
-            [old] => Some((file.path.clone(), old.clone())),
-            _ => None,
-        })
-        .collect())
+    let mut moved = BTreeMap::new();
+    for file in &change_set.files {
+        if file.status == "deleted" {
+            continue;
+        }
+        let Some([old]) = deleted.get(&file.content_digest).map(Vec::as_slice) else {
+            continue;
+        };
+        // Only a new path can be where a file went.
+        if vee_git::read_snapshot_base_file(root, change_set, Path::new(&file.path))?.is_none() {
+            moved.insert(file.path.clone(), old.clone());
+        }
+    }
+    Ok(moved)
 }
 
 /// Write into every file of a request what the change does to it. A file that

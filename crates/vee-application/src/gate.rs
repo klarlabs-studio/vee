@@ -197,7 +197,7 @@ pub fn evaluate_gate(
             analyzer_block_levels: sarif::analyzer_block_levels(config),
             severity_floors: config.policy.severity_floors.clone(),
             strictness: folder_modes(repository_root, current, config)?
-                .reporting(mode_report(config)),
+                .reporting(mode_report(config), config.written_blocks()),
         };
         let gate_verification_runs = gate_eligible_verification_runs(
             repository_root,

@@ -330,6 +330,10 @@ fn add_protected(config: &mut RepositoryConfig, bytes: &[u8], name: &str) -> Res
     config.policy.required_verifications.sort();
     config.policy.required_verifications.dedup();
     config
+        .written
+        .blocks
+        .extend(protected.block_severities.iter().cloned());
+    config
         .policy
         .block_severities
         .extend(protected.block_severities);

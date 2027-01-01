@@ -40,7 +40,9 @@ impl RepositoryConfig {
             packs: base_packs,
             pack_rules: _,   // Filled from `packs`.
             loaded_packs: _, // Filled from `packs`.
-            trust: _,        // Not from a file.
+            written: base_written,
+            unprofiled: _, // Not from a file: a profile was selected.
+            trust: _,      // Not from a file.
         } = base;
         let ReviewConfig {
             include: base_include,
@@ -135,6 +137,13 @@ impl RepositoryConfig {
         }
 
         self.approval = stricter_approval(&self.approval, base_approval);
+        self.written
+            .blocks
+            .extend(base_written.blocks.iter().cloned());
+        for (name, blocks) in &base_written.profiles {
+            let held = self.written.profiles.entry(name.clone()).or_default();
+            held.extend(blocks.iter().cloned());
+        }
         // The policy above already holds what both sides' modes stand for.
         self.mode = self.mode.max(*base_mode);
         self.modes = union(&self.modes, base_modes);

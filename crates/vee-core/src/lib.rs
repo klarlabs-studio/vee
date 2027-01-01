@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 mod base_gate;
 mod strictness;
-pub use strictness::{Mode, ModeReport, PathMode, Strictness, LOWERED};
+pub use strictness::{Mode, ModeReport, PathMode, Strictness, Written, LOWERED};
 pub mod lifecycle;
 pub mod packs;
 pub mod paths;
@@ -5153,6 +5153,12 @@ pub struct RepositoryConfig {
     /// The pinned packs as loaded and verified.
     #[serde(skip)]
     pub loaded_packs: Vec<packs::LoadedPack>,
+    /// What the file writes itself, under a mode.
+    #[serde(skip)]
+    pub written: Written,
+    /// With a mode, the policy as it was before a profile was added to it.
+    #[serde(skip)]
+    pub unprofiled: Option<PolicyConfig>,
     /// Where the settings that start programs, name hosts, pass variables
     /// or give a session tools came from, and which the reviewed tree set
     /// differently (alpha.8). Never read from or written to YAML.
@@ -7004,6 +7010,10 @@ impl RepositoryConfig {
 
     pub fn select_policy_profile(&mut self, profile: Option<&str>) -> Result<(), String> {
         self.active_policy_profile = None;
+        // With a mode the next profile is added to the mode, not to the last.
+        if let Some(unprofiled) = self.unprofiled.take() {
+            self.policy = unprofiled;
+        }
         if let Some(profile_id) = profile {
             let selected = self
                 .policy_profiles
@@ -7013,7 +7023,10 @@ impl RepositoryConfig {
             // With a mode a profile is added on top and only makes it
             // stricter; without one it takes the policy's place.
             let selected = match self.mode {
-                Some(_) => packs::strictest(&self.policy, &selected),
+                Some(_) => {
+                    self.unprofiled = Some(self.policy.clone());
+                    packs::strictest(&self.policy, &selected)
+                }
                 None => selected,
             };
             self.policy = self

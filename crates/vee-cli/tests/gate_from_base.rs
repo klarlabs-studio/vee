@@ -805,6 +805,19 @@ fn without_a_mode_the_output_says_nothing_of_one() {
     assert!(!reasons(&with(&plain, "MEDBUG();", &plain)).contains("mode"));
 }
 
+fn assert_matches_schema(approval: &serde_json::Value) {
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/approval-eligibility-v1.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(approval)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
 /// Whether Vee would approve the change without a person, stage by stage.
 fn approval_stage(mode: &str, body: &str, id: &str) -> Option<bool> {
     let settings = config(REVIEWER, mode);
@@ -821,6 +834,7 @@ fn approval_stage(mode: &str, body: &str, id: &str) -> Option<bool> {
     );
     let approval: serde_json::Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+    assert_matches_schema(&approval);
     approval["stages"]
         .as_array()
         .unwrap()
@@ -832,14 +846,15 @@ fn approval_stage(mode: &str, body: &str, id: &str) -> Option<bool> {
 #[test]
 fn a_pass_only_a_lower_mode_gives_is_left_to_a_person() {
     let advisory = "mode: advisory\n";
-    assert_eq!(approval_stage(advisory, "HIGHBUG();", "mode"), Some(false));
-    assert_eq!(approval_stage(advisory, "MEDBUG();", "mode"), Some(true));
     assert_eq!(
-        approval_stage("mode: regular\n", "MEDBUG();", "mode"),
+        approval_stage(advisory, "HIGHBUG();", "policy"),
+        Some(false)
+    );
+    assert_eq!(approval_stage(advisory, "MEDBUG();", "policy"), Some(true));
+    assert_eq!(
+        approval_stage("mode: regular\n", "MEDBUG();", "policy"),
         Some(true)
     );
-    // Without a mode there is no such stage.
-    assert_eq!(approval_stage("", "MEDBUG();", "mode"), None);
 }
 
 #[test]
@@ -863,6 +878,7 @@ fn a_lowering_mode_of_a_run_is_named_and_never_approves() {
     );
     let approval: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(approval["eligible"], false, "{approval}");
+    assert_matches_schema(&approval);
     let stages = approval["stages"].to_string();
     assert!(stages.contains("lowered"), "{stages}");
 }
@@ -875,4 +891,28 @@ fn a_raising_mode_of_a_run_applies_and_is_not_called_lowered() {
     let review: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(review["gate"]["status"], "block", "{review}");
     assert!(!review["gate"]["reasons"].to_string().contains("lowered"));
+}
+
+#[test]
+fn what_another_mode_would_stop_includes_what_is_written() {
+    let written = config(
+        REVIEWER,
+        "mode: strict\npolicy:\n  block_severities: [medium]\n",
+    );
+    let said = reasons(&with(&written, "MEDBUG();", &written));
+    assert!(said.contains("regular would stop on 1 finding"), "{said}");
+}
+
+#[test]
+fn a_file_that_takes_a_deleted_files_content_has_not_moved() {
+    let settings = config(REVIEWER, DATA_STRICT);
+    let fixture = Fixture::new(
+        &[
+            (".vee.yaml", &settings),
+            ("data/old.rs", "pub fn run() {\n    MEDBUG();\n}\n"),
+        ],
+        "MEDBUG();",
+        &[("data/old.rs", DELETED)],
+    );
+    assert_eq!(fixture.status(), "pass");
 }

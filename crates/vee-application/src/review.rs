@@ -972,7 +972,7 @@ pub fn run_review_with_provider_and_selection_context(
         analyzer_block_levels: sarif::analyzer_block_levels(config),
         severity_floors: config.policy.severity_floors.clone(),
         strictness: crate::gate::folder_modes(root, &change_set, config)?
-            .reporting(crate::gate::mode_report(config)),
+            .reporting(crate::gate::mode_report(config), config.written_blocks()),
     };
     let required_reviewers_available = config.policy.required_reviewers.iter().all(|required| {
         selected_reviewers

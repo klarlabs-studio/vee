@@ -34,6 +34,13 @@ fn resolve(policy: &mut PolicyConfig, mode: Mode, written: Option<&serde_yaml::V
 /// How the gate's note of a lowered run begins: such a run never approves.
 pub const LOWERED: &str = "mode lowered from ";
 
+/// The blocking severities a file writes itself: they stay on top of a mode.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Written {
+    pub blocks: Vec<String>,
+    pub profiles: std::collections::BTreeMap<String, Vec<String>>,
+}
+
 /// A mode for the files under some paths; it can only raise the repository's.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -56,6 +63,9 @@ pub struct Strictness {
     /// The repository-wide mode, to say what it and another would do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     report: Option<ModeReport>,
+    /// Severities written by hand: every mode stops on them too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    also: Vec<Severity>,
 }
 
 /// The mode in use, as the output names it.
@@ -66,8 +76,17 @@ pub struct ModeReport {
     pub base_settings_too: bool,
     /// `--mode` lowered this run, from the configured mode or, with none,
     /// from the configured settings.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
     pub lowered_from: Option<Option<Mode>>,
+}
+
+/// A field that is there holds a value, also when that value is `null`.
+fn present<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Option<Mode>>, D::Error> {
+    Option::<Mode>::deserialize(from).map(Some)
 }
 
 impl Strictness {
@@ -81,6 +100,7 @@ impl Strictness {
             renamed,
             anywhere: None,
             report: None,
+            also: Vec::new(),
         };
         folders.anywhere = changed
             .into_iter()
@@ -94,7 +114,9 @@ impl Strictness {
     }
 
     #[must_use]
-    pub fn reporting(mut self, report: Option<ModeReport>) -> Self {
+    pub fn reporting(mut self, report: Option<ModeReport>, written: Vec<Severity>) -> Self {
+        // Only a report has a use for them.
+        self.also = report.map_or_else(Vec::new, |_| written);
         self.report = report;
         self
     }
@@ -153,6 +175,18 @@ impl RepositoryConfig {
         // defaults, and the mode's take their place. A profile is resolved
         // the same way, to be added on top when it is selected.
         let raw: serde_yaml::Value = serde_yaml::from_str(raw).map_err(|e| e.to_string())?;
+        let stated = |policy: Option<&serde_yaml::Value>, of: &PolicyConfig| {
+            policy
+                .filter(|policy| policy.get("block_severities").is_some())
+                .map_or_else(Vec::new, |_| of.block_severities.clone())
+        };
+        self.written.blocks = stated(raw.get("policy"), &self.policy);
+        for (name, profile) in &self.policy_profiles {
+            let written = raw.get("policy_profiles").and_then(|all| all.get(name));
+            self.written
+                .profiles
+                .insert(name.clone(), stated(written, profile));
+        }
         resolve(&mut self.policy, mode, raw.get("policy"));
         for (name, profile) in &mut self.policy_profiles {
             let written = raw.get("policy_profiles").and_then(|all| all.get(name));
@@ -164,13 +198,53 @@ impl RepositoryConfig {
 
 impl RepositoryConfig {
     /// Whether `run` stops less than `self` does.
+    ///
+    /// Asked of the policy and of each profile a run may select.
     pub fn stops_more_than(&self, run: &Self) -> bool {
-        let (ours, theirs) = (&self.policy, &run.policy);
-        ours.block_severities
+        let weaker = |ours: &PolicyConfig, theirs: &PolicyConfig| {
+            ours.block_severities
+                .iter()
+                .any(|severity| !theirs.block_severities.contains(severity))
+                || theirs.minimum_confidence > ours.minimum_confidence
+                || (ours.on_unreviewed == "block" && theirs.on_unreviewed != "block")
+        };
+        std::iter::once(None)
+            .chain(self.policy_profiles.keys().map(Some))
+            .any(|profile| {
+                let selected = |config: &Self| {
+                    let mut config = config.clone();
+                    // A profile only one side has cannot be selected on both.
+                    let _ = config.select_policy_profile(profile.map(String::as_str));
+                    config.policy
+                };
+                weaker(&selected(self), &selected(run))
+            })
+    }
+
+    /// The severities written by hand, which stay on top of any mode.
+    pub fn written_blocks(&self) -> Vec<Severity> {
+        let profile = self
+            .active_policy_profile
+            .as_ref()
+            .and_then(|name| self.written.profiles.get(name));
+        self.written
+            .blocks
             .iter()
-            .any(|severity| !theirs.block_severities.contains(severity))
-            || theirs.minimum_confidence > ours.minimum_confidence
-            || (ours.on_unreviewed == "block" && theirs.on_unreviewed != "block")
+            .chain(profile.into_iter().flatten())
+            .chain(
+                self.pack_policies
+                    .iter()
+                    .flat_map(|policy| &policy.block_severities),
+            )
+            .filter_map(|severity| match severity.as_str() {
+                "critical" => Some(Severity::Critical),
+                "high" => Some(Severity::High),
+                "medium" => Some(Severity::Medium),
+                "low" => Some(Severity::Low),
+                "info" => Some(Severity::Info),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -213,7 +287,8 @@ impl Policy {
                 .iter()
                 .filter(|finding| {
                     finding.confidence.unwrap_or(0) >= threshold
-                        && self.blocks_at(&other.severities(), finding)
+                        && (self.blocks_at(&other.severities(), finding)
+                            || self.blocks_at(&self.strictness.also, finding))
                 })
                 .count();
             if other != report.mode && (would > blocked || (other < report.mode && blocked > 0)) {
@@ -459,5 +534,51 @@ mod profile_tests {
         );
         // Without a mode a profile takes the policy's place, as before.
         assert_eq!(selected("", medium), is("medium", "block"));
+    }
+}
+
+#[cfg(test)]
+mod run_tests {
+    use super::*;
+
+    fn load(rest: &str, run: Option<Mode>) -> RepositoryConfig {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(".vee.yaml");
+        std::fs::write(&path, format!("version: 1\n{rest}")).unwrap();
+        RepositoryConfig::load_for_run(&path, directory.path(), None, false, None, run).unwrap()
+    }
+
+    #[test]
+    fn a_second_profile_is_added_to_the_mode_not_to_the_first() {
+        let mut config = load(
+            "mode: regular\npolicy_profiles:\n  a: { block_severities: [medium] }\n  b: { block_severities: [low] }\n",
+            None,
+        );
+        config.select_policy_profile(Some("a")).unwrap();
+        config.select_policy_profile(Some("b")).unwrap();
+        assert_eq!(config.policy.block_severities, ["critical", "high", "low"]);
+    }
+
+    #[test]
+    fn a_run_that_weakens_only_a_profile_lowers() {
+        let settings =
+            "policy:\n  block_severities: []\n  on_unreviewed: allow\npolicy_profiles:\n  p: {}\n";
+        let configured = load(settings, None);
+        assert!(configured.stops_more_than(&load(settings, Some(Mode::Advisory))));
+        assert!(!configured.stops_more_than(&load(settings, Some(Mode::Strict))));
+    }
+
+    #[test]
+    fn a_lowering_from_the_settings_survives_being_read_back() {
+        let report = ModeReport {
+            mode: Mode::Advisory,
+            base_settings_too: false,
+            lowered_from: Some(None),
+        };
+        let written = serde_json::to_string(&report).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ModeReport>(&written).unwrap(),
+            report
+        );
     }
 }

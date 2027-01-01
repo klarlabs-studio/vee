@@ -54,7 +54,9 @@ so once it is merged. A base without a mode counts with its own settings.
    named in the output (`mode lowered from strict to advisory for this run by --mode`), never approves by itself, and
    `vee ci` ignores it unless the base branch sets `ci_may_lower_mode`.
 6. **No automatic approval through a lower mode.** A change that passes only because its mode does not stop on a finding
-   that `regular` would stop on is left to a person.
+   that `regular` would stop on is left to a person. This and a lowered run are reasons of the approval document's
+   `policy` stage, not stages of their own: `approval-eligibility-v1` names its stages, so a new name would make the
+   document unreadable for a reader of that version, and a new version would do the same to every reader at once.
 
 ## Limits
 
