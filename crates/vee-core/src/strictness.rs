@@ -129,6 +129,30 @@ impl RepositoryConfig {
     }
 }
 
+impl RepositoryConfig {
+    /// Hold the policy to a protected policy's lowest mode: nothing in the
+    /// repository or a run goes below it.
+    pub fn hold_lowest_mode(&mut self, lowest: Mode) {
+        for severity in lowest.blocks() {
+            if !self
+                .policy
+                .block_severities
+                .iter()
+                .any(|one| one == severity)
+            {
+                self.policy.block_severities.push((*severity).to_owned());
+            }
+        }
+        if lowest > Mode::Advisory {
+            self.policy.minimum_confidence = Mode::confidence(self.policy.minimum_confidence);
+        }
+        if lowest.stops_on_unreviewed() {
+            self.policy.on_unreviewed = "block".into();
+        }
+        self.mode = self.mode.max(Some(lowest));
+    }
+}
+
 impl Mode {
     /// The severities that stop a change.
     fn blocks(self) -> &'static [&'static str] {

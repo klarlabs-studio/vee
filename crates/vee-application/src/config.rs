@@ -207,14 +207,40 @@ pub fn apply_protected_policy(root: &Path, config: &mut RepositoryConfig) -> Res
 }
 
 fn add_protected(config: &mut RepositoryConfig, bytes: &[u8], name: &str) -> Result<(), String> {
-    let protected: vee_core::PolicyConfig =
+    let mut value: serde_yaml::Value =
         serde_yaml::from_slice(bytes).map_err(|error| format!("{name}: {error}"))?;
+    // The lowest mode is no single setting of a policy (ADR 0089).
+    let lowest: Option<vee_core::Mode> = value
+        .as_mapping_mut()
+        .and_then(|mapping| mapping.remove("mode"))
+        .map(serde_yaml::from_value)
+        .transpose()
+        .map_err(|error| format!("{name}: mode: {error}"))?;
+    let stated = |key: &str| value.get(key).is_some();
     // `minimum_confidence` has a default, so only a threshold the file states
     // is applied.
-    let sets_confidence = serde_yaml::from_slice::<serde_yaml::Value>(bytes)
-        .ok()
-        .and_then(|value| value.get("minimum_confidence").cloned())
-        .is_some();
+    let sets_confidence = stated("minimum_confidence");
+    // Beside a mode, only what is written counts: the defaults of a policy
+    // would raise it.
+    let (blocks, incomplete, unreviewed) = (
+        lowest.is_none() || stated("block_severities"),
+        lowest.is_none() || stated("on_incomplete"),
+        lowest.is_none() || stated("on_unreviewed"),
+    );
+    let mut protected: vee_core::PolicyConfig = if value.is_null() {
+        vee_core::PolicyConfig::default()
+    } else {
+        serde_yaml::from_value(value).map_err(|error| format!("{name}: {error}"))?
+    };
+    if !blocks {
+        protected.block_severities.clear();
+    }
+    if !incomplete {
+        protected.on_incomplete = "allow".into();
+    }
+    if !unreviewed {
+        protected.on_unreviewed = "allow".into();
+    }
     if protected.minimum_confidence > 100 {
         return Err("protected policy minimum_confidence must be 0..=100".into());
     }
@@ -309,6 +335,9 @@ fn add_protected(config: &mut RepositoryConfig, bytes: &[u8], name: &str) -> Res
         .acceptance
         .required_verification_profiles
         .dedup();
+    if let Some(lowest) = lowest {
+        config.hold_lowest_mode(lowest);
+    }
     Ok(())
 }
 

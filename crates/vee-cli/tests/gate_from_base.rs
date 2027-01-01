@@ -728,3 +728,30 @@ fn an_unread_file_stops_the_change_only_in_a_strict_folder() {
     assert_eq!(status(SRC_STRICT), "pass");
     assert_eq!(status("mode: regular\n"), "pass");
 }
+
+#[test]
+fn the_protected_policy_sets_the_lowest_mode() {
+    let advisory = config(REVIEWER, "mode: advisory\n");
+    let status = |protected: &str| {
+        Fixture::new(
+            &[(".vee.yaml", &advisory), (".vee/policy.yaml", protected)],
+            "MEDBUG();",
+            &[],
+        )
+        .status()
+    };
+    assert_eq!(status("mode: strict\n"), "block");
+    assert_eq!(status("mode: regular\n"), "pass");
+    // A file that only names a mode adds none of the single settings'
+    // defaults.
+    assert_eq!(status("mode: advisory\n"), "pass");
+    let high = Fixture::new(
+        &[
+            (".vee.yaml", &advisory),
+            (".vee/policy.yaml", "mode: advisory\n"),
+        ],
+        "HIGHBUG();",
+        &[],
+    );
+    assert_eq!(high.status(), "pass");
+}
