@@ -28,6 +28,30 @@ request (3 by default, 0 off, read from the base branch).
 - 3: two reviews can be a fix that missed a case. It is on by default because
   it costs one sentence and blocks nothing.
 
+## Local reviews
+
+Refined on 2027-01-01: our own repeated rounds are local reviews before a push.
+`vee review` and the pre-push hook now show the same line about what changed
+since the last review, and the same hint.
+
+- **Nothing new is stored.** The rounds are worked out each time from the saved
+  reviews and the branch's reflog, and nothing is sent anywhere. The lines are
+  printed, not saved with the review.
+- **The change** is the branch: the commits its reflog says it pointed at that
+  the remote's default branch does not have, without the commit it was created
+  at. Without a remote default branch, the base given to the review stands in.
+- **A round** is a complete review of other content. A finding is new when no
+  earlier round had it, and only findings on files the last review covered are
+  called gone: a push is reviewed from what the remote already has.
+- **Kept** as long as both are: reviews stay in the local store, and Git drops
+  reflog entries after 90 days, 30 for commits no longer on the branch.
+- **Settings** come from the default branch's `.vee.yaml`, as in CI.
+
+Not covered: there is no line on the default branch or a detached head; a
+review made before the branch's first own commit does not count; after reflog
+entries expire, the hint can come again. With more than 200 saved reviews, the
+hint is off when the oldest one searched is of this branch.
+
 ## Limits
 
 - A record drops its oldest rounds when it holds more than 50 or grows too

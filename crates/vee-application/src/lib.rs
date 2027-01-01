@@ -32,6 +32,7 @@ pub mod incremental;
 mod learning;
 pub mod linked_context;
 pub mod local_analytics;
+pub mod local_rounds;
 pub mod operations;
 mod operator_pins;
 pub mod ownership;

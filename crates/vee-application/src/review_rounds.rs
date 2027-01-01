@@ -76,7 +76,7 @@ impl<'a> ShownAt<'a> {
 }
 
 /// A finding's own fingerprint and those of the findings merged into it.
-fn fingerprints(finding: &Finding) -> impl Iterator<Item = &str> {
+pub(crate) fn fingerprints(finding: &Finding) -> impl Iterator<Item = &str> {
     std::iter::once(finding.fingerprint.as_str())
         .chain(finding.restated_fingerprints.iter().map(String::as_str))
 }
@@ -114,7 +114,7 @@ pub(crate) fn since_last_review(
     )
 }
 
-fn compare(
+pub(crate) fn compare(
     current: &[Finding],
     each_reviewers: &[Finding],
     fixes: &[CarriedFix],
@@ -188,29 +188,7 @@ pub(crate) fn with_this_round(
         return rounds;
     }
     let new = new_findings(findings, earlier);
-    let mut files: BTreeMap<&str, Option<String>> = BTreeMap::new();
-    let mut places = BTreeSet::new();
-    for finding in &new {
-        if matches!(finding.severity, Severity::High | Severity::Critical) {
-            continue;
-        }
-        let (Some(path), Some(line)) = (finding.path.as_deref(), finding.line) else {
-            continue;
-        };
-        let text = files
-            .entry(path)
-            .or_insert_with(|| source.file_at(head_oid, path));
-        let function = text
-            .as_deref()
-            .and_then(|text| crate::held_back::enclosing_function(path, text, line));
-        if let Some((function, _, _)) = function {
-            places.insert(FindingPlace {
-                path: kept(path),
-                function: kept(&function),
-                category: kept(&finding.category),
-            });
-        }
-    }
+    let places = places_of(&new, |path| source.file_at(head_oid, path));
     // Rounds from before they had numbers get theirs while none is dropped.
     for (round, number) in rounds.iter_mut().zip(1..) {
         if round.number == 0 {
@@ -222,7 +200,7 @@ pub(crate) fn with_this_round(
         number,
         head_oid: head_oid.to_owned(),
         new_findings: new.len(),
-        places: places.into_iter().take(MAX_PLACES).collect(),
+        places,
     });
     let excess = rounds.len().saturating_sub(MAX_ROUNDS);
     rounds.drain(..excess);
@@ -239,6 +217,11 @@ const MAX_HINTS: usize = 3;
 /// places count, so nothing about a high or critical finding, and nothing the
 /// pull request says about itself, reaches it. No model is asked.
 pub(crate) fn narrow_claim(rounds: &[ReviewRound], after: u8) -> Option<String> {
+    narrow_claim_of(rounds, after, "pull request")
+}
+
+/// [`narrow_claim`], saying what the reviews were of.
+pub(crate) fn narrow_claim_of(rounds: &[ReviewRound], after: u8, of: &str) -> Option<String> {
     let after = usize::from(after);
     // Without its first rounds a record cannot know whether it gave the hint.
     if after == 0 || rounds.first().is_some_and(|round| round.number > 1) {
@@ -255,26 +238,56 @@ pub(crate) fn narrow_claim(rounds: &[ReviewRound], after: u8) -> Option<String> 
                 .filter(|(round, _)| round.places.contains(place))
                 .map(|(_, number)| number)
                 .collect();
-            (seen.len() == after).then(|| hint(place, &seen))
+            (seen.len() == after).then(|| hint(place, &seen, of))
         })
         .take(MAX_HINTS)
         .collect();
     (!hints.is_empty()).then(|| hints.join("\n\n"))
 }
 
-fn hint(place: &FindingPlace, seen: &[usize]) -> String {
+fn hint(place: &FindingPlace, seen: &[usize], of: &str) -> String {
     let code = crate::posted_text::code_span;
     let mut numbers: Vec<String> = seen.iter().map(usize::to_string).collect();
     let last = numbers.pop().unwrap_or_default();
     format!(
         "**The code may claim more than it can hold.** {} in {} got new {} findings of \
-         medium or lower severity in reviews {} and {last} of this pull request. Consider \
+         medium or lower severity in reviews {} and {last} of this {of}. Consider \
          narrowing what it promises instead of adding another special case.",
         code(&place.function),
         code(&place.path),
         code(&place.category),
         numbers.join(", "),
     )
+}
+
+/// Where the `new` findings of medium or lower severity are; `source` reads a
+/// file of the reviewed content.
+pub(crate) fn places_of(
+    new: &[&Finding],
+    mut source: impl FnMut(&str) -> Option<String>,
+) -> Vec<FindingPlace> {
+    let mut files: BTreeMap<&str, Option<String>> = BTreeMap::new();
+    let mut places = BTreeSet::new();
+    for finding in new {
+        if matches!(finding.severity, Severity::High | Severity::Critical) {
+            continue;
+        }
+        let (Some(path), Some(line)) = (finding.path.as_deref(), finding.line) else {
+            continue;
+        };
+        let text = files.entry(path).or_insert_with(|| source(path));
+        let function = text
+            .as_deref()
+            .and_then(|text| crate::held_back::enclosing_function(path, text, line));
+        if let Some((function, _, _)) = function {
+            places.insert(FindingPlace {
+                path: kept(path),
+                function: kept(&function),
+                category: kept(&finding.category),
+            });
+        }
+    }
+    places.into_iter().take(MAX_PLACES).collect()
 }
 
 /// `text` as a record keeps it: safe to post, on one line, and short. In this

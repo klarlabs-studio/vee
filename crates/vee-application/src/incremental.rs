@@ -622,6 +622,29 @@ pub struct ReviewRecord {
     pub reviewed_at: Option<String>,
 }
 
+impl ReviewRecord {
+    /// A record holding only what a comparison of findings needs.
+    pub(crate) fn of_findings(head_oid: String, findings: Vec<Finding>) -> Self {
+        Self {
+            schema_version: 1,
+            repository: String::new(),
+            number: 0,
+            head_oid,
+            review_id: String::new(),
+            config_digest: String::new(),
+            standards_digest: None,
+            files: BTreeMap::new(),
+            findings,
+            approvals: Vec::new(),
+            self_review: None,
+            rounds: Vec::new(),
+            vee_version: None,
+            base_oid: None,
+            reviewed_at: None,
+        }
+    }
+}
+
 /// The pull request's author confirmed, by ticking the box in Vee's
 /// summary, that they read Vee's findings for `head_oid` (ADR 0059).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1110,6 +1110,11 @@ reviews (2 to 50) or turns it off (0). A function is known by its name and
 file, so two functions of one name in one file count as one. A pull request
 so long that its record had to drop rounds gets no hint.
 
+`vee review` and the pre-push hook say both for the branch you are on: what
+changed since its last review, and the hint. They work it out from the reviews
+saved on your machine and the branch's reflog, store nothing more and send
+nothing ([ADR 0086](../adr/0086-say-when-findings-keep-landing-in-one-function.md)).
+
 Write `explain`, `fix`, `dismiss` and `waive` as a reply in the finding's thread, or
 name the finding anywhere: `@vee waive find_0123456789ab 7d accepted for the
 hotfix`.

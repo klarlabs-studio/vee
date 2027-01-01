@@ -19,6 +19,8 @@ change configuration and output contracts.
 
 ### Changes
 
+- `vee review` and the pre-push hook say what changed since the last review of the branch, and give the hint below,
+  from the reviews saved locally ([#169](https://github.com/klarlabs-studio/vee/issues/169)).
 - When three reviews of a pull request brought new findings of one category in one function, the summary suggests once
   to narrow what the code claims ([#169](https://github.com/klarlabs-studio/vee/issues/169)). Only medium and lower
   findings count, and nothing about the gate changes. `hosting.narrow_claim_after_rounds` sets the number or turns it off.
