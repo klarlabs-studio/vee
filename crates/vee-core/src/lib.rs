@@ -1843,6 +1843,7 @@ mod tests {
                     source: "refs/heads/main at 1234567",
                     yaml: Some(trusted_yaml),
                     missing: None,
+                    packs: &[],
                 }),
             )
         };
@@ -1876,6 +1877,7 @@ mod tests {
                 source: "refs/heads/main at 1234567",
                 yaml: Some("version: 1\nreview:\n  decision_same_wording: 40\n"),
                 missing: None,
+                packs: &[],
             }),
         )
         .unwrap();
@@ -6811,6 +6813,9 @@ pub struct ConfigTrust {
     pub unreadable: Vec<String>,
     /// The packs the trusted source pins.
     pub base_packs: Vec<packs::PackReference>,
+    /// By path, the packs only the trusted ref pins: its copy, where it could
+    /// be read.
+    pub removed_packs: std::collections::BTreeMap<String, Option<packs::LoadedPack>>,
     /// The policy profiles its `.vee.yaml` defines itself: those win over a
     /// pack's there, as in any load.
     pub base_profiles: std::collections::BTreeSet<String>,
@@ -6825,6 +6830,8 @@ pub struct TrustedSource<'a> {
     /// Set when no trusted ref was found: only the operator's own
     /// configuration may then set the guarded settings.
     pub missing: Option<&'a str>,
+    /// The packs the source pins, as committed there and verified.
+    pub packs: &'a [packs::LoadedPack],
 }
 
 /// The leaf paths where `a` and `b` differ, under `prefix`.
@@ -7094,10 +7101,22 @@ impl RepositoryConfig {
             let mut gate = Vec::new();
             let mut reviewer_files = std::collections::BTreeMap::new();
             let mut base_packs = Vec::new();
+            let mut removed_packs = std::collections::BTreeMap::new();
             let mut base_profiles = std::collections::BTreeSet::new();
             if trusted.yaml.is_some() {
                 base_packs = trusted_config.packs.clone();
                 base_profiles = trusted_config.policy_profiles.keys().cloned().collect();
+                removed_packs = base_packs
+                    .iter()
+                    .filter(|base| !config.packs.iter().any(|own| own.path == base.path))
+                    .map(|base| {
+                        let held = trusted
+                            .packs
+                            .iter()
+                            .find(|held| held.reference.path == base.path);
+                        (base.path.clone(), held.cloned())
+                    })
+                    .collect();
                 gate = config.hold_gate_to(&trusted_config);
                 reviewer_files = trusted_config
                     .reviewers
@@ -7112,6 +7131,7 @@ impl RepositoryConfig {
                 protected_policy: None,
                 unreadable: Vec::new(),
                 base_packs,
+                removed_packs,
                 base_profiles,
                 source: trusted.source.to_owned(),
                 missing: trusted.missing.map(str::to_owned),

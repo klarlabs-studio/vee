@@ -598,3 +598,61 @@ fn a_base_pack_with_a_backslash_in_a_name_keeps_its_pin() {
     let (status, said) = fixture.review(Some("main"), &[]);
     assert_eq!(status, "block", "{said}");
 }
+
+#[test]
+fn a_change_may_remove_a_pack_together_with_its_folder() {
+    let manifest = format!("{PACK}reviewers:\n  extra: {{ instructions_file: extra.md }}\n");
+    let base = pinning_of(&[("pack.yaml", &manifest), ("extra.md", "PACK-PROMPT")]);
+    let fixture = Fixture::new(
+        &[
+            (".vee.yaml", &base),
+            ("packs/p/pack.yaml", &manifest),
+            ("packs/p/extra.md", "PACK-PROMPT"),
+        ],
+        "MEDBUG();",
+        &[
+            (".vee.yaml", &config(REVIEWER, "")),
+            ("packs/p/pack.yaml", DELETED),
+            ("packs/p/extra.md", DELETED),
+        ],
+    );
+    let (status, said) = fixture.review(Some("main"), &[]);
+    assert_eq!(status, "block", "{said}");
+    assert!(fixture.reviewer_was_sent().contains("PACK-PROMPT"));
+}
+
+#[test]
+fn a_base_pack_of_an_unknown_schema_leaves_the_review_incomplete() {
+    let newer = PACK.replace("schema_version: 1", "schema_version: 2");
+    let fixture = Fixture::new(
+        &[
+            (".vee.yaml", &pinning(&newer)),
+            ("packs/p/pack.yaml", &newer),
+        ],
+        "fine();",
+        &[
+            (".vee.yaml", &pinning(LOOSER_PACK)),
+            ("packs/p/pack.yaml", LOOSER_PACK),
+        ],
+    );
+    let (status, said) = fixture.review(Some("main"), &[]);
+    assert_eq!(status, "incomplete", "{said}");
+    assert!(said.contains("schema_version 2"), "{said}");
+}
+
+#[test]
+fn a_change_may_move_a_pack() {
+    let base = pinning(PACK);
+    let moved = base.replace("packs/p", "packs/q");
+    let fixture = Fixture::new(
+        &[(".vee.yaml", &base), ("packs/p/pack.yaml", PACK)],
+        "MEDBUG();",
+        &[
+            (".vee.yaml", &moved),
+            ("packs/q/pack.yaml", PACK),
+            ("packs/p/pack.yaml", DELETED),
+        ],
+    );
+    let (status, said) = fixture.review(Some("main"), &[]);
+    assert_eq!(status, "block", "{said}");
+}

@@ -52,6 +52,8 @@ pub(crate) struct Resolved {
     pub commit: Option<String>,
     /// Why its `.vee.yaml`, which it has, could not be read.
     pub unreadable: Option<String>,
+    /// The packs `yaml` pins, as committed at `commit`.
+    pub packs: Vec<vee_core::packs::LoadedPack>,
 }
 
 impl Resolved {
@@ -60,6 +62,7 @@ impl Resolved {
             source: &self.source,
             yaml: self.yaml.as_deref(),
             missing: self.missing.as_deref(),
+            packs: &self.packs,
         })
     }
 }
@@ -156,6 +159,7 @@ fn missing(reason: String) -> Resolved {
         working_tree: false,
         commit: None,
         unreadable: None,
+        packs: Vec::new(),
     }
 }
 
@@ -249,10 +253,42 @@ fn at_ref(root: &Path, reference: &str, label: &str) -> Resolved {
         missing: None,
         working_tree: false,
         commit: Some(oid),
+        packs: Vec::new(),
     }
 }
 
 pub(crate) fn resolve(root: &Path, user_config: Option<&Path>) -> Resolved {
+    let mut resolved = resolve_ref(root, user_config);
+    resolved.packs = pinned_packs(root, &resolved);
+    resolved
+}
+
+/// The packs the trusted `.vee.yaml` pins that can be had from its commit;
+/// [`hold_files`] says why another could not.
+fn pinned_packs(root: &Path, resolved: &Resolved) -> Vec<vee_core::packs::LoadedPack> {
+    #[derive(serde::Deserialize)]
+    struct Pins {
+        #[serde(default)]
+        packs: Vec<vee_core::packs::PackReference>,
+    }
+    let (Some(commit), Some(yaml)) = (resolved.commit.as_deref(), resolved.yaml.as_deref()) else {
+        return Vec::new();
+    };
+    serde_yaml::from_str::<Pins>(yaml)
+        .map(|pins| pins.packs)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|reference| {
+            let manifest = base_pack(root, commit, &reference).ok()?;
+            Some(vee_core::packs::LoadedPack {
+                reference,
+                manifest,
+            })
+        })
+        .collect()
+}
+
+fn resolve_ref(root: &Path, user_config: Option<&Path>) -> Resolved {
     if let Some((oid, label)) = CI_BASE.get() {
         return at_ref(root, oid, label);
     }
@@ -289,6 +325,7 @@ pub(crate) fn resolve(root: &Path, user_config: Option<&Path>) -> Resolved {
             working_tree: true,
             commit: None,
             unreadable: None,
+            packs: Vec::new(),
         };
     }
     match user_setting(user_config, root) {
@@ -305,6 +342,7 @@ pub(crate) fn resolve(root: &Path, user_config: Option<&Path>) -> Resolved {
                 working_tree: true,
                 commit: None,
                 unreadable: None,
+                packs: Vec::new(),
             };
         }
         Some(TrustedBaseSetting::Keyword(other)) => {
@@ -453,7 +491,25 @@ pub(crate) fn hold_files(
     };
     let source = &resolved.source;
     let here = |path: &str| std::fs::read_to_string(root.join(path)).ok();
-    for (id, path) in config.trust.reviewer_files.clone() {
+    // A reviewer of a pack the change removed reads from the trusted commit
+    // too, and loses the context files that went with the folder.
+    let removed: Vec<String> = config
+        .trust
+        .removed_packs
+        .keys()
+        .map(|path| format!("{}/", path.trim_end_matches('/')))
+        .collect();
+    let gone = |path: &str| removed.iter().any(|folder| path.starts_with(folder));
+    let mut instruction_files = config.trust.reviewer_files.clone();
+    for (id, reviewer) in &mut config.reviewers {
+        if gone(&reviewer.instructions_file) {
+            instruction_files.insert(id.clone(), reviewer.instructions_file.clone());
+        }
+        reviewer
+            .context_files
+            .retain(|file| !gone(file) || root.join(file).is_file());
+    }
+    for (id, path) in instruction_files {
         let base = match text_at(root, commit, &path) {
             Ok(Some(base)) => {
                 if here(&path).as_deref() != Some(base.as_str()) {

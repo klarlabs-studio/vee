@@ -103,6 +103,15 @@ pub struct LoadedPack {
     pub manifest: PolicyPack,
 }
 
+/// The pinned digest says what the files hold.
+impl PartialEq for LoadedPack {
+    fn eq(&self, other: &Self) -> bool {
+        self.reference == other.reference
+    }
+}
+
+impl Eq for LoadedPack {}
+
 /// Content digest of a pack directory: every regular file, sorted by relative
 /// path, hashed as `path NUL length NUL bytes`. Symlinks are rejected.
 pub fn pack_digest(directory: &Path) -> Result<String, String> {
@@ -219,12 +228,18 @@ fn pack_files(directory: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     .map_err(|error| format!("{}: {error}", directory.display()))
 }
 
-/// The manifest among `files`, whose digest the caller has checked.
+/// The manifest among `files`, whose digest the caller has checked, if it is
+/// one Vee accepts.
 pub fn manifest_of(files: &BTreeMap<String, Vec<u8>>) -> Result<PolicyPack, String> {
     let manifest = files
         .get(PACK_MANIFEST)
         .ok_or_else(|| format!("pack has no {PACK_MANIFEST}"))?;
-    serde_yaml::from_slice(manifest).map_err(|error| format!("{PACK_MANIFEST}: {error}"))
+    let pack: PolicyPack =
+        serde_yaml::from_slice(manifest).map_err(|error| format!("{PACK_MANIFEST}: {error}"))?;
+    validate_pack(&pack, &|file| {
+        file.to_str().is_some_and(|file| files.contains_key(file))
+    })?;
+    Ok(pack)
 }
 
 /// Parse and validate a pack directory's manifest (without digest pinning).
@@ -234,11 +249,11 @@ pub fn read_pack(directory: &Path) -> Result<PolicyPack, String> {
         .map_err(|error| format!("{}: {error}", manifest_path.display()))?;
     let pack: PolicyPack = serde_yaml::from_str(&raw)
         .map_err(|error| format!("{}: {error}", manifest_path.display()))?;
-    validate_pack(directory, &pack)?;
+    validate_pack(&pack, &|file| directory.join(file).is_file())?;
     Ok(pack)
 }
 
-fn validate_pack(directory: &Path, pack: &PolicyPack) -> Result<(), String> {
+fn validate_pack(pack: &PolicyPack, has: &dyn Fn(&Path) -> bool) -> Result<(), String> {
     if pack.schema_version != 1 {
         return Err(format!(
             "pack {}: unsupported schema_version {}",
@@ -260,7 +275,7 @@ fn validate_pack(directory: &Path, pack: &PolicyPack) -> Result<(), String> {
                     pack.name
                 )
             })?;
-            if !directory.join(relative).is_file() {
+            if !has(relative) {
                 return Err(format!(
                     "pack {} reviewer {id}: {file} does not exist in the pack",
                     pack.name
@@ -324,12 +339,26 @@ pub fn apply_packs(config: &mut RepositoryConfig, root: &Path) -> Result<(), Str
     let mut pack_profiles = BTreeMap::new();
     let mut origin = BTreeMap::<String, String>::new();
     for reference in config.packs.clone() {
-        let pack = load_pinned(root, &reference)?;
-        config.loaded_packs.push(pack.clone());
+        // A pack only the trusted ref pins comes from its commit: the change
+        // may have removed the folder. What cannot be had is said by whoever
+        // read it.
+        let held = config.trust.removed_packs.get(&reference.path).cloned();
+        let removed = held.is_some();
+        let pack = match held {
+            Some(Some(pack)) => pack,
+            Some(None) => continue,
+            None => load_pinned(root, &reference)?,
+        };
         let name = pack.manifest.name.clone();
         if !names.insert(name.clone()) {
+            // The change moved it: its own copy counts, and the base's policy
+            // is added afterwards.
+            if removed {
+                continue;
+            }
             return Err(format!("pack {name} is referenced more than once"));
         }
+        config.loaded_packs.push(pack.clone());
         let provider = reference
             .provider
             .clone()
@@ -338,6 +367,7 @@ pub fn apply_packs(config: &mut RepositoryConfig, root: &Path) -> Result<(), Str
         let mut claim = |kind: &str, id: &str| -> Result<(), String> {
             let key = format!("{kind}:{id}");
             match origin.insert(key, name.clone()) {
+                Some(_) if removed => Ok(()),
                 Some(other) => Err(format!(
                     "{kind} {id} is defined by both packs {other} and {name}"
                 )),
@@ -346,6 +376,9 @@ pub fn apply_packs(config: &mut RepositoryConfig, root: &Path) -> Result<(), Str
         };
         for (id, reviewer) in pack.manifest.reviewers {
             claim("reviewer", &id)?;
+            if removed && pack_reviewers.contains_key(&id) {
+                continue;
+            }
             pack_reviewers.insert(
                 id,
                 ReviewerConfig {
@@ -379,11 +412,15 @@ pub fn apply_packs(config: &mut RepositoryConfig, root: &Path) -> Result<(), Str
         }
         for (id, profile) in pack.manifest.verification {
             claim("verification profile", &id)?;
-            pack_verification.insert(id, profile);
+            if !(removed && pack_verification.contains_key(&id)) {
+                pack_verification.insert(id, profile);
+            }
         }
         for (id, profile) in pack.manifest.policy_profiles {
             claim("policy profile", &id)?;
-            pack_profiles.insert(id, profile);
+            if !(removed && pack_profiles.contains_key(&id)) {
+                pack_profiles.insert(id, profile);
+            }
         }
         if let Some(policy) = &pack.manifest.policy {
             config.add_pack_policy(policy);
@@ -433,7 +470,6 @@ fn load_pinned(root: &Path, reference: &PackReference) -> Result<LoadedPack, Str
     // The text whose digest was just checked, not a second reading.
     let manifest =
         manifest_of(&files).map_err(|error| format!("{}: {error}", directory.display()))?;
-    validate_pack(&directory, &manifest)?;
     Ok(LoadedPack {
         reference: reference.clone(),
         manifest,

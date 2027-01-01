@@ -373,6 +373,7 @@ mod tests {
                 source: "refs/heads/main at 1234567",
                 yaml: Some(&base),
                 missing: None,
+                packs: &[],
             }),
         )
         .unwrap()
