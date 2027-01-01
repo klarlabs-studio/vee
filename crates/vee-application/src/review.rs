@@ -3929,6 +3929,36 @@ pub(crate) fn severity_rank(severity: vee_core::Severity) -> u8 {
     }
 }
 
+/// The digest a review of this repository with its configured reviewers would
+/// have now, and those reviewers. Asks the provider programs for their
+/// versions, as a review does, and no model.
+pub(crate) fn current_config_digest(
+    root: &Path,
+    config: &RepositoryConfig,
+    store: &dyn Repositories,
+) -> Result<(String, Vec<String>), String> {
+    let selected = resolve_reviewer_selection(config, None)?;
+    // Before a program is run, as in a review (ADR 0074).
+    let operator_pins = crate::operator_pins::OperatorPins::current()?;
+    crate::operator_pins::check_review_targets(
+        root,
+        config,
+        &selected,
+        &operator_pins,
+        &crate::vertex_token::operator_env_is_set,
+    )?;
+    let versions = crate::gate::capture_provider_versions(config, root, &selected, None);
+    let digest = crate::gate::effective_review_config_digest_with_provider_versions(
+        config,
+        root,
+        &selected,
+        &crate::learning::active_rule_approvals(store)?,
+        &versions,
+    )?;
+    // Bound as a review without a work item binds it.
+    Ok((bind_work_item_digest(&digest, None)?, selected))
+}
+
 pub(crate) fn resolve_reviewer_selection(
     config: &RepositoryConfig,
     requested: Option<&[String]>,

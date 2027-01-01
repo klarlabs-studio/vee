@@ -396,6 +396,21 @@ enum Command {
         #[command(subcommand)]
         command: AcceptanceCommand,
     },
+    /// Say whether exactly this version was reviewed and nothing is left:
+    /// exit 0 clean, 1 findings left, 2 not reviewed. Reads saved reviews,
+    /// asks no model and changes nothing (ADR 0087).
+    Clean {
+        /// The commit asked about.
+        #[arg(default_value = "HEAD")]
+        commit: String,
+        /// What the change is compared with; by default the remote's default
+        /// branch.
+        #[arg(long)]
+        base: Option<String>,
+        /// Output format.
+        #[arg(long, value_enum, default_value = "text")]
+        output: Output,
+    },
     /// Evaluate or inspect deterministic gate decisions for saved reviews.
     Gate {
         #[command(subcommand)]
@@ -3444,6 +3459,21 @@ fn run() -> Result<u8> {
                 }
             }
         },
+        Command::Clean {
+            commit,
+            base,
+            output,
+        } => {
+            let workspace = operations::Workspace::discover(crate::local_stores())?;
+            let report = vee_application::clean::clean(&workspace, &commit, base.as_deref())?;
+            match output {
+                Output::Json => emit_json(&report)?,
+                // Not `print!`, which panics on a closed pipe.
+                Output::Text => std::io::stdout().write_all(report.text().as_bytes())?,
+            }
+            std::io::stdout().flush()?;
+            Ok(report.answer.exit_code())
+        }
         Command::Gate { command } => match command {
             GateCommand::Check {
                 review,

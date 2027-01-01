@@ -135,21 +135,29 @@ fn same_content(one: &ChangeSet, other: &ChangeSet) -> bool {
             .files
             .iter()
             .map(|file| {
-                let mode = match file.mode & 0o170_000 {
-                    kind @ (0o120_000 | 0o160_000) => kind,
-                    _ if file.mode & 0o100 != 0 => 0o100_755,
-                    _ => 0o100_644,
-                };
-                (file.path.clone(), mode, file.content_digest.clone())
+                (
+                    file.path.clone(),
+                    recorded_mode(file.mode),
+                    file.content_digest.clone(),
+                )
             })
             .collect()
     };
     recorded(one) == recorded(other)
 }
 
+/// The mode Git records for a file of this mode.
+pub(crate) fn recorded_mode(mode: u32) -> u32 {
+    match mode & 0o170_000 {
+        kind @ (0o120_000 | 0o160_000) => kind,
+        _ if mode & 0o100 != 0 => 0o100_755,
+        _ => 0o100_644,
+    }
+}
+
 /// A file as the review of `change_set` read it; `None` when it changed since
 /// and was never committed.
-fn content(root: &Path, change_set: &ChangeSet, path: &str) -> Option<String> {
+pub(crate) fn content(root: &Path, change_set: &ChangeSet, path: &str) -> Option<String> {
     let relative = Path::new(path);
     let bytes = vee_git::read_snapshot_file(root, change_set, relative)
         .ok()

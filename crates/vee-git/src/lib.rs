@@ -606,22 +606,27 @@ fn gitlink_oid(root: &Path, treeish: &str, relative: &Path) -> Result<Option<Str
         .args(["ls-tree", "-z", "--full-tree", treeish, "--", path.as_ref()])
         .output()
         .map_err(git_spawn_error)?;
+    // A tree that cannot be listed says nothing about the path.
     if !output.status.success() {
-        return Ok(None);
+        return Err(format!("{treeish} could not be read"));
     }
-    Ok(output
+    let entry = output
         .stdout
         .split(|byte| *byte == 0)
         .filter_map(|record| std::str::from_utf8(record).ok())
         .find_map(|record| {
             let (meta, entry_path) = record.split_once('\t')?;
-            let mut fields = meta.split_whitespace();
-            (fields.next() == Some("160000")
-                && fields.next() == Some("commit")
-                && entry_path == path)
-                .then(|| fields.next().map(str::to_owned))
-                .flatten()
-        }))
+            (entry_path == path).then(|| meta.to_owned())
+        });
+    let Some(entry) = entry else {
+        return Ok(None);
+    };
+    let mut fields = entry.split_whitespace();
+    match (fields.next(), fields.next(), fields.next()) {
+        (Some("160000"), Some("commit"), Some(oid)) => Ok(Some(oid.to_owned())),
+        // It is there, so reading it failed.
+        _ => Err(format!("{treeish}:{path} could not be read")),
+    }
 }
 
 /// The paths of the files directly in `directory` at `treeish`, sorted, or
