@@ -213,6 +213,53 @@ pub(crate) fn with_this_round(
     rounds
 }
 
+/// Functions one summary names; a hint about many says nothing.
+const MAX_HINTS: usize = 3;
+
+/// The summary's advice when new findings of one category keep landing in one
+/// function (#169): given once per function and category, in the review that
+/// brings the count of such reviews to `after`; 0 is off. A second review of
+/// that head says it again, as the comment is rewritten. Only the record's
+/// places count, so nothing about a high or critical finding, and nothing the
+/// pull request says about itself, reaches it. No model is asked.
+pub(crate) fn narrow_claim(rounds: &[ReviewRound], after: u8) -> Option<String> {
+    let after = usize::from(after);
+    if after == 0 {
+        return None;
+    }
+    let hints: Vec<String> = rounds
+        .last()?
+        .places
+        .iter()
+        .filter_map(|place| {
+            let seen: Vec<usize> = rounds
+                .iter()
+                .zip(1..)
+                .filter(|(round, _)| round.places.contains(place))
+                .map(|(_, number)| number)
+                .collect();
+            (seen.len() == after).then(|| hint(place, &seen))
+        })
+        .take(MAX_HINTS)
+        .collect();
+    (!hints.is_empty()).then(|| hints.join("\n\n"))
+}
+
+fn hint(place: &FindingPlace, seen: &[usize]) -> String {
+    let code = crate::posted_text::code_span;
+    let mut numbers: Vec<String> = seen.iter().map(usize::to_string).collect();
+    let last = numbers.pop().unwrap_or_default();
+    format!(
+        "**The code may claim more than it can hold.** {} in {} got new {} findings of \
+         medium or lower severity in reviews {} and {last} of this pull request. Consider \
+         narrowing what it promises instead of adding another special case.",
+        code(&place.function),
+        code(&place.path),
+        code(&place.category),
+        numbers.join(", "),
+    )
+}
+
 /// `text` as a record keeps it: safe to post, on one line, and short. In this
 /// order, because neutralizing decodes character references, and a decoded one
 /// can be a line break.

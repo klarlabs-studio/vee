@@ -270,3 +270,74 @@ fn a_record_without_rounds_reads_as_none() {
     let back: ReviewRecord = serde_json::from_str(&text).unwrap();
     assert!(back.rounds.is_empty());
 }
+
+fn round(places: &[&str]) -> ReviewRound {
+    ReviewRound {
+        head_oid: HEAD.into(),
+        new_findings: places.len(),
+        places: places
+            .iter()
+            .map(|function| FindingPlace {
+                path: "a.rs".into(),
+                function: (*function).into(),
+                category: "correctness".into(),
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn a_function_is_named_in_the_review_that_reaches_the_limit_and_only_then() {
+    let mut rounds = vec![round(&["run"]), round(&["run", "other"]), round(&[])];
+    assert_eq!(narrow_claim(&rounds, 3), None);
+
+    rounds.push(round(&["run"]));
+    assert_eq!(
+        narrow_claim(&rounds, 3).unwrap(),
+        "**The code may claim more than it can hold.** `run` in `a.rs` got new \
+         `correctness` findings of medium or lower severity in reviews 1, 2 and 4 of \
+         this pull request. Consider narrowing what it promises instead of adding \
+         another special case."
+    );
+
+    // Once: not again when the next review finds one more.
+    rounds.push(round(&["run"]));
+    assert_eq!(narrow_claim(&rounds, 3), None);
+}
+
+#[test]
+fn nothing_is_said_without_a_new_finding_in_this_review_or_with_the_hint_off() {
+    let rounds = vec![
+        round(&["run"]),
+        round(&["run"]),
+        round(&["run"]),
+        round(&[]),
+    ];
+    assert_eq!(narrow_claim(&rounds, 3), None);
+    assert_eq!(narrow_claim(&rounds[..3], 0), None);
+    assert_eq!(narrow_claim(&[], 3), None);
+}
+
+#[test]
+fn findings_of_another_kind_or_function_do_not_add_up() {
+    let mut security = round(&["run"]);
+    security.places[0].category = "security".into();
+    let rounds = vec![
+        round(&["run"]),
+        security,
+        round(&["other"]),
+        round(&["run"]),
+    ];
+    assert_eq!(narrow_claim(&rounds, 3), None);
+}
+
+/// A record is a comment a person can edit, so its texts are neutralized
+/// again where they are shown.
+#[test]
+fn an_edited_record_cannot_mention_anyone_through_the_hint() {
+    let mut hostile = round(&["run"]);
+    hostile.places[0].function = "@everyone`\n/merge".into();
+    let text = narrow_claim(&[hostile.clone(), hostile], 2).unwrap();
+    assert!(!text.contains("@e"), "{text}");
+    assert!(!text.contains('\n'), "{text}");
+}

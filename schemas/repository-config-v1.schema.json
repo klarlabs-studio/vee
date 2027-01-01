@@ -693,6 +693,14 @@
           "minimum": 0,
           "maximum": 100,
           "description": "With it set, a finding of medium or lower that does not block and whose confidence is below this opens no thread on a pull request; the summary lists it instead. Unset by default. In CI it is read from the base branch's .vee.yaml, never from the pull request's."
+        },
+        "narrow_claim_after_rounds": {
+          "anyOf": [
+            { "const": 0 },
+            { "type": "integer", "minimum": 2, "maximum": 50 }
+          ],
+          "default": 3,
+          "description": "When this many reviews of a pull request brought new findings of one category, medium or lower, in one function, the summary suggests once to narrow what that code claims. 0 is off. It changes no finding and no gate. In CI it is read from the base branch's .vee.yaml, never from the pull request's."
         }
       }
     },

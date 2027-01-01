@@ -1100,6 +1100,15 @@ thread; the summary lists and counts those instead. High and critical
 findings always open a thread. Vee reads the value from the base commit,
 never from the pull request.
 
+When three reviews of a pull request each brought new findings of one category
+in one function, the summary says once that the code may claim more than it can
+hold, names the function and the reviews, and suggests narrowing what it
+promises instead of adding another special case. Only findings of medium or
+lower severity count. It changes no finding and no gate, and asks no model.
+`hosting.narrow_claim_after_rounds` on the base branch sets the number of
+reviews (2 to 50) or turns it off (0). A function is known by its name and
+file, so two functions of one name in one file count as one.
+
 Write `explain`, `fix`, `dismiss` and `waive` as a reply in the finding's thread, or
 name the finding anywhere: `@vee waive find_0123456789ab 7d accepted for the
 hotfix`.
