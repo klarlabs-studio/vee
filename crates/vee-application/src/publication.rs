@@ -894,7 +894,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: vec![floor],
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let gate: GateDecision = serde_json::from_value(serde_json::json!({
             "schema_version": 1, "decision_id": "d", "snapshot_id": "s",
@@ -1434,7 +1434,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let mut gate = vee_core::evaluate_gate(
             "sha256:snapshot",

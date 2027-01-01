@@ -56,8 +56,9 @@ impl Fixture {
         std::fs::write(
             &provider,
             format!(
-                "#!/bin/sh\ninput=$(cat)\nprintf '%s' \"$input\" >> '{}'\ncase \"$input\" in\n  *FAIL*) exit 1 ;;\n  *HIGHBUG*) {} ;;\n  *MEDBUG*) {} ;;\n  *) printf '%s' '{{\"schema_version\":1,\"findings\":[]}}' ;;\nesac\n",
+                "#!/bin/sh\ninput=$(cat)\nprintf '%s' \"$input\" >> '{}'\ncase \"$input\" in\n  *FAIL*) exit 1 ;;\n  *UNSURE*) {} ;;\n  *HIGHBUG*) {} ;;\n  *MEDBUG*) {} ;;\n  *) printf '%s' '{{\"schema_version\":1,\"findings\":[]}}' ;;\nesac\n",
                 outside.path().join("seen").display(),
+                finding("high").replace("\"confidence\":90", "\"confidence\":70"),
                 finding("high"),
                 finding("medium"),
             ),
@@ -754,4 +755,48 @@ fn the_protected_policy_sets_the_lowest_mode() {
         &[],
     );
     assert_eq!(high.status(), "pass");
+}
+
+/// Why the gate says what it says, as one text.
+fn reasons(fixture: &Fixture) -> String {
+    let output = fixture.run(Some("main"), &[]);
+    let review: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    review["gate"]["reasons"].to_string()
+}
+
+#[test]
+fn the_output_names_the_mode_and_what_another_would_do() {
+    let regular = config(REVIEWER, "mode: regular\n");
+    let said = reasons(&with(&regular, "MEDBUG();", &regular));
+    assert!(said.contains("mode regular: passes"), "{said}");
+    assert!(said.contains("strict would stop on 1 finding"), "{said}");
+    let folders = config(REVIEWER, SRC_STRICT);
+    let said = reasons(&with(&folders, "MEDBUG();", &folders));
+    assert!(said.contains("src/** is strict"), "{said}");
+}
+
+#[test]
+fn a_high_finding_below_the_confidence_is_said_to_be() {
+    let regular = config(REVIEWER, "mode: regular\n");
+    let fixture = with(&regular, "UNSURE();", &regular);
+    assert_eq!(fixture.status(), "pass");
+    let said = reasons(&fixture);
+    assert!(
+        said.contains("1 high or critical finding did not stop the change"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_mode_the_base_does_not_set_is_shown_beside_its_settings() {
+    let changed = config(REVIEWER, "mode: advisory\n");
+    let said = reasons(&with(&config(REVIEWER, ""), "HIGHBUG();", &changed));
+    assert!(said.contains("mode advisory"), "{said}");
+    assert!(said.contains("the base branch sets no mode"), "{said}");
+}
+
+#[test]
+fn without_a_mode_the_output_says_nothing_of_one() {
+    let plain = config(REVIEWER, "");
+    assert!(!reasons(&with(&plain, "MEDBUG();", &plain)).contains("mode"));
 }

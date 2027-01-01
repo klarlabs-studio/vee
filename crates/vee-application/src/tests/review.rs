@@ -205,7 +205,7 @@ fn source_evidence_marks_unchanged_finding_lines_as_unknown() {
         required_verifications: vec![],
         analyzer_block_levels: Default::default(),
         severity_floors: Vec::new(),
-        folder_modes: Default::default(),
+        strictness: Default::default(),
     };
     let decision = vee_core::evaluate_gate(
         "snapshot",
@@ -334,7 +334,7 @@ fn a_finding_next_to_a_changed_line_is_anchored_to_it_and_blocks() {
         required_verifications: vec![],
         analyzer_block_levels: Default::default(),
         severity_floors: Vec::new(),
-        folder_modes: Default::default(),
+        strictness: Default::default(),
     };
     let gate = |findings: &[vee_core::Finding]| {
         vee_core::evaluate_gate(
@@ -449,7 +449,7 @@ fn legacy_review_without_policy_findings_falls_back_to_display_findings() {
         required_verifications: vec![],
         analyzer_block_levels: Default::default(),
         severity_floors: Vec::new(),
-        folder_modes: Default::default(),
+        strictness: Default::default(),
     };
     let finding = vee_core::Finding {
         rating: None,

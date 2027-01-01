@@ -23,7 +23,7 @@ pub struct PathMode {
 /// The folder modes as one change meets them. They only add to what the
 /// repository's policy stops.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-pub struct FolderModes {
+pub struct Strictness {
     modes: Vec<PathMode>,
     /// New name to old name of each moved file.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -31,9 +31,20 @@ pub struct FolderModes {
     /// For a finding without a file: the strictest of any changed file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     anywhere: Option<Mode>,
+    /// The repository-wide mode, to say what it and another would do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    report: Option<ModeReport>,
 }
 
-impl FolderModes {
+/// The mode in use, as the output names it.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ModeReport {
+    pub mode: Mode,
+    /// The base branch sets none: its single settings count beside it.
+    pub base_settings_too: bool,
+}
+
+impl Strictness {
     pub fn of<'a>(
         modes: &[PathMode],
         changed: impl IntoIterator<Item = &'a str>,
@@ -43,6 +54,7 @@ impl FolderModes {
             modes: modes.to_vec(),
             renamed,
             anywhere: None,
+            report: None,
         };
         folders.anywhere = changed
             .into_iter()
@@ -52,7 +64,13 @@ impl FolderModes {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.modes.is_empty()
+        self.modes.is_empty() && self.report.is_none()
+    }
+
+    #[must_use]
+    pub fn reporting(mut self, report: Option<ModeReport>) -> Self {
+        self.report = report;
+        self
     }
 
     /// The strictest folder mode of `path` under its name and its old one;
@@ -126,6 +144,75 @@ impl RepositoryConfig {
             policy.on_unreviewed = mode.on_unreviewed().into();
         }
         Ok(())
+    }
+}
+
+impl Policy {
+    /// What the gate says about its mode: which one, what another would
+    /// have stopped, and what only confidence let through. Nothing without a
+    /// mode.
+    pub(crate) fn mode_notes(
+        &self,
+        status: GateStatus,
+        blocked: usize,
+        findings: &[&Finding],
+    ) -> Vec<String> {
+        let Some(report) = self.strictness.report else {
+            return Vec::new();
+        };
+        let name = |mode: Mode| format!("{mode:?}").to_lowercase();
+        let plural = |count: usize| if count == 1 { "" } else { "s" };
+        let outcome = match status {
+            GateStatus::Pass => "passes",
+            GateStatus::Block => "stops the change",
+            GateStatus::Incomplete => "is incomplete",
+        };
+        let mut head = format!("mode {}: {outcome}", name(report.mode));
+        if report.base_settings_too {
+            head.push_str(" (the base branch sets no mode: its own settings count too)");
+        }
+        for folder in &self.strictness.modes {
+            if folder.mode > report.mode {
+                head.push_str(&format!(
+                    "; {} is {}",
+                    folder.paths.join(", "),
+                    name(folder.mode)
+                ));
+            }
+        }
+        let threshold = Mode::confidence(self.minimum_confidence);
+        for other in [Mode::Regular, Mode::Strict] {
+            let would = findings
+                .iter()
+                .filter(|finding| {
+                    finding.confidence.unwrap_or(0) >= threshold
+                        && self.blocks_at(&other.severities(), finding)
+                })
+                .count();
+            if other != report.mode && (would > blocked || (other < report.mode && blocked > 0)) {
+                head.push_str(&format!(
+                    "; {} would stop on {would} finding{}",
+                    name(other),
+                    plural(would)
+                ));
+            }
+        }
+        let unsure = findings
+            .iter()
+            .filter(|finding| {
+                let confidence = finding.confidence.unwrap_or(0);
+                confidence < threshold
+                    && self.effective_severity(finding).rank() >= Severity::High.rank()
+            })
+            .count();
+        let mut notes = vec![head];
+        if unsure > 0 {
+            notes.push(format!(
+                "{unsure} high or critical finding{} did not stop the change: Vee is less than {threshold}% sure",
+                plural(unsure)
+            ));
+        }
+        notes
     }
 }
 
@@ -288,13 +375,13 @@ mod folder_tests {
             folder("docs/**", Mode::Advisory),
         ];
         let renamed = [("lib/moved.rs".to_owned(), "pay/moved.rs".to_owned())];
-        let folders = FolderModes::of(&modes, ["lib/moved.rs", "docs/a.md"], renamed.into());
+        let folders = Strictness::of(&modes, ["lib/moved.rs", "docs/a.md"], renamed.into());
         assert_eq!(folders.mode_of(Some("pay/x.rs")), Some(Mode::Strict));
         assert_eq!(folders.mode_of(Some("lib/moved.rs")), Some(Mode::Strict));
         assert_eq!(folders.mode_of(Some("lib/other.rs")), None);
         // Without a file: the strictest mode of anything the change touches.
         assert_eq!(folders.mode_of(None), Some(Mode::Strict));
-        let quiet = FolderModes::of(&modes, ["docs/a.md"], Default::default());
+        let quiet = Strictness::of(&modes, ["docs/a.md"], Default::default());
         assert_eq!(quiet.mode_of(None), Some(Mode::Advisory));
     }
 }

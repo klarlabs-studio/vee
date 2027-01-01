@@ -196,7 +196,8 @@ pub fn evaluate_gate(
             required_verifications: config.policy.required_verifications.clone(),
             analyzer_block_levels: sarif::analyzer_block_levels(config),
             severity_floors: config.policy.severity_floors.clone(),
-            folder_modes: folder_modes(repository_root, current, config)?,
+            strictness: folder_modes(repository_root, current, config)?
+                .reporting(mode_report(config)),
         };
         let gate_verification_runs = gate_eligible_verification_runs(
             repository_root,
@@ -269,16 +270,24 @@ pub(crate) fn severity_from_config(value: &str) -> Option<Severity> {
     }
 }
 
+/// The repository-wide mode as the output names it.
+pub(crate) fn mode_report(config: &vee_core::RepositoryConfig) -> Option<vee_core::ModeReport> {
+    config.mode.map(|mode| vee_core::ModeReport {
+        mode,
+        base_settings_too: config.trust.mode_only_in_change,
+    })
+}
+
 /// `modes` as this change meets them: a moved file keeps its old folder's.
 pub(crate) fn folder_modes(
     root: &std::path::Path,
     change_set: &vee_core::ChangeSet,
     config: &vee_core::RepositoryConfig,
-) -> Result<vee_core::FolderModes, String> {
+) -> Result<vee_core::Strictness, String> {
     if config.modes.is_empty() {
         return Ok(Default::default());
     }
-    Ok(vee_core::FolderModes::of(
+    Ok(vee_core::Strictness::of(
         &config.modes,
         change_set.files.iter().map(|file| file.path.as_str()),
         crate::file_change::renamed(root, change_set)?,

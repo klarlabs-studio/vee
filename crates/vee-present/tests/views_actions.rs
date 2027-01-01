@@ -260,7 +260,7 @@ fn passing_review() -> ReviewResult {
         required_verifications: vec![],
         analyzer_block_levels: Default::default(),
         severity_floors: Vec::new(),
-        folder_modes: Default::default(),
+        strictness: Default::default(),
     };
     let gate = vee_core::evaluate_gate(
         "sha256:snap",

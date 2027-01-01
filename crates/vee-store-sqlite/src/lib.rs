@@ -2966,7 +2966,7 @@ mod tests {
             required_verifications: vec!["unit".into()],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let run = VerificationRun {
             schema_version: 1,

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 mod base_gate;
 mod strictness;
-pub use strictness::{FolderModes, Mode, PathMode};
+pub use strictness::{Mode, ModeReport, PathMode, Strictness};
 pub mod lifecycle;
 pub mod packs;
 pub mod paths;
@@ -948,8 +948,8 @@ pub struct Policy {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub severity_floors: Vec<SeverityFloor>,
     /// Stricter modes for some paths. Omitted when empty, as above.
-    #[serde(default, skip_serializing_if = "FolderModes::is_empty")]
-    pub folder_modes: FolderModes,
+    #[serde(default, skip_serializing_if = "Strictness::is_empty")]
+    pub strictness: Strictness,
 }
 
 impl Policy {
@@ -984,7 +984,7 @@ impl Policy {
     }
 
     fn folder_would_block(&self, finding: &Finding, confidence: u8) -> bool {
-        self.folder_modes
+        self.strictness
             .mode_of(finding.path.as_deref())
             .is_some_and(|mode| {
                 self.blocks_at(&mode.severities(), finding)
@@ -1674,6 +1674,17 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
     } else {
         (GateStatus::Pass, Vec::new())
     };
+    // What a reader of a mode's gate needs besides (ADR 0089).
+    let countable: Vec<&Finding> = findings
+        .iter()
+        .filter(|finding| {
+            !finding.advisory
+                && finding.meets_sample_quorum()
+                && finding.unsupported_citation().is_none()
+                && !waived(finding)
+        })
+        .collect();
+    let notes = policy.mode_notes(status, blocked.len(), &countable);
     if status == GateStatus::Block {
         let mut reviewer_reasons = std::collections::BTreeSet::new();
         let mut floor_reasons = std::collections::BTreeSet::new();
@@ -1709,6 +1720,7 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
         reasons.extend(floor_reasons);
         reasons.extend(reviewer_reasons);
     }
+    reasons.extend(notes);
     for waiver in &applied_waivers {
         let finding = findings
             .iter()
@@ -1966,7 +1978,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let reviewer_policies = std::collections::BTreeMap::from([(
             "strict".to_owned(),
@@ -2185,7 +2197,7 @@ mod tests {
             required_verifications: vec!["lint".into()],
             analyzer_block_levels: [("lint".to_owned(), vec![SarifLevel::Error])].into(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let gate = |runs: &[VerificationRun], reports: &[AnalyzerReport]| {
             evaluate_gate(
@@ -2275,7 +2287,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let mut findings = vec![
             finding("low-confidence", Severity::High, Some(79)),
@@ -2320,7 +2332,7 @@ mod tests {
                 floor(&["payments/**"], &[], Severity::High),
                 floor(&[], &["security"], Severity::Critical),
             ],
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let mut in_payments = finding("in-payments", Severity::Low, Some(90));
         in_payments.path = Some("payments/charge.rs".into());
@@ -2364,7 +2376,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: vec![floor(&["**"], &[], Severity::Medium)],
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let critical = finding("critical", Severity::Critical, Some(90));
         assert_eq!(policy.effective_severity(&critical), Severity::Critical);
@@ -2384,7 +2396,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: vec![floor(&[], &["security"], Severity::Critical)],
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let mut high = finding("high-security", Severity::High, Some(90));
         high.category = "security".into();
@@ -2422,7 +2434,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: vec![],
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let recorded = serde_json::to_value(&policy).unwrap();
         assert!(recorded.get("severity_floors").is_none());
@@ -2461,7 +2473,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let agreement = |reported| {
             Some(SampleAgreement {
@@ -2516,7 +2528,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let in_base = |id: &str, severity| {
             let mut finding = finding(id, severity, Some(90));
@@ -2572,7 +2584,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let mut advisory = finding("advisory", Severity::Critical, Some(99));
         advisory.advisory = true;
@@ -2609,7 +2621,7 @@ mod tests {
             required_verifications: vec!["security".into()],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let decision = evaluate_gate(
             "snapshot",
@@ -2643,7 +2655,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let mut unlocated = finding("unlocated", Severity::High, Some(95));
         unlocated.path = None;
@@ -2675,7 +2687,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let mut finding = finding("changed-line", Severity::High, Some(95));
         finding.evidence_ids = vec!["source-evidence".into()];
@@ -2759,7 +2771,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let mut below = finding("below-changed-line", Severity::High, Some(95));
         below.line = Some(13);
@@ -2831,7 +2843,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let reviewer_policies = std::collections::BTreeMap::from([(
             "security".into(),
@@ -2882,7 +2894,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let duplicate = finding("same-finding", Severity::High, Some(99));
         let mut findings = [duplicate.clone(), duplicate];
@@ -2913,7 +2925,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let first = evaluate_gate(
             "snapshot",
@@ -2961,7 +2973,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let mut findings = [Finding {
             rationale: rationale.into(),
@@ -3051,7 +3063,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let mut findings = [finding("finding-a", Severity::High, Some(90))];
         let evidence = observed_test_evidence(&mut findings);
@@ -3171,7 +3183,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let decision = evaluate_gate(
             "snapshot",
@@ -3198,7 +3210,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let mut findings = [finding("high", Severity::High, Some(90))];
         let evidence = observed_test_evidence(&mut findings);
@@ -3228,7 +3240,7 @@ mod tests {
             required_verifications: vec!["unit".into()],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
-            folder_modes: Default::default(),
+            strictness: Default::default(),
         };
         let mut targeted = passed_run_for_test();
         targeted.targets = vec!["./pkg".into()];
@@ -6863,6 +6875,8 @@ pub struct ConfigTrust {
     /// The policy profiles its `.vee.yaml` defines itself: those win over a
     /// pack's there, as in any load.
     pub base_profiles: std::collections::BTreeSet<String>,
+    /// The change sets a mode and the trusted source's configuration none.
+    pub mode_only_in_change: bool,
 }
 
 /// The committed `.vee.yaml` of the trusted source, for
@@ -7150,6 +7164,7 @@ impl RepositoryConfig {
             let mut base_packs = Vec::new();
             let mut removed_packs = std::collections::BTreeMap::new();
             let mut base_profiles = std::collections::BTreeSet::new();
+            let mut mode_only_in_change = false;
             if trusted.yaml.is_some() {
                 base_packs = trusted_config.packs.clone();
                 base_profiles = trusted_config.policy_profiles.keys().cloned().collect();
@@ -7164,6 +7179,7 @@ impl RepositoryConfig {
                         (base.path.clone(), held.cloned())
                     })
                     .collect();
+                mode_only_in_change = trusted_config.mode.is_none() && config.mode.is_some();
                 gate = config.hold_gate_to(&trusted_config);
                 reviewer_files = trusted_config
                     .reviewers
@@ -7180,6 +7196,7 @@ impl RepositoryConfig {
                 base_packs,
                 removed_packs,
                 base_profiles,
+                mode_only_in_change,
                 source: trusted.source.to_owned(),
                 missing: trusted.missing.map(str::to_owned),
                 untrusted,

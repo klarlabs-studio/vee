@@ -971,7 +971,8 @@ pub fn run_review_with_provider_and_selection_context(
         required_verifications: config.policy.required_verifications.clone(),
         analyzer_block_levels: sarif::analyzer_block_levels(config),
         severity_floors: config.policy.severity_floors.clone(),
-        folder_modes: crate::gate::folder_modes(root, &change_set, config)?,
+        strictness: crate::gate::folder_modes(root, &change_set, config)?
+            .reporting(crate::gate::mode_report(config)),
     };
     let required_reviewers_available = config.policy.required_reviewers.iter().all(|required| {
         selected_reviewers
