@@ -90,6 +90,23 @@ pub(crate) fn deleted_files(
     Ok(by_content)
 }
 
+/// New name to old name of every file the change moves with its content.
+pub(crate) fn renamed(
+    root: &Path,
+    change_set: &ChangeSet,
+) -> Result<BTreeMap<String, String>, String> {
+    let deleted = deleted_files(root, change_set)?;
+    Ok(change_set
+        .files
+        .iter()
+        .filter(|file| file.status != "deleted")
+        .filter_map(|file| match deleted.get(&file.content_digest)?.as_slice() {
+            [old] => Some((file.path.clone(), old.clone())),
+            _ => None,
+        })
+        .collect())
+}
+
 /// Write into every file of a request what the change does to it. A file that
 /// is there as context, not as part of the change, says so too.
 pub(crate) fn describe(

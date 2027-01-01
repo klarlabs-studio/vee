@@ -196,6 +196,7 @@ pub fn evaluate_gate(
             required_verifications: config.policy.required_verifications.clone(),
             analyzer_block_levels: sarif::analyzer_block_levels(config),
             severity_floors: config.policy.severity_floors.clone(),
+            folder_modes: folder_modes(repository_root, current, config)?,
         };
         let gate_verification_runs = gate_eligible_verification_runs(
             repository_root,
@@ -266,6 +267,22 @@ pub(crate) fn severity_from_config(value: &str) -> Option<Severity> {
         "info" => Some(Severity::Info),
         _ => None,
     }
+}
+
+/// `modes` as this change meets them: a moved file keeps its old folder's.
+pub(crate) fn folder_modes(
+    root: &std::path::Path,
+    change_set: &vee_core::ChangeSet,
+    config: &vee_core::RepositoryConfig,
+) -> Result<vee_core::FolderModes, String> {
+    if config.modes.is_empty() {
+        return Ok(Default::default());
+    }
+    Ok(vee_core::FolderModes::of(
+        &config.modes,
+        change_set.files.iter().map(|file| file.path.as_str()),
+        crate::file_change::renamed(root, change_set)?,
+    ))
 }
 
 pub(crate) fn configured_reviewer_policies(

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 mod base_gate;
 mod strictness;
-pub use strictness::{Mode, PathMode};
+pub use strictness::{FolderModes, Mode, PathMode};
 pub mod lifecycle;
 pub mod packs;
 pub mod paths;
@@ -947,6 +947,9 @@ pub struct Policy {
     /// decisions replay unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub severity_floors: Vec<SeverityFloor>,
+    /// Stricter modes for some paths. Omitted when empty, as above.
+    #[serde(default, skip_serializing_if = "FolderModes::is_empty")]
+    pub folder_modes: FolderModes,
 }
 
 impl Policy {
@@ -971,12 +974,22 @@ impl Policy {
             && finding.meets_sample_quorum()
             && (self.blocks_at(&self.block_severities, finding)
                 && confidence >= self.minimum_confidence
+                || self.folder_would_block(finding, confidence)
                 || finding.reviewer_ids.iter().any(|reviewer_id| {
                     reviewer_policies.get(reviewer_id).is_some_and(|reviewer| {
                         self.blocks_at(&reviewer.block_severities, finding)
                             && confidence >= reviewer.minimum_confidence
                     })
                 }))
+    }
+
+    fn folder_would_block(&self, finding: &Finding, confidence: u8) -> bool {
+        self.folder_modes
+            .mode_of(finding.path.as_deref())
+            .is_some_and(|mode| {
+                self.blocks_at(&mode.severities(), finding)
+                    && confidence >= Mode::confidence(self.minimum_confidence)
+            })
     }
 
     /// The findings that would block, but rest on code that is not there or
@@ -1953,6 +1966,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            folder_modes: Default::default(),
         };
         let reviewer_policies = std::collections::BTreeMap::from([(
             "strict".to_owned(),
@@ -2171,6 +2185,7 @@ mod tests {
             required_verifications: vec!["lint".into()],
             analyzer_block_levels: [("lint".to_owned(), vec![SarifLevel::Error])].into(),
             severity_floors: Vec::new(),
+            folder_modes: Default::default(),
         };
         let gate = |runs: &[VerificationRun], reports: &[AnalyzerReport]| {
             evaluate_gate(
@@ -2260,6 +2275,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            folder_modes: Default::default(),
         };
         let mut findings = vec![
             finding("low-confidence", Severity::High, Some(79)),
@@ -2304,6 +2320,7 @@ mod tests {
                 floor(&["payments/**"], &[], Severity::High),
                 floor(&[], &["security"], Severity::Critical),
             ],
+            folder_modes: Default::default(),
         };
         let mut in_payments = finding("in-payments", Severity::Low, Some(90));
         in_payments.path = Some("payments/charge.rs".into());
@@ -2347,6 +2364,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: vec![floor(&["**"], &[], Severity::Medium)],
+            folder_modes: Default::default(),
         };
         let critical = finding("critical", Severity::Critical, Some(90));
         assert_eq!(policy.effective_severity(&critical), Severity::Critical);
@@ -2366,6 +2384,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: vec![floor(&[], &["security"], Severity::Critical)],
+            folder_modes: Default::default(),
         };
         let mut high = finding("high-security", Severity::High, Some(90));
         high.category = "security".into();
@@ -2403,6 +2422,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: vec![],
+            folder_modes: Default::default(),
         };
         let recorded = serde_json::to_value(&policy).unwrap();
         assert!(recorded.get("severity_floors").is_none());
@@ -2441,6 +2461,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            folder_modes: Default::default(),
         };
         let agreement = |reported| {
             Some(SampleAgreement {
@@ -2495,6 +2516,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            folder_modes: Default::default(),
         };
         let in_base = |id: &str, severity| {
             let mut finding = finding(id, severity, Some(90));
@@ -2550,6 +2572,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            folder_modes: Default::default(),
         };
         let mut advisory = finding("advisory", Severity::Critical, Some(99));
         advisory.advisory = true;
@@ -2586,6 +2609,7 @@ mod tests {
             required_verifications: vec!["security".into()],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            folder_modes: Default::default(),
         };
         let decision = evaluate_gate(
             "snapshot",
@@ -2619,6 +2643,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            folder_modes: Default::default(),
         };
         let mut unlocated = finding("unlocated", Severity::High, Some(95));
         unlocated.path = None;
@@ -2650,6 +2675,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            folder_modes: Default::default(),
         };
         let mut finding = finding("changed-line", Severity::High, Some(95));
         finding.evidence_ids = vec!["source-evidence".into()];
@@ -2733,6 +2759,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            folder_modes: Default::default(),
         };
         let mut below = finding("below-changed-line", Severity::High, Some(95));
         below.line = Some(13);
@@ -2804,6 +2831,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            folder_modes: Default::default(),
         };
         let reviewer_policies = std::collections::BTreeMap::from([(
             "security".into(),
@@ -2854,6 +2882,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            folder_modes: Default::default(),
         };
         let duplicate = finding("same-finding", Severity::High, Some(99));
         let mut findings = [duplicate.clone(), duplicate];
@@ -2884,6 +2913,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            folder_modes: Default::default(),
         };
         let first = evaluate_gate(
             "snapshot",
@@ -2931,6 +2961,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            folder_modes: Default::default(),
         };
         let mut findings = [Finding {
             rationale: rationale.into(),
@@ -3020,6 +3051,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            folder_modes: Default::default(),
         };
         let mut findings = [finding("finding-a", Severity::High, Some(90))];
         let evidence = observed_test_evidence(&mut findings);
@@ -3139,6 +3171,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            folder_modes: Default::default(),
         };
         let decision = evaluate_gate(
             "snapshot",
@@ -3165,6 +3198,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            folder_modes: Default::default(),
         };
         let mut findings = [finding("high", Severity::High, Some(90))];
         let evidence = observed_test_evidence(&mut findings);
@@ -3194,6 +3228,7 @@ mod tests {
             required_verifications: vec!["unit".into()],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            folder_modes: Default::default(),
         };
         let mut targeted = passed_run_for_test();
         targeted.targets = vec!["./pkg".into()];

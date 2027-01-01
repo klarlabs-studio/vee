@@ -971,6 +971,7 @@ pub fn run_review_with_provider_and_selection_context(
         required_verifications: config.policy.required_verifications.clone(),
         analyzer_block_levels: sarif::analyzer_block_levels(config),
         severity_floors: config.policy.severity_floors.clone(),
+        folder_modes: crate::gate::folder_modes(root, &change_set, config)?,
     };
     let required_reviewers_available = config.policy.required_reviewers.iter().all(|required| {
         selected_reviewers
@@ -2217,7 +2218,14 @@ pub fn run_review_with_provider_and_selection_context(
             )
         })
         .collect();
-    if !unreviewed_paths.is_empty() && config.policy.on_unreviewed == "block" {
+    let folders = crate::gate::folder_modes(root, &change_set, config)?;
+    let stops = config.policy.on_unreviewed == "block"
+        || unreviewed_paths.iter().any(|path| {
+            folders
+                .mode_of(Some(path))
+                .is_some_and(vee_core::Mode::stops_on_unreviewed)
+        });
+    if !unreviewed_paths.is_empty() && stops {
         complete = false;
         known_reasons.push(unreviewed_reason(&unreviewed_paths, &left_out));
     }

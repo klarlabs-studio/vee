@@ -47,6 +47,7 @@ so once it is merged. A base without a mode counts with its own settings.
 3. **A folder can only be stricter than `mode`.** Where several entries match, the strictest wins. A repository that wants
    one looser folder sets the looser `mode` and raises the others. A finding is judged by its file's mode; one without a
    file by the strictest mode of any changed file; a renamed file by the stricter of its two names.
+   A file counts as renamed when its content is unchanged; one that is moved and edited is a new file.
 4. **A policy profile is added on top of a mode** and can only make it stricter. Without a mode, profiles work as before.
 5. **The protected policy can set the lowest mode.** A repository and a run can only be stricter than it. A run's `--mode`
    replaces the repository's `mode`, also downwards, as `--policy-profile` does today; folders still apply.

@@ -20,6 +20,80 @@ pub struct PathMode {
     pub mode: Mode,
 }
 
+/// The folder modes as one change meets them. They only add to what the
+/// repository's policy stops.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub struct FolderModes {
+    modes: Vec<PathMode>,
+    /// New name to old name of each moved file.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    renamed: std::collections::BTreeMap<String, String>,
+    /// For a finding without a file: the strictest of any changed file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    anywhere: Option<Mode>,
+}
+
+impl FolderModes {
+    pub fn of<'a>(
+        modes: &[PathMode],
+        changed: impl IntoIterator<Item = &'a str>,
+        renamed: std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        let mut folders = Self {
+            modes: modes.to_vec(),
+            renamed,
+            anywhere: None,
+        };
+        folders.anywhere = changed
+            .into_iter()
+            .filter_map(|path| folders.mode_of(Some(path)))
+            .max();
+        folders
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.modes.is_empty()
+    }
+
+    /// The strictest folder mode of `path` under its name and its old one;
+    /// `None` where no folder names it.
+    pub fn mode_of(&self, path: Option<&str>) -> Option<Mode> {
+        let Some(path) = path else {
+            return self.anywhere;
+        };
+        let old = self.renamed.get(path).map(String::as_str);
+        self.modes
+            .iter()
+            .filter(|one| {
+                one.paths.iter().any(|glob| {
+                    glob_matches(glob, path) || old.is_some_and(|old| glob_matches(glob, old))
+                })
+            })
+            .map(|one| one.mode)
+            .max()
+    }
+}
+
+impl Mode {
+    /// Whether a changed file no reviewer received stops the change here.
+    pub fn stops_on_unreviewed(self) -> bool {
+        self.on_unreviewed() == "block"
+    }
+
+    pub(crate) fn severities(self) -> Vec<Severity> {
+        match self {
+            Self::Advisory => vec![],
+            Self::Regular => vec![Severity::Critical, Severity::High],
+            Self::Strict => vec![Severity::Critical, Severity::High, Severity::Medium],
+        }
+    }
+
+    /// The highest threshold a mode's severities stop at.
+    pub(crate) fn confidence(policy: u8) -> u8 {
+        policy.min(default_confidence())
+    }
+}
+
 impl RepositoryConfig {
     /// Turn `mode` into the single settings it stands for, adding what `raw`
     /// writes itself where that is stricter. Without a mode nothing changes.
@@ -172,5 +246,31 @@ mod tests {
         assert_eq!(paths, ["a/**", "b/**"]);
         assert!(load("modes:\n  - { paths: [], mode: strict }\n", None).is_err());
         assert!(load("mode: relaxed\n", None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    #[test]
+    fn a_path_has_the_strictest_mode_of_its_folders_and_its_old_name() {
+        let folder = |glob: &str, mode| PathMode {
+            paths: vec![glob.to_owned()],
+            mode,
+        };
+        let modes = [
+            folder("pay/**", Mode::Strict),
+            folder("docs/**", Mode::Advisory),
+        ];
+        let renamed = [("lib/moved.rs".to_owned(), "pay/moved.rs".to_owned())];
+        let folders = FolderModes::of(&modes, ["lib/moved.rs", "docs/a.md"], renamed.into());
+        assert_eq!(folders.mode_of(Some("pay/x.rs")), Some(Mode::Strict));
+        assert_eq!(folders.mode_of(Some("lib/moved.rs")), Some(Mode::Strict));
+        assert_eq!(folders.mode_of(Some("lib/other.rs")), None);
+        // Without a file: the strictest mode of anything the change touches.
+        assert_eq!(folders.mode_of(None), Some(Mode::Strict));
+        let quiet = FolderModes::of(&modes, ["docs/a.md"], Default::default());
+        assert_eq!(quiet.mode_of(None), Some(Mode::Advisory));
     }
 }

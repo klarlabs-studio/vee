@@ -693,3 +693,38 @@ fn a_doubled_separator_still_takes_the_bases_instructions() {
     let sent = fixture.reviewer_was_sent();
     assert!(sent.contains("BASE-PROMPT"), "{said}");
 }
+
+const SRC_STRICT: &str = "mode: regular\nmodes:\n  - { paths: [\"src/**\"], mode: strict }\n";
+const DATA_STRICT: &str = "mode: regular\nmodes:\n  - { paths: [\"data/**\"], mode: strict }\n";
+
+#[test]
+fn a_folders_mode_stops_what_the_repositorys_does_not() {
+    let strict = config(REVIEWER, SRC_STRICT);
+    assert_eq!(with(&strict, "MEDBUG();", &strict).status(), "block");
+    let elsewhere = config(REVIEWER, DATA_STRICT);
+    assert_eq!(with(&elsewhere, "MEDBUG();", &elsewhere).status(), "pass");
+}
+
+#[test]
+fn a_change_cannot_remove_a_folders_mode() {
+    let base = config(REVIEWER, SRC_STRICT);
+    let changed = config(REVIEWER, "mode: regular\n");
+    assert_eq!(with(&base, "MEDBUG();", &changed).status(), "block");
+}
+
+#[test]
+fn an_unread_file_stops_the_change_only_in_a_strict_folder() {
+    let status = |settings: &str| {
+        let base = config(REVIEWER, settings);
+        Fixture::new(
+            &[(".vee.yaml", &base)],
+            "fine();",
+            &[("data/table.bin", NOT_TEXT)],
+        )
+        .status()
+    };
+    assert_eq!(status(DATA_STRICT), "incomplete");
+    // Another folder's strictness does not reach this file.
+    assert_eq!(status(SRC_STRICT), "pass");
+    assert_eq!(status("mode: regular\n"), "pass");
+}

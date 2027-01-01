@@ -33,6 +33,7 @@ fn review(findings: Vec<Finding>, blocking: Vec<String>, complete: bool) -> Revi
         required_verifications: vec![],
         analyzer_block_levels: Default::default(),
         severity_floors: Vec::new(),
+        folder_modes: Default::default(),
     };
     let mut gate = vee_core::evaluate_gate(
         "sha256:snap",
