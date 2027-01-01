@@ -1,0 +1,176 @@
+//! One setting for how strict Vee is (ADR 0089): what follows from a finding,
+//! never how serious it is.
+
+use super::*;
+
+/// How strict: the later, the stricter.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    Advisory,
+    Regular,
+    Strict,
+}
+
+/// A mode for the files under some paths; it can only raise the repository's.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PathMode {
+    pub paths: Vec<String>,
+    pub mode: Mode,
+}
+
+impl RepositoryConfig {
+    /// Turn `mode` into the single settings it stands for, adding what `raw`
+    /// writes itself where that is stricter. Without a mode nothing changes.
+    pub(crate) fn apply_mode(&mut self, raw: &str) -> Result<(), String> {
+        if self.modes.iter().any(|one| one.paths.is_empty()) {
+            return Err("modes entries need at least one path".into());
+        }
+        let Some(mode) = self.mode else {
+            return Ok(());
+        };
+        // Which single settings the file writes itself: the rest are
+        // defaults, and the mode's take their place.
+        let raw: serde_yaml::Value = serde_yaml::from_str(raw).map_err(|e| e.to_string())?;
+        let written = |key: &str| {
+            raw.get("policy")
+                .is_some_and(|policy| policy.get(key).is_some())
+        };
+        let mut blocks: Vec<String> = mode.blocks().iter().map(|&one| one.to_owned()).collect();
+        let policy = &mut self.policy;
+        if written("block_severities") {
+            for severity in &policy.block_severities {
+                if !blocks.contains(severity) {
+                    blocks.push(severity.clone());
+                }
+            }
+        }
+        policy.block_severities = blocks;
+        policy.minimum_confidence = policy.minimum_confidence.min(default_confidence());
+        if !(written("on_unreviewed") && policy.on_unreviewed == "block") {
+            policy.on_unreviewed = mode.on_unreviewed().into();
+        }
+        Ok(())
+    }
+}
+
+impl Mode {
+    /// The severities that stop a change.
+    fn blocks(self) -> &'static [&'static str] {
+        match self {
+            Self::Advisory => &[],
+            Self::Regular => &["critical", "high"],
+            Self::Strict => &["critical", "high", "medium"],
+        }
+    }
+
+    /// What a changed file no reviewer received does.
+    fn on_unreviewed(self) -> &'static str {
+        match self {
+            Self::Strict => "block",
+            Self::Advisory | Self::Regular => "allow",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load(rest: &str, base: Option<&str>) -> Result<RepositoryConfig, String> {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(".vee.yaml");
+        std::fs::write(&path, format!("version: 1\n{rest}")).unwrap();
+        let base = base.map(|base| format!("version: 1\n{base}"));
+        RepositoryConfig::load_with_trust(
+            &path,
+            directory.path(),
+            None,
+            false,
+            base.as_deref().map(|yaml| TrustedSource {
+                source: "refs/heads/main at 1234567",
+                yaml: Some(yaml),
+                missing: None,
+            }),
+        )
+    }
+
+    /// What the gate goes by: blocking severities, threshold, unread files.
+    fn effect(rest: &str, base: Option<&str>) -> (String, u8, String) {
+        let policy = load(rest, base).unwrap().policy;
+        (
+            policy.block_severities.join(" "),
+            policy.minimum_confidence,
+            policy.on_unreviewed,
+        )
+    }
+
+    fn is(blocks: &str, confidence: u8, unreviewed: &str) -> (String, u8, String) {
+        (blocks.to_owned(), confidence, unreviewed.to_owned())
+    }
+
+    #[test]
+    fn without_a_mode_nothing_changes() {
+        assert_eq!(effect("", None), is("critical high", 80, "block"));
+        let config = load("", None).unwrap();
+        let written = serde_json::to_value(&config).unwrap();
+        assert!(written.get("mode").is_none() && written.get("modes").is_none());
+    }
+
+    #[test]
+    fn each_mode_stands_for_its_settings() {
+        assert_eq!(effect("mode: advisory\n", None), is("", 80, "allow"));
+        assert_eq!(
+            effect("mode: regular\n", None),
+            is("critical high", 80, "allow")
+        );
+        assert_eq!(
+            effect("mode: strict\n", None),
+            is("critical high medium", 80, "block")
+        );
+    }
+
+    #[test]
+    fn written_settings_only_add_to_a_mode() {
+        let added = "mode: regular\npolicy:\n  block_severities: [medium]\n  on_unreviewed: block\n  minimum_confidence: 60\n";
+        assert_eq!(effect(added, None), is("critical high medium", 60, "block"));
+        let looser = "mode: strict\npolicy:\n  block_severities: []\n  on_unreviewed: allow\n  minimum_confidence: 95\n";
+        assert_eq!(
+            effect(looser, None),
+            is("critical high medium", 80, "block")
+        );
+    }
+
+    #[test]
+    fn the_stricter_of_base_and_change_counts() {
+        let (advisory, regular, strict) = ("mode: advisory\n", "mode: regular\n", "mode: strict\n");
+        assert_eq!(
+            effect(advisory, Some(strict)),
+            is("critical high medium", 80, "block")
+        );
+        assert_eq!(
+            effect(strict, Some(regular)),
+            is("critical high medium", 80, "block")
+        );
+        // A base without a mode counts with its own settings.
+        assert_eq!(effect(advisory, Some("")), is("critical high", 80, "block"));
+        let config = load(advisory, Some(strict)).unwrap();
+        assert_eq!(config.mode, Some(Mode::Strict));
+        assert!(config.trust.gate.contains(&"mode".to_owned()));
+    }
+
+    #[test]
+    fn folder_modes_of_both_sides_are_kept_and_checked() {
+        let folder = |path: &str| format!("modes:\n  - {{ paths: [\"{path}\"], mode: strict }}\n");
+        let config = load(&folder("a/**"), Some(&folder("b/**"))).unwrap();
+        let paths: Vec<&str> = config
+            .modes
+            .iter()
+            .map(|one| one.paths[0].as_str())
+            .collect();
+        assert_eq!(paths, ["a/**", "b/**"]);
+        assert!(load("modes:\n  - { paths: [], mode: strict }\n", None).is_err());
+        assert!(load("mode: relaxed\n", None).is_err());
+    }
+}

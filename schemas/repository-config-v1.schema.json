@@ -164,6 +164,19 @@
     "hosting": {
       "$ref": "#/$defs/hosting"
     },
+    "mode": { "enum": ["advisory", "regular", "strict"] },
+    "modes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["paths", "mode"],
+        "properties": {
+          "paths": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+          "mode": { "enum": ["advisory", "regular", "strict"] }
+        }
+      }
+    },
     "self_review": {
       "type": "boolean",
       "default": false,

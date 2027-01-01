@@ -3,6 +3,8 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 mod base_gate;
+mod strictness;
+pub use strictness::{Mode, PathMode};
 pub mod lifecycle;
 pub mod packs;
 pub mod paths;
@@ -5050,6 +5052,13 @@ pub struct RepositoryConfig {
     /// MCP servers reviewers may call, by name (ADR 0061).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub mcp_servers: std::collections::BTreeMap<String, McpServerConfig>,
+    /// How strict Vee is: a preset for the policy's blocking settings
+    /// (ADR 0089). Unset, the single settings alone decide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    /// A stricter mode for the files under some paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modes: Vec<PathMode>,
     /// On GitHub, ask the pull request's author to confirm, with a checkbox
     /// in Vee's summary, that they read the findings (ADR 0059).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -7092,10 +7101,13 @@ impl RepositoryConfig {
         let raw = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut config: Self =
             serde_yaml::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
+        config.apply_mode(&raw)?;
         let guarded = trusted.is_some();
         if let Some(trusted) = trusted {
-            let trusted_config: Self = serde_yaml::from_str(trusted.yaml.unwrap_or("version: 1\n"))
-                .map_err(|error| format!("{} .vee.yaml: {error}", trusted.source))?;
+            let mut trusted_config: Self =
+                serde_yaml::from_str(trusted.yaml.unwrap_or("version: 1\n"))
+                    .map_err(|error| format!("{} .vee.yaml: {error}", trusted.source))?;
+            trusted_config.apply_mode(trusted.yaml.unwrap_or("version: 1\n"))?;
             let untrusted = config.take_guarded_from(&trusted_config);
             // Without a configuration there is nothing to hold the gate to.
             let mut gate = Vec::new();
