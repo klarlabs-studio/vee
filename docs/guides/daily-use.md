@@ -107,3 +107,18 @@ for example `git revert <commit>`. Nothing is pushed.
 ## On the pull request
 
 See [the pull request guide](pull-requests.md).
+
+## How strict should it be?
+
+Set `mode` in `.vee.yaml`. Start with `regular`: high and critical findings stop a change, everything else is reported.
+Use `advisory` while you try Vee out, and `strict` where a medium defect or an unread file is already too much. To be
+stricter only where it matters, add the folder:
+
+```yaml
+mode: regular
+modes:
+  - paths: ["payments/**", "auth/**"]
+    mode: strict
+```
+
+A folder can only raise the mode. The [README](../../README.md#how-strict-vee-is) has the details.

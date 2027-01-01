@@ -306,6 +306,39 @@ Search imported findings and archived provider discussions with `vee reviews imp
 
 Record explicit human feedback on an archived provider comment with `vee reviews imported feedback set sha256:<archive-digest> <external-comment-id> --category correctness --label false-positive|confirmed|actionable|not-actionable --reason '...' --reviewer NAME`. Vee verifies that the archive digest matches the stored bytes and that the comment ID exists in that archive. The reviewer assigns a category so repeated labels can be grouped conservatively. Feedback is append-only, records provider/PR/revision provenance, and is stored separately from active findings and gate evidence. Inspect it with `vee reviews imported feedback list [--archive-digest sha256:<digest>]`. JSON records follow [external-review-feedback-v1.schema.json](schemas/external-review-feedback-v1.schema.json); `feedback set` wraps the new record in [external-review-feedback-recorded-v1.schema.json](schemas/external-review-feedback-recorded-v1.schema.json) and `feedback list` returns [external-review-feedback-list-v1.schema.json](schemas/external-review-feedback-list-v1.schema.json). These human labels are available for rule-mining work; they do not turn external discussion into a Vee finding or gate input.
 
+## How strict Vee is
+
+One setting in `.vee.yaml` decides what stops a change ([ADR 0089](docs/adr/0089-one-setting-for-how-strict-vee-is.md)):
+
+```yaml
+mode: regular
+```
+
+| Mode | A finding stops the change | A file nobody reviewed | Choose it for |
+|---|---|---|---|
+| `advisory` | never | is reported | trying Vee out, prototypes |
+| `regular` | critical and high | is reported | everyday work; `vee init` writes it |
+| `strict` | also medium | stops the change | security, payments, releases |
+
+A mode never changes how serious a finding is rated, only what follows from it, and it counts a finding when Vee is at
+least 80% sure of it. The gate says which mode applied, what another one would have stopped on, and which high or critical
+findings only their confidence let through.
+
+A folder can be stricter than the repository, never looser:
+
+```yaml
+mode: regular
+modes:
+  - paths: ["payments/**"]
+    mode: strict
+```
+
+For one looser folder, set the looser `mode` and raise the others. Single settings under `policy` and policy profiles only
+add to a mode. A protected `.vee/policy.yaml` can set the lowest mode, and the mode is read like every gate setting: a
+change cannot relax the one it is judged by. `vee review --mode strict` sets it for one run; a lower one is named in the
+output and never approves a change by itself, and `vee ci` ignores it unless the base branch sets
+`ci_may_lower_mode: true`. Without `mode`, the single settings decide, as before.
+
 ## Impact analysis
 
 Map package dependencies among explicitly selected local checkouts with `vee repos map path/to/repo-a path/to/repo-b --output json`. The mapper reads Cargo package, npm `package.json`, and Go `go.mod` manifests, reports direct dependencies that match another supplied package, and binds each edge to its source manifest digest. Cargo workspace member paths and one-level `*` patterns are expanded, `workspace = true` constraints are resolved and bound to both member and workspace manifest digests, and local path dependencies are matched by canonical package root. Edges retain declared requirements, identify whether matching used a resolved path, package name, or npm alias, and report Cargo semver compatibility plus npm compatibility for supported semver ranges against the selected local package version. npm aliases retain their declared dependency key while resolving the `npm:` target package name. Go local filesystem `replace` directives are followed only when their path resolves to one of the explicitly selected repositories; remote or otherwise unsupported replacement targets are reported as limitations and their dependency edges are omitted so the unreplaced module is not mistaken for the actual target. `go.work` resolution is not followed. For Go, an incompatible requirement major versus the selected module path's `/vN` or `gopkg.in/...vN` suffix is reported; a matching major remains `not_evaluated` because the selected module version is not resolved. Unsupported npm protocols remain unevaluated; Go version selection, lockfiles, and transitive dependencies are not analyzed. Ambiguous matches are omitted and reported. Unsupported repositories and members are listed as limitations rather than treated as dependency-free. JSON follows [repository-map-v2.schema.json](schemas/repository-map-v2.schema.json); v1 remains available for prior consumers and includes an overall deterministic map digest.
