@@ -7010,6 +7010,12 @@ impl RepositoryConfig {
                 .get(profile_id)
                 .cloned()
                 .ok_or_else(|| format!("unknown policy profile {profile_id}"))?;
+            // With a mode a profile is added on top and only makes it
+            // stricter; without one it takes the policy's place.
+            let selected = match self.mode {
+                Some(_) => packs::strictest(&self.policy, &selected),
+                None => selected,
+            };
             self.policy = self
                 .pack_policies
                 .iter()

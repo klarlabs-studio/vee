@@ -1235,6 +1235,9 @@ fn repository_config_yaml(scanners: &[crate::security_presets::SecurityScanner])
     );
     format!(
         "version: 1\n\
+# How strict Vee is: advisory, regular or strict. The single settings under\n\
+# `policy` only add to it.\n\
+mode: regular\n\
 # Reviewers reference provider IDs. `{DEFAULT_PROVIDER_ID}` is defined per machine in the\n\
 # user config (see `vee doctor`), so each developer can use their own AI backend.\n\
 reviewers:\n  {DEFAULT_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {REVIEWER_INSTRUCTIONS_PATH}\n  # Copy-paste slips, callers not updated, comments that contradict the code. Three runs must all\n  # agree; skipped when this machine or `vee review --effort` asks for low effort. Opt in with `enabled: true`.\n  {CONSISTENCY_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {CONSISTENCY_INSTRUCTIONS_PATH}\n    samples: 3\n    sample_quorum: 3\n    min_effort: medium\n    enabled: false\n  # Design and maintainability findings, shown but never blocking. Opt in with `enabled: true`.\n  {ARCHITECTURE_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {ARCHITECTURE_INSTRUCTIONS_PATH}\n    advisory: true\n    enabled: false\n  # Whether the change does what its work item asks, and nothing more; runs with `vee review --work-item`. Opt in with `enabled: true`.\n  {TASK_ALIGNMENT_REVIEWER_ID}:\n    provider: {DEFAULT_PROVIDER_ID}\n    instructions_file: {TASK_ALIGNMENT_INSTRUCTIONS_PATH}\n    advisory: true\n    enabled: false\n\
@@ -2074,6 +2077,13 @@ fn ollama_client() -> Result<reqwest::blocking::Client, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_new_repository_is_regular() {
+        let config: vee_core::RepositoryConfig =
+            serde_yaml::from_str(&super::repository_config_yaml(&[])).unwrap();
+        assert_eq!(config.mode, Some(vee_core::Mode::Regular));
+    }
+
     #[test]
     fn each_goal_is_the_effort_measured_for_it() {
         use vee_core::EffortSetting;

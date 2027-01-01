@@ -12,6 +12,25 @@ pub enum Mode {
     Strict,
 }
 
+/// Turn `mode` into `policy`'s blocking settings, keeping what `written`
+/// states where that is stricter.
+fn resolve(policy: &mut PolicyConfig, mode: Mode, written: Option<&serde_yaml::Value>) {
+    let written = |key: &str| written.is_some_and(|policy| policy.get(key).is_some());
+    let mut blocks: Vec<String> = mode.blocks().iter().map(|&one| one.to_owned()).collect();
+    if written("block_severities") {
+        for severity in &policy.block_severities {
+            if !blocks.contains(severity) {
+                blocks.push(severity.clone());
+            }
+        }
+    }
+    policy.block_severities = blocks;
+    policy.minimum_confidence = policy.minimum_confidence.min(default_confidence());
+    if !(written("on_unreviewed") && policy.on_unreviewed == "block") {
+        policy.on_unreviewed = mode.on_unreviewed().into();
+    }
+}
+
 /// How the gate's note of a lowered run begins: such a run never approves.
 pub const LOWERED: &str = "mode lowered from ";
 
@@ -131,25 +150,13 @@ impl RepositoryConfig {
             return Ok(());
         };
         // Which single settings the file writes itself: the rest are
-        // defaults, and the mode's take their place.
+        // defaults, and the mode's take their place. A profile is resolved
+        // the same way, to be added on top when it is selected.
         let raw: serde_yaml::Value = serde_yaml::from_str(raw).map_err(|e| e.to_string())?;
-        let written = |key: &str| {
-            raw.get("policy")
-                .is_some_and(|policy| policy.get(key).is_some())
-        };
-        let mut blocks: Vec<String> = mode.blocks().iter().map(|&one| one.to_owned()).collect();
-        let policy = &mut self.policy;
-        if written("block_severities") {
-            for severity in &policy.block_severities {
-                if !blocks.contains(severity) {
-                    blocks.push(severity.clone());
-                }
-            }
-        }
-        policy.block_severities = blocks;
-        policy.minimum_confidence = policy.minimum_confidence.min(default_confidence());
-        if !(written("on_unreviewed") && policy.on_unreviewed == "block") {
-            policy.on_unreviewed = mode.on_unreviewed().into();
+        resolve(&mut self.policy, mode, raw.get("policy"));
+        for (name, profile) in &mut self.policy_profiles {
+            let written = raw.get("policy_profiles").and_then(|all| all.get(name));
+            resolve(profile, mode, written);
         }
         Ok(())
     }
@@ -410,5 +417,47 @@ mod folder_tests {
         assert_eq!(folders.mode_of(None), Some(Mode::Strict));
         let quiet = Strictness::of(&modes, ["docs/a.md"], Default::default());
         assert_eq!(quiet.mode_of(None), Some(Mode::Advisory));
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    /// The policy after selecting the profile `p`.
+    fn selected(mode: &str, profile: &str) -> (String, String) {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(".vee.yaml");
+        std::fs::write(
+            &path,
+            format!("version: 1\n{mode}policy_profiles:\n  p:\n{profile}"),
+        )
+        .unwrap();
+        let mut config = RepositoryConfig::load(&path).unwrap();
+        config.select_policy_profile(Some("p")).unwrap();
+        (
+            config.policy.block_severities.join(" "),
+            config.policy.on_unreviewed,
+        )
+    }
+
+    fn is(blocks: &str, unreviewed: &str) -> (String, String) {
+        (blocks.to_owned(), unreviewed.to_owned())
+    }
+
+    #[test]
+    fn a_profile_is_added_on_top_of_a_mode() {
+        let medium = "    block_severities: [medium]\n";
+        assert_eq!(
+            selected("mode: regular\n", medium),
+            is("critical high medium", "allow")
+        );
+        let loose = "    block_severities: []\n    on_unreviewed: allow\n";
+        assert_eq!(
+            selected("mode: strict\n", loose),
+            is("critical high medium", "block")
+        );
+        // Without a mode a profile takes the policy's place, as before.
+        assert_eq!(selected("", medium), is("medium", "block"));
     }
 }

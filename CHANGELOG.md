@@ -6,6 +6,16 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### One setting for how strict Vee is
+
+- `mode: advisory`, `regular` or `strict` in `.vee.yaml`, stricter ones per folder with `modes`, and `--mode` for one run
+  ([ADR 0089](docs/adr/0089-one-setting-for-how-strict-vee-is.md)). `advisory` stops on no finding, `regular` on high and
+  critical ones, `strict` also on medium ones and on a file nobody reviewed. Single settings only add to a mode. A
+  configuration without one behaves as before; `vee setup` writes `mode: regular`.
+- The gate says which mode applied, what another would have stopped on, and which high or critical findings only their
+  confidence let through. A pass that only a mode below `regular`, or a lowering `--mode`, gives is never approved without
+  a person, and `vee ci` ignores a lowering `--mode` unless the base branch sets `ci_may_lower_mode`.
+
 ### Added
 
 - `vee clean` says whether exactly this version was reviewed and nothing is left (exit 0, 1 or 2), from the saved reviews
