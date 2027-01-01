@@ -1,6 +1,6 @@
 # ADR 0087: Review until clean
 
-- Status: proposed
+- Status: Accepted by the owner, 2027-01-01 (first slice built)
 - Date: 2027-01-01
 - Issue: [#231](https://github.com/klarlabs-studio/vee/issues/231)
 - Builds on: [ADR 0036](0036-carry-findings-on-unchanged-hunks.md), [ADR 0079](0079-ask-about-carried-findings.md), [ADR 0083](0083-reuse-a-local-review-of-the-same-content.md), ADR 0086 (rounds of one change)
@@ -157,11 +157,24 @@ Then, each on its own: the stop rules and exit 3; the hooks; pull requests
   second author with its own model cost. The agent that wrote the change has
   the context; the steward can use the same answer later.
 
-## Open for the owner
+## Decided by the owner, 2027-01-01
 
-1. **Do low findings keep a change from being clean?** The proposal says no:
-   they would add rounds, which #169 is meant to reduce.
-2. **High and critical: only fixed, until signed settlements exist?** The
-   proposal says yes. The price is that a wrong high finding stops the loop
-   and needs a person.
-3. **Five rounds** as the default limit.
+1. Low findings do not keep a change from being clean.
+2. A high or critical finding is closed only by a fix, until signed
+   settlements exist.
+3. Five rounds at most.
+
+The automatic loop waits until severity is decided well enough (ADR 0085).
+
+## What the first slice does
+
+- The base is `--base`, else the remote's default branch.
+- A review counts when its configuration digest is the one a review would
+  have now, and `.vee.yaml` and the instruction files are as on the base. A
+  change to them cannot be answered as clean yet. With automatic effort
+  routing, a routed review does not count.
+- A file a review left unreviewed is not covered by it; its others are.
+- Findings come from saved reviews of this branch's commits or of the same
+  patch. One is closed when the line it named is no longer in the file;
+  without a line or a readable old content it stays.
+- Waivers and lifecycle status are not read.

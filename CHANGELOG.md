@@ -6,6 +6,11 @@ change configuration and output contracts.
 
 ## Unreleased
 
+### Added
+
+- `vee clean` says whether exactly this version was reviewed and nothing is left (exit 0, 1 or 2), from the saved reviews
+  ([#231](https://github.com/klarlabs-studio/vee/issues/231), [ADR 0087](docs/adr/0087-review-until-clean.md)).
+
 ### Moving to this version
 
 - **Most old dismissals come back once.** A dismissal or waiver now counts only for the finding it was made about. For one given before this version, Vee can read what was decided only from its own thread, and only if that thread was not changed since. Vee changes a thread whenever it stops showing a finding or shows another one there, so most old dismissals on open pull requests cannot be read, and their findings are reported again. Dismiss them once more where the reason still holds.

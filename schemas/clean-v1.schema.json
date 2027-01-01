@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vee.klarlabs.de/schemas/clean-v1.schema.json",
+  "title": "Vee clean v1", "type": "object", "additionalProperties": false,
+  "required": ["schema_version", "answer", "next", "commit", "base", "files", "not_reviewed", "open", "listed", "settled"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "answer": { "enum": ["clean", "open", "not_reviewed"] }, "next": { "enum": ["done", "fix", "review"] },
+    "commit": { "type": "string" }, "base": { "type": "string" }, "files": { "type": "integer", "minimum": 0 },
+    "not_reviewed": { "type": "array", "items": { "type": "object", "required": ["path", "reason"], "additionalProperties": false,
+      "properties": { "path": { "type": "string" }, "reason": { "enum": ["no_review", "other_settings", "incomplete"] } } } },
+    "open": { "$ref": "#/$defs/findings" }, "listed": { "$ref": "#/$defs/findings" }, "settled": { "$ref": "#/$defs/findings" }
+  },
+  "$defs": {
+    "findings": { "type": "array", "items": {
+      "type": "object", "required": ["id", "snapshot_id", "category", "severity", "path", "line", "rationale"],
+      "properties": {
+        "id": { "type": "string" }, "snapshot_id": { "type": "string" }, "category": { "type": "string" },
+        "severity": { "enum": ["critical", "high", "medium", "low", "info"] },
+        "path": { "type": ["string", "null"] }, "line": { "type": ["integer", "null"] }, "rationale": { "type": "string" },
+        "label": { "enum": ["false_positive", "not_worth_changing"] }, "reason": { "type": "string" }, "reviewer": { "type": "string" }, "source": { "enum": ["person", "agent"] }
+      }
+    } }
+  }
+}

@@ -205,6 +205,17 @@ pub fn branch_commits(
         .collect())
 }
 
+/// The commits of `to` that `from` does not reach.
+pub fn commits_between(root: &Path, from: &str, to: &str) -> Result<BTreeSet<String>, String> {
+    validate_revision(from)?;
+    validate_revision(to)?;
+    let output = git(root, &["rev-list", to, "--not", from])?;
+    Ok(String::from_utf8_lossy(&output)
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
+
 /// Whether `reference` is a local branch of the name a remote gives its
 /// default branch; `main` or `master` when no remote names one.
 pub fn is_default_branch(root: &Path, reference: &str) -> bool {
