@@ -176,6 +176,19 @@ struct Tracked {
     in_base: bool,
 }
 
+impl Tracked {
+    fn new(review: &ReviewResult, finding: &Finding, in_base: bool) -> Self {
+        Self {
+            finding: finding.clone(),
+            snapshot_id: review.snapshot_id.clone(),
+            severity: finding.severity,
+            blocking: review.gate.blocking_findings.contains(&finding.id),
+            advisory: finding.advisory,
+            in_base,
+        }
+    }
+}
+
 fn fingerprints(finding: &Finding) -> impl Iterator<Item = &String> {
     std::iter::once(&finding.fingerprint).chain(&finding.restated_fingerprints)
 }
@@ -202,16 +215,10 @@ fn track(
         );
         let mut claims: Vec<Finding> = members.cloned().collect();
         crate::held_back::verify_in_base_claims(root, change, &mut claims);
-        let mut found = Tracked {
-            finding: finding.clone(),
-            snapshot_id: review.snapshot_id.clone(),
-            severity: finding.severity,
-            blocking: review.gate.blocking_findings.contains(&finding.id),
-            advisory: finding.advisory,
-            in_base: claims
-                .iter()
-                .all(|claim| matches!(claim.known, Some(KnownFinding::InBase { .. }))),
-        };
+        let in_base = claims
+            .iter()
+            .all(|claim| matches!(claim.known, Some(KnownFinding::InBase { .. })));
+        let mut found = Tracked::new(review, finding, in_base);
         for earlier in fingerprints(finding).filter_map(|one| tracked.remove(one)) {
             if earlier.severity.rank() > found.severity.rank() {
                 found.severity = earlier.severity;
@@ -279,10 +286,8 @@ fn could_be_about(
     else {
         return true;
     };
-    let paths = |files: &[SnapshotFile]| -> BTreeSet<String> {
-        files.iter().map(|file| file.path.clone()).collect()
-    };
-    paths(&files) == paths(&change.files) || led_to(root, head.as_deref(), base, commit)
+    let shared = |one: &SnapshotFile| change.files.iter().any(|file| file.path == one.path);
+    files.iter().any(shared) || led_to(root, head.as_deref(), base, commit)
 }
 
 /// Whether `head` is `commit` or a version the change has built on: not one
@@ -511,15 +516,19 @@ pub fn clean(workspace: &Workspace, commit: &str, base: Option<&str>) -> anyhow:
         }
     }
 
-    // A model's silence about a new version is no fix: a high or critical
-    // finding of a version the commit builds on stays while its line does.
-    for review in reviews
-        .iter()
-        .filter(|review| led_to(root, review.change_set.head_oid.as_deref(), &base, &commit))
-    {
+    // A model's silence about a new version is no fix. A high or critical
+    // finding stays while the line it cites stands in a file of this change,
+    // whichever commit or branch was read; without a line, only a review of a
+    // version this commit builds on says anything.
+    for review in &reviews {
         let reports = review.policy_findings.iter().flatten();
         for finding in review.findings.iter().chain(reports) {
+            let asked = match finding.path.as_deref().zip(finding.line) {
+                Some((path, _)) => change.files.iter().any(|file| file.path == path),
+                None => led_to(root, review.change_set.head_oid.as_deref(), &base, &commit),
+            };
             if finding.severity.rank() < Severity::High.rank()
+                || !asked
                 || fingerprints(finding).any(|one| tracked.contains_key(one))
             {
                 continue;
@@ -527,14 +536,7 @@ pub fn clean(workspace: &Workspace, commit: &str, base: Option<&str>) -> anyhow:
             match line_stands(root, &commit, review, finding) {
                 Ok(false) => {}
                 Ok(true) => {
-                    let found = Tracked {
-                        finding: finding.clone(),
-                        snapshot_id: review.snapshot_id.clone(),
-                        severity: finding.severity,
-                        blocking: review.gate.blocking_findings.contains(&finding.id),
-                        advisory: finding.advisory,
-                        in_base: false,
-                    };
+                    let found = Tracked::new(review, finding, false);
                     tracked.insert(finding.fingerprint.clone(), found);
                 }
                 Err(_) => missing = Missing::Unreadable,
@@ -663,6 +665,13 @@ impl Clean {
         let listed = self.listed.iter().map(|finding| ("listed", finding));
         for (what, finding) in left.chain(listed) {
             text.push_str(&format!("  {what}: {}\n", line(finding)));
+        }
+        let cites =
+            |one: &CleanFinding| one.line.is_some() && one.severity.rank() >= Severity::High.rank();
+        if self.open.iter().any(cites) {
+            text.push_str(
+                "A high or critical finding is closed only by changing the cited line.\n",
+            );
         }
         for settled in &self.settled {
             text.push_str(&format!(

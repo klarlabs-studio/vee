@@ -612,3 +612,59 @@ fn a_review_of_other_files_is_not_read() {
     fixture.review(&[]);
     fixture.expect(0);
 }
+
+/// Agents amend and rebase all the time: neither makes a silent review a fix.
+#[test]
+fn rewriting_history_does_not_close_a_high_finding() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    fixture.commit("HIGHBUG();");
+    fixture.review(&[]);
+    std::fs::write(fixture.outside.path().join("quiet"), "").unwrap();
+    let silent_and_open = || {
+        fixture.review(&["--full"]);
+        assert_eq!(fixture.expect(1)["open"][0]["severity"], "high");
+        let text = vee(root)
+            .args(["clean", "--base", "main"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&text.stdout);
+        assert!(
+            said.contains("closed only by changing the cited line"),
+            "{said}"
+        );
+    };
+    std::fs::write(root.join("other.txt"), "two\n").unwrap();
+    git(root, &["commit", "-qa", "--amend", "--no-edit"]);
+    silent_and_open();
+
+    git(root, &["checkout", "-q", "main"]);
+    std::fs::write(root.join("reviewer.md"), "Review the change well.\n").unwrap();
+    git(root, &["commit", "-qam", "main moves"]);
+    git(root, &["checkout", "-q", "feature"]);
+    git(root, &["rebase", "-q", "main"]);
+    silent_and_open();
+
+    // The cited line changed: the finding is closed.
+    std::fs::write(root.join("src/lib.rs"), "pub fn run() {\n    fixed();\n}\n").unwrap();
+    git(root, &["commit", "-qa", "--amend", "--no-edit"]);
+    fixture.review(&["--full"]);
+    fixture.expect(0);
+}
+
+/// A finding in a file the change does not touch is not this change's.
+#[test]
+fn a_high_finding_in_a_file_outside_the_change_is_left_alone() {
+    let fixture = Fixture::new();
+    let root = fixture.root();
+    fixture.commit("HIGHBUG();");
+    fixture.review(&[]);
+    // Merged as it is; the next change touches another file only.
+    git(root, &["checkout", "-q", "main"]);
+    git(root, &["merge", "-q", "--ff-only", "feature"]);
+    git(root, &["checkout", "-q", "-b", "next"]);
+    std::fs::write(root.join("other.txt"), "two\n").unwrap();
+    git(root, &["commit", "-qam", "next"]);
+    fixture.review(&[]);
+    fixture.expect(0);
+}

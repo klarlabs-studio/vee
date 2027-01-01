@@ -57,11 +57,13 @@ Three rules, in plain words:
   reviews cover the same content, none cancels another, so running again until
   a model says nothing clears nothing. It can be **settled** with a reason, as
   below.
-- **A high or critical finding of an earlier commit stays while the line it
-  cites does.** A model's silence about a new version is no fix. The finding
-  is closed when that line is no longer in the file at the commit asked about.
-  One that names no line stays until it is settled, which no local label does.
-  A file that cannot be read means not reviewed.
+- **A high or critical finding stays while the line it cites does.** A model's
+  silence about a new version is no fix. It counts when its file is part of
+  the change asked about and that line still stands in the file at that
+  commit, whichever commit or branch the review read, so amending, rebasing
+  and squashing close nothing. One that names no line counts when its review
+  read a version the commit builds on, and stays until it is settled, which no
+  local label does. A file that cannot be read means not reviewed.
 - **Medium and low findings of earlier versions are closed by silence:** a
   complete review of exactly the new content that does not report them.
 
@@ -79,8 +81,8 @@ changes. Every answer lists what was settled, why, and whether by a person or
 an agent.
 
 **A high or critical finding is never settled by these labels.** It is closed
-only by a fix: for an earlier commit of the change, the line it cites is gone
-from the file; for the content asked about, the content has to change and a
+only by a fix: for an earlier version, the line it cites is gone from the
+file; for the content asked about, the content has to change and a
 complete review of it no longer reports it. Vee cannot tell whether a person or an agent typed a command:
 the source is what the caller declares. So the rule does not depend on it. A
 person who disagrees decides outside this loop: in the pull request's thread,
@@ -139,6 +141,12 @@ Then, each on its own: the stop rules and exit 3; the hooks; pull requests
 
 ## Limits
 
+- The same line is taken for the same defect: a high finding from another
+  branch or an older change stays open where that line stands, and a wrong one
+  blocks every change of the file: it is closed only by changing the cited
+  line, and no local label clears it. Signed settlements come before anything
+  blocks on this answer. A short line such as
+  a closing brace may stand for good.
 - What the gate blocked without a reviewer's finding, such as an analyzer's
   result, is open for the content it was blocked on; no label settles it.
 - Findings merged in one review and reported singly in another can appear as
@@ -183,8 +191,7 @@ The automatic loop waits until severity is decided well enough (ADR 0085).
   asked about. Reusing reviews, findings and fixes across versions produced
   wrong answers in one place after another, so a changed patch costs a new
   review; only the guard for high and critical findings looks further back.
-  It follows ancestors of the commit, so an amended or rebased history leaves
-  the guard behind. A push review covers only what the remote lacks: ask for
+  A push review covers only what the remote lacks: ask for
   one with `--base`.
 - A review counts when it is complete and its configuration digest is the one
   a review would have now, with the effort this machine's setting routed it
