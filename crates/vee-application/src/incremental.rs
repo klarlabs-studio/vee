@@ -1000,14 +1000,21 @@ pub(crate) fn compare_bases(root: &Path, change_set: &ChangeSet, summary: &mut C
 
 /// The record as a hidden marker, or `None` when it is too large for a comment.
 ///
-/// When it is, the oldest rounds go first, as they are only counted. When the
-/// hunks still make it too large, they are left out: the next review then
-/// carries whole files only.
+/// When it is, the oldest rounds go first, as they are only counted, and then
+/// the newest one's places; that round stays, as it says how many there were.
+/// When the hunks still make it too large, they are left out: the next review
+/// then carries whole files only.
 pub fn encode(record: &ReviewRecord) -> Option<String> {
     encode_exactly(record).or_else(|| {
         let mut smaller = record.clone();
-        while !smaller.rounds.is_empty() {
+        while smaller.rounds.len() > 1 {
             smaller.rounds.remove(0);
+            if let Some(encoded) = encode_exactly(&smaller) {
+                return Some(encoded);
+            }
+        }
+        if let Some(newest) = smaller.rounds.last_mut() {
+            newest.places.clear();
             if let Some(encoded) = encode_exactly(&smaller) {
                 return Some(encoded);
             }

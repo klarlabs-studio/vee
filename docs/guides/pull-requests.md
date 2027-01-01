@@ -1107,7 +1107,8 @@ promises instead of adding another special case. Only findings of medium or
 lower severity count. It changes no finding and no gate, and asks no model.
 `hosting.narrow_claim_after_rounds` on the base branch sets the number of
 reviews (2 to 50) or turns it off (0). A function is known by its name and
-file, so two functions of one name in one file count as one.
+file, so two functions of one name in one file count as one. A pull request
+so long that its record had to drop rounds gets no hint.
 
 Write `explain`, `fix`, `dismiss` and `waive` as a reply in the finding's thread, or
 name the finding anywhere: `@vee waive find_0123456789ab 7d accepted for the

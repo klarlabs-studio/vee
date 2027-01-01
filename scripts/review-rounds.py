@@ -24,8 +24,9 @@ SEVERE = ("high", "critical")
 
 
 def reviewed_at(review):
-    """The review ID ends in its time in nanoseconds since 1970."""
-    return int(review["review_id"].rsplit("_", 1)[1]) / 1e9
+    """The review ID ends in its time in nanoseconds since 1970, too many for
+    a float to keep apart."""
+    return int(review["review_id"].rsplit("_", 1)[1])
 
 
 def changes(directory, series):
@@ -40,7 +41,10 @@ def changes(directory, series):
             review = json.loads(path.read_text(encoding="utf-8"))
             if not review["analysis_complete"]:
                 raise ValueError("incomplete")
-            entry = (reviewed_at(review), review["change_set"]["digest"], review["findings"])
+            findings = review["findings"]
+            if not all("fingerprint" in one and "severity" in one for one in findings):
+                raise ValueError("a finding that cannot be counted")
+            entry = (reviewed_at(review), review["change_set"]["digest"], findings)
         except (OSError, ValueError, KeyError, TypeError, IndexError):
             skipped += 1
             continue
@@ -91,9 +95,10 @@ def main(arguments=None):
     groups = {"all": every}
     if options.split:
         day = datetime.datetime.combine(options.split, datetime.time(), datetime.timezone.utc)
+        start = int(day.timestamp()) * 10**9
         groups = {
-            "before": [one for one in every if one[0][0] < day.timestamp()],
-            "after": [one for one in every if one[0][0] >= day.timestamp()],
+            "before": [one for one in every if one[0][0] < start],
+            "after": [one for one in every if one[0][0] >= start],
         }
     result = {name: measure(group) for name, group in groups.items()}
     result["files left out"] = skipped

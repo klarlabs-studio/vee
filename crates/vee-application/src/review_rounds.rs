@@ -33,6 +33,10 @@ pub struct SinceLastReview {
 /// One reviewed head of the pull request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewRound {
+    /// Which review of the pull request this was, from 1; kept when older
+    /// rounds are dropped. 0 in a record from before rounds had numbers.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub number: u32,
     pub head_oid: String,
     /// All findings that were new in this review.
     pub new_findings: usize,
@@ -40,6 +44,10 @@ pub struct ReviewRound {
     /// text nor their source is kept.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub places: Vec<FindingPlace>,
+}
+
+fn is_zero(number: &u32) -> bool {
+    *number == 0
 }
 
 /// The file, function and category of a finding, neutralized: the names come
@@ -203,7 +211,15 @@ pub(crate) fn with_this_round(
             });
         }
     }
+    // Rounds from before they had numbers get theirs while none is dropped.
+    for (round, number) in rounds.iter_mut().zip(1..) {
+        if round.number == 0 {
+            round.number = number;
+        }
+    }
+    let number = rounds.last().map_or(0, |round| round.number) + 1;
     rounds.push(ReviewRound {
+        number,
         head_oid: head_oid.to_owned(),
         new_findings: new.len(),
         places: places.into_iter().take(MAX_PLACES).collect(),
@@ -224,7 +240,8 @@ const MAX_HINTS: usize = 3;
 /// pull request says about itself, reaches it. No model is asked.
 pub(crate) fn narrow_claim(rounds: &[ReviewRound], after: u8) -> Option<String> {
     let after = usize::from(after);
-    if after == 0 {
+    // Without its first rounds a record cannot know whether it gave the hint.
+    if after == 0 || rounds.first().is_some_and(|round| round.number > 1) {
         return None;
     }
     let hints: Vec<String> = rounds

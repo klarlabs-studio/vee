@@ -1,6 +1,6 @@
 # ADR 0086: Say when findings keep landing in one function
 
-- Status: proposed
+- Status: Accepted by the owner, 2027-01-01, on by default at three
 - Date: 2027-01-01
 - Issue: #169
 - Builds on: [ADR 0082](0082-what-changed-between-two-reviews.md)
@@ -30,6 +30,9 @@ request (3 by default, 0 off, read from the base branch).
 
 ## Limits
 
+- A record drops its oldest rounds when it holds more than 50 or grows too
+  large for a comment. Each round keeps its number, and once rounds are
+  missing there is no hint: it could not know whether it was given before.
 - A function is its name and file: two of one name in one file count as one.
 - A finding whose wording or line changed is counted as new (ADR 0082), so one
   that is never fixed can reach the number.

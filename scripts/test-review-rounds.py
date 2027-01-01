@@ -95,6 +95,36 @@ class ReviewRounds(unittest.TestCase):
             json.loads(text), {"all": {"changes": 0}, "files left out": 3}
         )
 
+    def test_leaves_out_a_review_with_a_finding_it_cannot_count(self):
+        text = run(
+            {
+                "a-r1.json": review(START, "a", [{"severity": "low"}]),
+                "b-r1.json": review(START, "b", [{"fingerprint": "x"}]),
+                "c-r1.json": review(START, "c", ["not a finding"]),
+            }
+        )
+        self.assertEqual(
+            json.loads(text), {"all": {"changes": 0}, "files left out": 3}
+        )
+
+    def test_keeps_every_nanosecond_of_a_review_time(self):
+        day = 1_798_243_200 * 10**9  # 2026-12-26 00:00 UTC
+        text = run(
+            {
+                # Named against their order in time, one nanosecond apart.
+                "a-r1.json": review(START + 1, "a", []),
+                "a-r2.json": review(START, "b", [finding("x", "high")]),
+                "a-r3.json": review(START + 2, "c", [finding("x", "high")]),
+                "b-r1.json": review(day - 1, "d", []),
+            },
+            "--split",
+            "2026-12-26",
+        )
+        result = json.loads(text)
+        self.assertEqual(result["before"]["changes"], 2)
+        # In time order the finding is there, gone and there again.
+        self.assertEqual(result["before"]["new high or critical findings"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

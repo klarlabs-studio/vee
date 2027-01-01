@@ -154,6 +154,7 @@ fn an_edited_head_is_never_shown() {
 #[test]
 fn a_round_names_the_places_of_new_medium_and_lower_findings_only() {
     let first = vec![ReviewRound {
+        number: 1,
         head_oid: EARLIER.into(),
         new_findings: 1,
         places: vec![],
@@ -172,6 +173,7 @@ fn a_round_names_the_places_of_new_medium_and_lower_findings_only() {
     assert_eq!(
         rounds[1],
         ReviewRound {
+            number: 2,
             head_oid: HEAD.into(),
             new_findings: 4,
             places: vec![FindingPlace {
@@ -229,6 +231,7 @@ fn everything_a_round_keeps_is_neutralized() {
 #[test]
 fn a_record_that_is_too_large_loses_its_oldest_rounds_first() {
     let round = |number: usize| ReviewRound {
+        number: 0,
         head_oid: format!("{number:040x}"),
         new_findings: 1,
         places: vec![FindingPlace {
@@ -271,8 +274,17 @@ fn a_record_without_rounds_reads_as_none() {
     assert!(back.rounds.is_empty());
 }
 
+fn numbered(rounds: &[ReviewRound]) -> Vec<ReviewRound> {
+    let mut rounds = rounds.to_vec();
+    for (round, number) in rounds.iter_mut().zip(1..) {
+        round.number = number;
+    }
+    rounds
+}
+
 fn round(places: &[&str]) -> ReviewRound {
     ReviewRound {
+        number: 0,
         head_oid: HEAD.into(),
         new_findings: places.len(),
         places: places
@@ -340,4 +352,58 @@ fn an_edited_record_cannot_mention_anyone_through_the_hint() {
     let text = narrow_claim(&[hostile.clone(), hostile], 2).unwrap();
     assert!(!text.contains("@e"), "{text}");
     assert!(!text.contains('\n'), "{text}");
+}
+
+/// A record that lost rounds does not know whether it gave the hint before,
+/// and its first round is no longer the first review.
+#[test]
+fn nothing_is_said_once_rounds_are_missing() {
+    let all = numbered(&[
+        round(&[]),
+        round(&["run"]),
+        round(&["run"]),
+        round(&["run"]),
+    ]);
+    assert!(narrow_claim(&all, 3).is_some());
+    assert_eq!(narrow_claim(&all[1..], 3), None);
+}
+
+#[test]
+fn a_round_keeps_its_number_when_older_ones_go() {
+    let mut earlier = record(vec![], vec![]);
+    for _ in 0..(MAX_ROUNDS + 2) {
+        earlier.rounds = with_this_round(&Source::default(), &[], Some(&earlier), HEAD);
+        earlier.head_oid = EARLIER.into();
+    }
+    assert_eq!(earlier.rounds.len(), MAX_ROUNDS);
+    assert_eq!(earlier.rounds[0].number, 3);
+    assert_eq!(earlier.rounds.last().unwrap().number, 52);
+
+    // A record from before rounds had numbers counts on from its length.
+    let old = record(vec![], vec![round(&[]), round(&[])]);
+    let next = with_this_round(&Source::default(), &[], Some(&old), HEAD);
+    assert_eq!(next[2].number, 3);
+}
+
+/// Too large for a comment, a record gives up places and hunks, never the
+/// number of the newest round.
+#[test]
+fn a_record_that_is_too_large_still_says_which_round_it_is() {
+    let mut large = record(
+        vec![],
+        vec![ReviewRound {
+            number: 9,
+            head_oid: HEAD.into(),
+            new_findings: 1,
+            places: vec![FindingPlace {
+                path: "p".repeat(200_000),
+                function: "f".into(),
+                category: "c".into(),
+            }],
+        }],
+    );
+    large.rounds.insert(0, round(&[]));
+    let back = crate::incremental::decode(&crate::incremental::encode(&large).unwrap()).unwrap();
+    assert_eq!(back.rounds.len(), 1);
+    assert_eq!((back.rounds[0].number, back.rounds[0].places.len()), (9, 0));
 }
