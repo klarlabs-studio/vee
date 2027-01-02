@@ -44,7 +44,6 @@ pub fn evaluate_approval(
     root: &Path,
     guards: &vee_core::ApprovalConfig,
     policy: &vee_core::PolicyConfig,
-    mode: Option<vee_core::Mode>,
     review: &ReviewResult,
     current: bool,
     risk: Option<&ChangeRisk>,
@@ -108,17 +107,14 @@ pub fn evaluate_approval(
     // What a mode has to say is a reason of the policy stage, not a stage of
     // its own: the published v1 document names its stages, and an older
     // reader would refuse one it does not know.
-    let held_by_mode: Vec<String> = mode
-        .and_then(|mode| passed_over(mode, policy, review))
-        .into_iter()
-        .chain(
-            review
-                .gate
-                .reasons
-                .iter()
-                .find(|reason| reason.starts_with(vee_core::LOWERED))
-                .map(|reason| format!("{reason}; a person must approve.")),
-        )
+    let held_by_mode: Vec<String> = review
+        .gate
+        .reasons
+        .iter()
+        .filter(|reason| {
+            reason.starts_with(vee_core::PASSED_OVER) || reason.starts_with(vee_core::LOWERED)
+        })
+        .map(|reason| format!("{reason}; a person must approve."))
         .collect();
     stages.push(if !policy.allows_automatic_approval() {
         stage(
@@ -203,44 +199,6 @@ pub fn evaluate_approval(
         eligible: stages.iter().all(|stage| stage.passed),
         stages,
     }
-}
-
-/// Why a pass only a mode below `regular` gives is left to a person
-/// (ADR 0089).
-fn passed_over(
-    mode: vee_core::Mode,
-    policy: &vee_core::PolicyConfig,
-    review: &ReviewResult,
-) -> Option<String> {
-    if mode >= vee_core::Mode::Regular {
-        return None;
-    }
-    let regular = vee_core::Policy {
-        block_severities: vec![vee_core::Severity::Critical, vee_core::Severity::High],
-        severity_floors: policy.severity_floors.clone(),
-        minimum_confidence: policy.minimum_confidence.min(80),
-        required_review_complete: false,
-        required_verifications: Vec::new(),
-        analyzer_block_levels: Default::default(),
-        strictness: Default::default(),
-    };
-    let threshold = regular.minimum_confidence;
-    let count = review
-        .policy_findings
-        .as_ref()
-        .unwrap_or(&review.findings)
-        .iter()
-        .filter(|finding| {
-            !finding.advisory
-                && finding.meets_sample_quorum()
-                && finding.unsupported_citation().is_none()
-                && finding.confidence.unwrap_or(0) >= threshold
-                && regular.blocks_at(&regular.block_severities, finding)
-        })
-        .count();
-    (count > 0).then(|| {
-        format!("The mode does not stop on {count} finding(s) that regular would; a person must approve.")
-    })
 }
 
 /// Author guards apply to the commits in the change. Only the matching

@@ -33,6 +33,9 @@ fn resolve(policy: &mut PolicyConfig, mode: Mode, written: Option<&serde_yaml::V
 
 /// How the gate's note of a lowered run begins: such a run never approves.
 pub const LOWERED: &str = "mode lowered from ";
+/// A pass that only a mode below `regular` gives; such a change is left to a
+/// person.
+pub const PASSED_OVER: &str = "the mode let through ";
 
 /// The blocking severities a file writes itself: they stay on top of a mode.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -56,7 +59,7 @@ pub struct Strictness {
     modes: Vec<PathMode>,
     /// New name to old name of each moved file.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    renamed: std::collections::BTreeMap<String, String>,
+    renamed: std::collections::BTreeMap<String, Vec<String>>,
     /// For a finding without a file: the strictest of any changed file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     anywhere: Option<Mode>,
@@ -93,7 +96,7 @@ impl Strictness {
     pub fn of<'a>(
         modes: &[PathMode],
         changed: impl IntoIterator<Item = &'a str>,
-        renamed: std::collections::BTreeMap<String, String>,
+        renamed: std::collections::BTreeMap<String, Vec<String>>,
     ) -> Self {
         let mut folders = Self {
             modes: modes.to_vec(),
@@ -127,12 +130,12 @@ impl Strictness {
         let Some(path) = path else {
             return self.anywhere;
         };
-        let old = self.renamed.get(path).map(String::as_str);
+        let old = self.renamed.get(path).map_or(&[][..], Vec::as_slice);
         self.modes
             .iter()
             .filter(|one| {
                 one.paths.iter().any(|glob| {
-                    glob_matches(glob, path) || old.is_some_and(|old| glob_matches(glob, old))
+                    glob_matches(glob, path) || old.iter().any(|old| glob_matches(glob, old))
                 })
             })
             .map(|one| one.mode)
@@ -168,9 +171,6 @@ impl RepositoryConfig {
         if self.modes.iter().any(|one| one.paths.is_empty()) {
             return Err("modes entries need at least one path".into());
         }
-        let Some(mode) = self.mode else {
-            return Ok(());
-        };
         // Which single settings the file writes itself: the rest are
         // defaults, and the mode's take their place. A profile is resolved
         // the same way, to be added on top when it is selected.
@@ -187,6 +187,11 @@ impl RepositoryConfig {
                 .profiles
                 .insert(name.clone(), stated(written, profile));
         }
+        // Without a mode the settings stand as they are; what is written is
+        // noted all the same, since the file may be merged with one that has one.
+        let Some(mode) = self.mode else {
+            return Ok(());
+        };
         resolve(&mut self.policy, mode, raw.get("policy"));
         for (name, profile) in &mut self.policy_profiles {
             let written = raw.get("policy_profiles").and_then(|all| all.get(name));
@@ -308,6 +313,21 @@ impl Policy {
             })
             .count();
         let mut notes = vec![head];
+        if report.mode < Mode::Regular && status == GateStatus::Pass {
+            let regular = findings
+                .iter()
+                .filter(|finding| {
+                    finding.confidence.unwrap_or(0) >= threshold
+                        && self.blocks_at(&Mode::Regular.severities(), finding)
+                })
+                .count();
+            if regular > 0 {
+                notes.push(format!(
+                    "{PASSED_OVER}{regular} finding{} that regular would stop on",
+                    plural(regular)
+                ));
+            }
+        }
         if let Some(from) = report.lowered_from {
             notes.push(format!(
                 "{LOWERED}{} to {} for this run by --mode",
@@ -386,6 +406,7 @@ mod tests {
                 source: "refs/heads/main at 1234567",
                 yaml: Some(yaml),
                 missing: None,
+                packs: &[],
             }),
         )
     }
@@ -483,7 +504,7 @@ mod folder_tests {
             folder("pay/**", Mode::Strict),
             folder("docs/**", Mode::Advisory),
         ];
-        let renamed = [("lib/moved.rs".to_owned(), "pay/moved.rs".to_owned())];
+        let renamed = [("lib/moved.rs".to_owned(), vec!["pay/moved.rs".to_owned()])];
         let folders = Strictness::of(&modes, ["lib/moved.rs", "docs/a.md"], renamed.into());
         assert_eq!(folders.mode_of(Some("pay/x.rs")), Some(Mode::Strict));
         assert_eq!(folders.mode_of(Some("lib/moved.rs")), Some(Mode::Strict));
@@ -557,6 +578,18 @@ mod run_tests {
         config.select_policy_profile(Some("a")).unwrap();
         config.select_policy_profile(Some("b")).unwrap();
         assert_eq!(config.policy.block_severities, ["critical", "high", "low"]);
+    }
+
+    #[test]
+    fn clearing_a_profile_keeps_a_pack_added_after_it() {
+        let mut config = load("mode: regular\npolicy_profiles:\n  a: {}\n", None);
+        config.select_policy_profile(Some("a")).unwrap();
+        config.add_pack_policy(&PolicyConfig {
+            block_severities: vec!["low".into()],
+            ..PolicyConfig::default()
+        });
+        config.select_policy_profile(None).unwrap();
+        assert!(config.policy.block_severities.contains(&"low".to_owned()));
     }
 
     #[test]

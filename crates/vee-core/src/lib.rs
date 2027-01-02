@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 mod base_gate;
 mod strictness;
-pub use strictness::{Mode, ModeReport, PathMode, Strictness, Written, LOWERED};
+pub use strictness::{Mode, ModeReport, PathMode, Strictness, Written, LOWERED, PASSED_OVER};
 pub mod lifecycle;
 pub mod packs;
 pub mod paths;
@@ -6981,6 +6981,9 @@ impl RepositoryConfig {
     /// any policy profile selected later.
     pub fn add_pack_policy(&mut self, pack: &PolicyConfig) {
         self.policy = packs::strictest(&self.policy, pack);
+        if let Some(unprofiled) = &mut self.unprofiled {
+            *unprofiled = packs::strictest(unprofiled, pack);
+        }
         self.pack_policies.push(pack.clone());
     }
 

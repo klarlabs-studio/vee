@@ -94,14 +94,14 @@ pub(crate) fn deleted_files(
 pub(crate) fn renamed(
     root: &Path,
     change_set: &ChangeSet,
-) -> Result<BTreeMap<String, String>, String> {
+) -> Result<BTreeMap<String, Vec<String>>, String> {
     let deleted = deleted_files(root, change_set)?;
     let mut moved = BTreeMap::new();
     for file in &change_set.files {
         if file.status == "deleted" {
             continue;
         }
-        let Some([old]) = deleted.get(&file.content_digest).map(Vec::as_slice) else {
+        let Some(old) = deleted.get(&file.content_digest) else {
             continue;
         };
         // Only a new path can be where a file went.

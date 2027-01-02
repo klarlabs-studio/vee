@@ -916,3 +916,72 @@ fn a_file_that_takes_a_deleted_files_content_has_not_moved() {
     );
     assert_eq!(fixture.status(), "pass");
 }
+
+#[test]
+fn a_waived_finding_was_not_passed_over_by_the_mode() {
+    let settings = config(REVIEWER, "mode: advisory\n");
+    let fixture = with(&settings, "HIGHBUG();", &settings);
+    let review: serde_json::Value =
+        serde_json::from_slice(&fixture.run(Some("main"), &[]).stdout).unwrap();
+    let review_id = review["review_id"].as_str().unwrap();
+    let finding = review["findings"][0]["id"].as_str().unwrap();
+    let waived = fixture.vee(
+        Some("main"),
+        &[
+            "waivers", "create", finding, "--review", review_id, "--reason", "accepted",
+            "--author", "reviewer",
+        ],
+    );
+    assert!(waived.status.success(), "{waived:?}");
+    let output = fixture.vee(
+        Some("main"),
+        &[
+            "gate", "approval", "--review", review_id, "--output", "json",
+        ],
+    );
+    let approval: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let policy = approval["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|stage| stage["id"] == "policy")
+        .unwrap();
+    assert_eq!(policy["passed"], true, "{approval}");
+}
+
+#[test]
+fn a_mode_counts_what_a_base_without_one_writes() {
+    let base = config(REVIEWER, "policy:\n  block_severities: [medium]\n");
+    let change = config(REVIEWER, "mode: strict\n");
+    let said = reasons(&with(&base, "MEDBUG();", &change));
+    assert!(said.contains("regular would stop on 1 finding"), "{said}");
+}
+
+#[test]
+fn a_file_moved_from_one_of_several_alike_keeps_the_strictest() {
+    let settings = config(REVIEWER, DATA_STRICT);
+    let text = "pub fn run() {\n    MEDBUG();\n}\n";
+    let fixture = Fixture::new(
+        &[
+            (".vee.yaml", &settings),
+            ("src/lib.rs", DELETED),
+            ("data/a.rs", text),
+            ("lib/b.rs", text),
+        ],
+        "MEDBUG();",
+        &[("data/a.rs", DELETED), ("lib/b.rs", DELETED)],
+    );
+    assert_eq!(fixture.status(), "block");
+}
+
+#[test]
+fn the_schema_refuses_an_empty_folder_pattern() {
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/repository-config-v1.schema.json"
+    ))
+    .unwrap();
+    let modes = |paths: &str| serde_json::json!({"version": 1, "modes": [{"paths": [paths], "mode": "strict"}]});
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&modes("data/**")));
+    assert!(!validator.is_valid(&modes("")));
+}
