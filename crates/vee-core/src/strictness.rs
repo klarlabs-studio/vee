@@ -288,23 +288,20 @@ impl Policy {
             }
         }
         let threshold = Mode::confidence(self.minimum_confidence);
+        // Every count below asks the gate's own question, so that no sentence
+        // can disagree with what the gate does.
+        let stops =
+            |policy: &Policy, finding: &Finding| policy.would_block(reviewer_policies, finding);
+        let under = |mode: Mode| {
+            let mut policy = self.clone();
+            policy.block_severities = mode.severities();
+            policy.block_severities.extend(&self.strictness.also);
+            policy.minimum_confidence = threshold;
+            policy
+        };
+        let count = |policy: &Policy| findings.iter().filter(|one| stops(policy, one)).count();
         for other in [Mode::Regular, Mode::Strict] {
-            let would = findings
-                .iter()
-                .filter(|finding| {
-                    let confidence = finding.confidence.unwrap_or(0);
-                    // A reviewer's own rule holds under every mode.
-                    confidence >= threshold
-                        && (self.blocks_at(&other.severities(), finding)
-                            || self.blocks_at(&self.strictness.also, finding))
-                        || finding.reviewer_ids.iter().any(|id| {
-                            reviewer_policies.get(id).is_some_and(|rule| {
-                                confidence >= rule.minimum_confidence
-                                    && self.blocks_at(&rule.block_severities, finding)
-                            })
-                        })
-                })
-                .count();
+            let would = count(&under(other));
             if other != report.mode && (would > blocked || (other < report.mode && blocked > 0)) {
                 head.push_str(&format!(
                     "; {} would stop on {would} finding{}",
@@ -313,29 +310,23 @@ impl Policy {
                 ));
             }
         }
+        // High or critical, not stopped, and a sure finding would have been.
         let unsure = findings
             .iter()
             .filter(|finding| {
-                let confidence = finding.confidence.unwrap_or(0);
-                // Only where a sure finding would have stopped the change.
                 let sure = Finding {
                     confidence: Some(100),
                     ..(**finding).clone()
                 };
-                confidence < threshold
+                finding.confidence.unwrap_or(0) < threshold
                     && self.effective_severity(finding).rank() >= Severity::High.rank()
-                    && self.would_block(reviewer_policies, &sure)
+                    && !stops(self, finding)
+                    && stops(self, &sure)
             })
             .count();
         let mut notes = vec![head];
         if report.mode < Mode::Regular && status == GateStatus::Pass {
-            let regular = findings
-                .iter()
-                .filter(|finding| {
-                    finding.confidence.unwrap_or(0) >= threshold
-                        && self.blocks_at(&Mode::Regular.severities(), finding)
-                })
-                .count();
+            let regular = count(&under(Mode::Regular));
             if regular > 0 {
                 notes.push(format!(
                     "{PASSED_OVER}{regular} finding{} that regular would stop on",
@@ -638,6 +629,44 @@ mod run_tests {
         policy
             .mode_notes(GateStatus::Pass, 0, &[&finding], &Default::default())
             .join("; ")
+    }
+
+    #[test]
+    fn a_finding_a_reviewers_rule_stopped_did_not_slip_through() {
+        let policy = Policy {
+            block_severities: vec![Severity::Critical, Severity::High],
+            minimum_confidence: 80,
+            required_review_complete: false,
+            required_verifications: Vec::new(),
+            analyzer_block_levels: Default::default(),
+            severity_floors: Vec::new(),
+            strictness: Strictness::of(&[], [], Default::default()).reporting(
+                Some(ModeReport {
+                    mode: Mode::Regular,
+                    base_settings_too: false,
+                    lowered_from: None,
+                }),
+                Vec::new(),
+            ),
+        };
+        let finding: Finding = serde_json::from_value(serde_json::json!({
+            "id": "f", "fingerprint": "f", "category": "correctness", "severity": "high",
+            "confidence": 70, "rationale": "wrong", "path": "a.rs", "line": 1,
+            "provenance": "model_inference", "reviewer_ids": ["r"]
+        }))
+        .unwrap();
+        let own = [(
+            "r".to_owned(),
+            ReviewerPolicy {
+                block_severities: vec![Severity::High],
+                minimum_confidence: 50,
+            },
+        )]
+        .into();
+        let said = policy
+            .mode_notes(GateStatus::Block, 1, &[&finding], &own)
+            .join("; ");
+        assert!(!said.contains("did not stop"), "{said}");
     }
 
     #[test]
