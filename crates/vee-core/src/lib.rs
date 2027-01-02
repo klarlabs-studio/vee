@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+mod base_gate;
 pub mod lifecycle;
 pub mod packs;
 pub mod paths;
@@ -1842,6 +1843,7 @@ mod tests {
                     source: "refs/heads/main at 1234567",
                     yaml: Some(trusted_yaml),
                     missing: None,
+                    packs: &[],
                 }),
             )
         };
@@ -1875,6 +1877,7 @@ mod tests {
                 source: "refs/heads/main at 1234567",
                 yaml: Some("version: 1\nreview:\n  decision_same_wording: 40\n"),
                 missing: None,
+                packs: &[],
             }),
         )
         .unwrap();
@@ -5087,6 +5090,9 @@ pub struct RepositoryConfig {
     /// Approved rules contributed by packs; their pins are covered by `packs`.
     #[serde(skip)]
     pub pack_rules: Vec<RuleApproval>,
+    /// The pinned packs as loaded and verified.
+    #[serde(skip)]
+    pub loaded_packs: Vec<packs::LoadedPack>,
     /// Where the settings that start programs, name hosts, pass variables
     /// or give a session tools came from, and which the reviewed tree set
     /// differently (alpha.8). Never read from or written to YAML.
@@ -6113,7 +6119,26 @@ pub struct ReviewerPolicyConfig {
     /// Reviewer-specific confidence threshold; defaults to the repository threshold.
     #[serde(default)]
     pub minimum_confidence: Option<u8>,
+    /// For a reviewer the base branch defines and the change sets again:
+    /// the base's threshold, set or unset (ADR 0088).
+    #[serde(skip)]
+    pub base_minimum_confidence: Option<Option<u8>>,
 }
+
+impl ReviewerPolicyConfig {
+    /// The confidence at which this reviewer blocks under a policy whose
+    /// threshold is `repository`. Unset means that threshold, so this is
+    /// asked once the policy is chosen. Never above what the base's own
+    /// setting gives.
+    pub fn threshold(&self, repository: u8) -> u8 {
+        let own = self.minimum_confidence.unwrap_or(repository);
+        match self.base_minimum_confidence {
+            Some(base) => own.min(base.unwrap_or(repository)),
+            None => own,
+        }
+    }
+}
+
 fn default_enabled() -> bool {
     true
 }
@@ -6773,6 +6798,27 @@ pub struct ConfigTrust {
     pub missing: Option<String>,
     /// Guarded settings the reviewed tree set differently, as paths.
     pub untrusted: Vec<String>,
+    /// Gate settings the reviewed tree set differently (ADR 0088), as paths:
+    /// a stricter value applies, another once it is on the trusted ref.
+    pub gate: Vec<String>,
+    /// The trusted source's reviewers and their instruction files, when it
+    /// has a configuration.
+    pub reviewer_files: std::collections::BTreeMap<String, String>,
+    /// Those files' text at the trusted source, and its protected policy:
+    /// filled by the caller, which can read the repository.
+    pub instructions: std::collections::BTreeMap<String, String>,
+    pub protected_policy: Option<String>,
+    /// What the trusted source has and could not be read: a review with
+    /// any of these is incomplete.
+    pub unreadable: Vec<String>,
+    /// The packs the trusted source pins.
+    pub base_packs: Vec<packs::PackReference>,
+    /// By path, the packs only the trusted ref pins: its copy, where it could
+    /// be read.
+    pub removed_packs: std::collections::BTreeMap<String, Option<packs::LoadedPack>>,
+    /// The policy profiles its `.vee.yaml` defines itself: those win over a
+    /// pack's there, as in any load.
+    pub base_profiles: std::collections::BTreeSet<String>,
 }
 
 /// The committed `.vee.yaml` of the trusted source, for
@@ -6784,6 +6830,8 @@ pub struct TrustedSource<'a> {
     /// Set when no trusted ref was found: only the operator's own
     /// configuration may then set the guarded settings.
     pub missing: Option<&'a str>,
+    /// The packs the source pins, as committed there and verified.
+    pub packs: &'a [packs::LoadedPack],
 }
 
 /// The leaf paths where `a` and `b` differ, under `prefix`.
@@ -6864,6 +6912,30 @@ impl RepositoryConfig {
     pub fn add_pack_policy(&mut self, pack: &PolicyConfig) {
         self.policy = packs::strictest(&self.policy, pack);
         self.pack_policies.push(pack.clone());
+    }
+
+    /// Count the policies of a pack the base pins besides those of whatever
+    /// the change pins in its place (ADR 0088).
+    pub fn hold_pack(&mut self, pack: &packs::PolicyPack) {
+        if let Some(policy) = &pack.policy {
+            self.add_pack_policy(policy);
+        }
+        self.hold_pack_profiles(pack);
+    }
+
+    /// As [`Self::hold_pack`], for a pack whose policy is already counted. A
+    /// profile the base defines itself is the base's definition alone.
+    pub fn hold_pack_profiles(&mut self, pack: &packs::PolicyPack) {
+        for (id, profile) in &pack.policy_profiles {
+            if self.trust.base_profiles.contains(id) {
+                continue;
+            }
+            let held = match self.policy_profiles.get(id) {
+                Some(own) => packs::strictest(own, profile),
+                None => profile.clone(),
+            };
+            self.policy_profiles.insert(id.clone(), held);
+        }
     }
 
     pub fn select_policy_profile(&mut self, profile: Option<&str>) -> Result<(), String> {
@@ -7025,7 +7097,42 @@ impl RepositoryConfig {
             let trusted_config: Self = serde_yaml::from_str(trusted.yaml.unwrap_or("version: 1\n"))
                 .map_err(|error| format!("{} .vee.yaml: {error}", trusted.source))?;
             let untrusted = config.take_guarded_from(&trusted_config);
+            // Without a configuration there is nothing to hold the gate to.
+            let mut gate = Vec::new();
+            let mut reviewer_files = std::collections::BTreeMap::new();
+            let mut base_packs = Vec::new();
+            let mut removed_packs = std::collections::BTreeMap::new();
+            let mut base_profiles = std::collections::BTreeSet::new();
+            if trusted.yaml.is_some() {
+                base_packs = trusted_config.packs.clone();
+                base_profiles = trusted_config.policy_profiles.keys().cloned().collect();
+                removed_packs = base_packs
+                    .iter()
+                    .filter(|base| !config.packs.iter().any(|own| own.path == base.path))
+                    .map(|base| {
+                        let held = trusted
+                            .packs
+                            .iter()
+                            .find(|held| held.reference.path == base.path);
+                        (base.path.clone(), held.cloned())
+                    })
+                    .collect();
+                gate = config.hold_gate_to(&trusted_config);
+                reviewer_files = trusted_config
+                    .reviewers
+                    .iter()
+                    .map(|(id, reviewer)| (id.clone(), reviewer.instructions_file.clone()))
+                    .collect();
+            }
             config.trust = ConfigTrust {
+                gate,
+                reviewer_files,
+                instructions: Default::default(),
+                protected_policy: None,
+                unreadable: Vec::new(),
+                base_packs,
+                removed_packs,
+                base_profiles,
                 source: trusted.source.to_owned(),
                 missing: trusted.missing.map(str::to_owned),
                 untrusted,

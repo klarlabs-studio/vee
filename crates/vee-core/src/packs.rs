@@ -103,30 +103,114 @@ pub struct LoadedPack {
     pub manifest: PolicyPack,
 }
 
+/// The pinned digest says what the files hold.
+impl PartialEq for LoadedPack {
+    fn eq(&self, other: &Self) -> bool {
+        self.reference == other.reference
+    }
+}
+
+impl Eq for LoadedPack {}
+
 /// Content digest of a pack directory: every regular file, sorted by relative
 /// path, hashed as `path NUL length NUL bytes`. Symlinks are rejected.
 pub fn pack_digest(directory: &Path) -> Result<String, String> {
-    let files = pack_files(directory)?;
+    Ok(files_digest(&pack_files(directory)?))
+}
+
+/// The digest of a pack's files, by their paths inside it.
+pub fn files_digest(files: &BTreeMap<String, Vec<u8>>) -> String {
     let mut hasher = <sha2::Sha256 as sha2::Digest>::new();
-    for (relative, bytes) in &files {
+    for (relative, bytes) in files {
         sha2::Digest::update(&mut hasher, relative.as_bytes());
         sha2::Digest::update(&mut hasher, [0]);
         sha2::Digest::update(&mut hasher, bytes.len().to_string().as_bytes());
         sha2::Digest::update(&mut hasher, [0]);
         sha2::Digest::update(&mut hasher, bytes);
     }
-    Ok(format!("sha256:{:x}", sha2::Digest::finalize(hasher)))
+    format!("sha256:{:x}", sha2::Digest::finalize(hasher))
+}
+
+/// A file of a pack as listed, before it is read: its path inside the pack,
+/// its size, and where to read it from.
+pub struct PackEntry<T> {
+    pub name: String,
+    pub size: u64,
+    pub at: T,
+}
+
+fn too_much() -> String {
+    format!("pack exceeds {MAX_PACK_FILES} files or {MAX_PACK_BYTES} bytes")
+}
+
+/// Add `entry` to a listing; refused at the first file over the limit, so
+/// that a large folder's names never pile up.
+pub fn list_entry<T>(entries: &mut Vec<PackEntry<T>>, entry: PackEntry<T>) -> Result<(), String> {
+    if entries.len() >= MAX_PACK_FILES {
+        return Err(too_much());
+    }
+    entries.push(entry);
+    Ok(())
+}
+
+/// How a file of a pack is named, in the listing and in the manifest alike:
+/// with `/`, without empty or `.` parts.
+fn pack_name(path: &str) -> String {
+    path.replace('\\', "/")
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// The one reading of a pack's files, from a folder or from Git: the limits
+/// are checked on the listed sizes before anything is read, and names are
+/// spelled with `/`.
+pub fn assemble_pack<T>(
+    entries: Vec<PackEntry<T>>,
+    mut read: impl FnMut(&T) -> Result<Vec<u8>, String>,
+) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let listed = entries
+        .iter()
+        .fold(0u64, |total, entry| total.saturating_add(entry.size));
+    if entries.len() > MAX_PACK_FILES || listed > MAX_PACK_BYTES {
+        return Err(too_much());
+    }
+    // Two spellings of one name would leave a file out of the digest.
+    let mut names = BTreeMap::new();
+    for entry in &entries {
+        if let Some(other) = names.insert(pack_name(&entry.name), &entry.name) {
+            return Err(format!(
+                "pack has two files with one name: {other} and {}",
+                entry.name
+            ));
+        }
+    }
+    let mut files = BTreeMap::new();
+    let mut total = 0u64;
+    for entry in entries {
+        let bytes = read(&entry.at)?;
+        // A file may have grown since it was listed.
+        total += bytes.len() as u64;
+        if total > MAX_PACK_BYTES {
+            return Err(too_much());
+        }
+        files.insert(pack_name(&entry.name), bytes);
+    }
+    if !files.contains_key(PACK_MANIFEST) {
+        return Err(format!("pack has no {PACK_MANIFEST}"));
+    }
+    Ok(files)
 }
 
 fn pack_files(directory: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
-    let mut files = BTreeMap::new();
-    let mut total = 0u64;
+    let mut entries = Vec::new();
     let mut pending = vec![PathBuf::new()];
     while let Some(relative) = pending.pop() {
         let absolute = directory.join(&relative);
-        let entries = std::fs::read_dir(&absolute)
+        let listing = std::fs::read_dir(&absolute)
             .map_err(|error| format!("{}: {error}", absolute.display()))?;
-        for entry in entries {
+        for entry in listing {
             let entry = entry.map_err(|error| error.to_string())?;
             let kind = entry.file_type().map_err(|error| error.to_string())?;
             let child = relative.join(entry.file_name());
@@ -138,24 +222,35 @@ fn pack_files(directory: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
                 let name = child
                     .to_str()
                     .ok_or_else(|| format!("pack path is not UTF-8: {}", child.display()))?
-                    .replace('\\', "/");
-                let bytes = std::fs::read(entry.path()).map_err(|error| error.to_string())?;
-                total += bytes.len() as u64;
-                if files.len() >= MAX_PACK_FILES || total > MAX_PACK_BYTES {
-                    return Err(format!(
-                        "pack exceeds {MAX_PACK_FILES} files or {MAX_PACK_BYTES} bytes"
-                    ));
-                }
-                files.insert(name, bytes);
+                    .to_owned();
+                let size = entry.metadata().map_err(|error| error.to_string())?.len();
+                let at = entry.path();
+                list_entry(&mut entries, PackEntry { name, size, at })
+                    .map_err(|error| format!("{}: {error}", directory.display()))?;
             } else {
                 return Err(format!("pack contains a special file: {}", child.display()));
             }
         }
     }
-    if !files.contains_key(PACK_MANIFEST) {
-        return Err(format!("{} has no {PACK_MANIFEST}", directory.display()));
-    }
-    Ok(files)
+    assemble_pack(entries, |path| {
+        std::fs::read(path).map_err(|error| error.to_string())
+    })
+    .map_err(|error| format!("{}: {error}", directory.display()))
+}
+
+/// The manifest among `files`, whose digest the caller has checked, if it is
+/// one Vee accepts.
+pub fn manifest_of(files: &BTreeMap<String, Vec<u8>>) -> Result<PolicyPack, String> {
+    let manifest = files
+        .get(PACK_MANIFEST)
+        .ok_or_else(|| format!("pack has no {PACK_MANIFEST}"))?;
+    let pack: PolicyPack =
+        serde_yaml::from_slice(manifest).map_err(|error| format!("{PACK_MANIFEST}: {error}"))?;
+    validate_pack(&pack, &|file| {
+        file.to_str()
+            .is_some_and(|file| files.contains_key(&pack_name(file)))
+    })?;
+    Ok(pack)
 }
 
 /// Parse and validate a pack directory's manifest (without digest pinning).
@@ -165,11 +260,11 @@ pub fn read_pack(directory: &Path) -> Result<PolicyPack, String> {
         .map_err(|error| format!("{}: {error}", manifest_path.display()))?;
     let pack: PolicyPack = serde_yaml::from_str(&raw)
         .map_err(|error| format!("{}: {error}", manifest_path.display()))?;
-    validate_pack(directory, &pack)?;
+    validate_pack(&pack, &|file| directory.join(file).is_file())?;
     Ok(pack)
 }
 
-fn validate_pack(directory: &Path, pack: &PolicyPack) -> Result<(), String> {
+fn validate_pack(pack: &PolicyPack, has: &dyn Fn(&Path) -> bool) -> Result<(), String> {
     if pack.schema_version != 1 {
         return Err(format!(
             "pack {}: unsupported schema_version {}",
@@ -191,7 +286,7 @@ fn validate_pack(directory: &Path, pack: &PolicyPack) -> Result<(), String> {
                     pack.name
                 )
             })?;
-            if !directory.join(relative).is_file() {
+            if !has(relative) {
                 return Err(format!(
                     "pack {} reviewer {id}: {file} does not exist in the pack",
                     pack.name
@@ -255,11 +350,26 @@ pub fn apply_packs(config: &mut RepositoryConfig, root: &Path) -> Result<(), Str
     let mut pack_profiles = BTreeMap::new();
     let mut origin = BTreeMap::<String, String>::new();
     for reference in config.packs.clone() {
-        let pack = load_pinned(root, &reference)?;
+        // A pack only the trusted ref pins comes from its commit: the change
+        // may have removed the folder. What cannot be had is said by whoever
+        // read it.
+        let held = config.trust.removed_packs.get(&reference.path).cloned();
+        let removed = held.is_some();
+        let pack = match held {
+            Some(Some(pack)) => pack,
+            Some(None) => continue,
+            None => load_pinned(root, &reference)?,
+        };
         let name = pack.manifest.name.clone();
         if !names.insert(name.clone()) {
+            // The change moved it: its own copy counts, and the base's policy
+            // is added afterwards.
+            if removed {
+                continue;
+            }
             return Err(format!("pack {name} is referenced more than once"));
         }
+        config.loaded_packs.push(pack.clone());
         let provider = reference
             .provider
             .clone()
@@ -268,6 +378,7 @@ pub fn apply_packs(config: &mut RepositoryConfig, root: &Path) -> Result<(), Str
         let mut claim = |kind: &str, id: &str| -> Result<(), String> {
             let key = format!("{kind}:{id}");
             match origin.insert(key, name.clone()) {
+                Some(_) if removed => Ok(()),
                 Some(other) => Err(format!(
                     "{kind} {id} is defined by both packs {other} and {name}"
                 )),
@@ -276,6 +387,9 @@ pub fn apply_packs(config: &mut RepositoryConfig, root: &Path) -> Result<(), Str
         };
         for (id, reviewer) in pack.manifest.reviewers {
             claim("reviewer", &id)?;
+            if removed && pack_reviewers.contains_key(&id) {
+                continue;
+            }
             pack_reviewers.insert(
                 id,
                 ReviewerConfig {
@@ -309,11 +423,15 @@ pub fn apply_packs(config: &mut RepositoryConfig, root: &Path) -> Result<(), Str
         }
         for (id, profile) in pack.manifest.verification {
             claim("verification profile", &id)?;
-            pack_verification.insert(id, profile);
+            if !(removed && pack_verification.contains_key(&id)) {
+                pack_verification.insert(id, profile);
+            }
         }
         for (id, profile) in pack.manifest.policy_profiles {
             claim("policy profile", &id)?;
-            pack_profiles.insert(id, profile);
+            if !(removed && pack_profiles.contains_key(&id)) {
+                pack_profiles.insert(id, profile);
+            }
         }
         if let Some(policy) = &pack.manifest.policy {
             config.add_pack_policy(policy);
@@ -352,16 +470,20 @@ fn load_pinned(root: &Path, reference: &PackReference) -> Result<LoadedPack, Str
         )
     })?;
     let directory = root.join(relative);
-    let actual = pack_digest(&directory)?;
+    let files = pack_files(&directory)?;
+    let actual = files_digest(&files);
     if actual != reference.digest {
         return Err(format!(
             "pack {} changed: pinned digest {} but content is {actual}; review the change, then update the pin (`vee packs digest {}`)",
             reference.path, reference.digest, reference.path
         ));
     }
+    // The text whose digest was just checked, not a second reading.
+    let manifest =
+        manifest_of(&files).map_err(|error| format!("{}: {error}", directory.display()))?;
     Ok(LoadedPack {
         reference: reference.clone(),
-        manifest: read_pack(&directory)?,
+        manifest,
     })
 }
 
@@ -412,6 +534,73 @@ pub fn strictest(repository: &PolicyConfig, pack: &PolicyConfig) -> PolicyConfig
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pack_file_loads_however_its_path_is_spelled() {
+        for (on_disk, written) in [
+            ("prompts/review.md", "prompts//review.md"),
+            ("prompts/review.md", "prompts/./review.md"),
+            ("a\\b.md", "a\\b.md"),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let file = directory.path().join(on_disk);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "Review.\n").unwrap();
+            std::fs::write(
+                directory.path().join(PACK_MANIFEST),
+                format!("schema_version: 1\nname: p\nversion: \"1\"\nreviewers:\n  r: {{ instructions_file: '{written}' }}\n"),
+            )
+            .unwrap();
+            let files = pack_files(directory.path()).unwrap();
+            manifest_of(&files).unwrap_or_else(|error| panic!("{written}: {error}"));
+        }
+    }
+
+    #[test]
+    fn a_listing_stops_at_the_first_file_over_the_limit() {
+        let mut entries = Vec::new();
+        let entry = || PackEntry {
+            name: "f".to_owned(),
+            size: 0,
+            at: (),
+        };
+        for _ in 0..MAX_PACK_FILES {
+            list_entry(&mut entries, entry()).unwrap();
+        }
+        let refused = list_entry(&mut entries, entry()).unwrap_err();
+        assert!(refused.contains("exceeds"), "{refused}");
+        assert_eq!(entries.len(), MAX_PACK_FILES);
+    }
+
+    #[test]
+    fn two_names_that_become_one_are_refused() {
+        let entries = [PACK_MANIFEST, "a\\b.md", "a/b.md"]
+            .map(|name| PackEntry {
+                name: name.to_owned(),
+                size: 0,
+                at: (),
+            })
+            .into();
+        let refused = assemble_pack(entries, |_: &()| Ok(Vec::new())).unwrap_err();
+        assert!(
+            refused.contains("a\\b.md") && refused.contains("a/b.md"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_pack_over_a_limit_is_refused_before_any_file_is_read() {
+        let entry = |size| PackEntry {
+            name: PACK_MANIFEST.to_owned(),
+            size,
+            at: (),
+        };
+        let never = |_: &()| -> Result<Vec<u8>, String> { panic!("read over the limit") };
+        let many = (0..=MAX_PACK_FILES).map(|_| entry(1)).collect();
+        assert!(assemble_pack(many, never).unwrap_err().contains("exceeds"));
+        let large = vec![entry(MAX_PACK_BYTES), entry(1)];
+        assert!(assemble_pack(large, never).unwrap_err().contains("exceeds"));
+    }
 
     fn policy(yaml: &str) -> PolicyConfig {
         serde_yaml::from_str(yaml).unwrap()

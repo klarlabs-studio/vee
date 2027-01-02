@@ -10,7 +10,7 @@ pub fn load_repository_config(root: &Path) -> Result<RepositoryConfig, String> {
     let user_config = user_config_path();
     let force_offline = offline_override_enabled()?;
     let trusted = crate::trusted_config::resolve(root, user_config.as_deref());
-    let config = RepositoryConfig::load_with_trust(
+    let mut config = RepositoryConfig::load_with_trust(
         &repository_config,
         root,
         user_config.as_deref(),
@@ -18,6 +18,7 @@ pub fn load_repository_config(root: &Path) -> Result<RepositoryConfig, String> {
         trusted.as_source(),
     )
     .inspect_err(|_| crate::trusted_config::show_missing(&trusted))?;
+    crate::trusted_config::hold_files(root, &trusted, &mut config);
     crate::trusted_config::show_notice(&config.trust);
     Ok(config)
 }
@@ -30,7 +31,7 @@ pub fn load_repository_config_with_user_config(
 ) -> Result<RepositoryConfig, String> {
     let user_config = user_config.filter(|path| path.exists());
     let trusted = crate::trusted_config::resolve(root, user_config);
-    let config = RepositoryConfig::load_with_trust(
+    let mut config = RepositoryConfig::load_with_trust(
         &root.join(".vee.yaml"),
         root,
         user_config,
@@ -38,6 +39,7 @@ pub fn load_repository_config_with_user_config(
         trusted.as_source(),
     )
     .inspect_err(|_| crate::trusted_config::show_missing(&trusted))?;
+    crate::trusted_config::hold_files(root, &trusted, &mut config);
     crate::trusted_config::show_notice(&config.trust);
     Ok(config)
 }
@@ -193,15 +195,23 @@ pub(crate) fn offline_override_enabled() -> Result<bool, String> {
 /// strengthen review requirements; it cannot relax repository policy or be overridden by it.
 pub fn apply_protected_policy(root: &Path, config: &mut RepositoryConfig) -> Result<(), String> {
     let path = root.join(".vee/policy.yaml");
-    if !path.exists() {
-        return Ok(());
+    if path.exists() {
+        let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        add_protected(config, &bytes, &path.display().to_string())?;
     }
-    let bytes = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    if let Some(committed) = config.trust.protected_policy.clone() {
+        let name = format!(".vee/policy.yaml of {}", config.trust.source);
+        add_protected(config, committed.as_bytes(), &name)?;
+    }
+    Ok(())
+}
+
+fn add_protected(config: &mut RepositoryConfig, bytes: &[u8], name: &str) -> Result<(), String> {
     let protected: vee_core::PolicyConfig =
-        serde_yaml::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+        serde_yaml::from_slice(bytes).map_err(|error| format!("{name}: {error}"))?;
     // `minimum_confidence` has a default, so only a threshold the file states
     // is applied.
-    let sets_confidence = serde_yaml::from_slice::<serde_yaml::Value>(&bytes)
+    let sets_confidence = serde_yaml::from_slice::<serde_yaml::Value>(bytes)
         .ok()
         .and_then(|value| value.get("minimum_confidence").cloned())
         .is_some();

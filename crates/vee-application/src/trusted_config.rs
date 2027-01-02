@@ -48,6 +48,12 @@ pub(crate) struct Resolved {
     pub missing: Option<String>,
     /// The operator vouched for this checkout: nothing is guarded.
     pub working_tree: bool,
+    /// The trusted ref's commit.
+    pub commit: Option<String>,
+    /// Why its `.vee.yaml`, which it has, could not be read.
+    pub unreadable: Option<String>,
+    /// The packs `yaml` pins, as committed at `commit`.
+    pub packs: Vec<vee_core::packs::LoadedPack>,
 }
 
 impl Resolved {
@@ -56,6 +62,7 @@ impl Resolved {
             source: &self.source,
             yaml: self.yaml.as_deref(),
             missing: self.missing.as_deref(),
+            packs: &self.packs,
         })
     }
 }
@@ -150,6 +157,9 @@ fn missing(reason: String) -> Resolved {
         yaml: None,
         missing: Some(reason),
         working_tree: false,
+        commit: None,
+        unreadable: None,
+        packs: Vec::new(),
     }
 }
 
@@ -231,16 +241,54 @@ fn at_ref(root: &Path, reference: &str, label: &str) -> Resolved {
             "the trusted ref {label} does not name a commit here"
         ));
     };
-    let yaml = git(root, &["cat-file", "blob", &format!("{oid}:.vee.yaml")]);
+    let source = format!("{label} at {}", &oid[..oid.len().min(7)]);
+    let (yaml, unreadable) = match text_at(root, &oid, ".vee.yaml") {
+        Ok(text) => (text, None),
+        Err(why) => (None, Some(format!(".vee.yaml of {source}: {why}"))),
+    };
     Resolved {
-        source: format!("{label} at {}", &oid[..oid.len().min(7)]),
+        source,
         yaml,
+        unreadable,
         missing: None,
         working_tree: false,
+        commit: Some(oid),
+        packs: Vec::new(),
     }
 }
 
 pub(crate) fn resolve(root: &Path, user_config: Option<&Path>) -> Resolved {
+    let mut resolved = resolve_ref(root, user_config);
+    resolved.packs = pinned_packs(root, &resolved);
+    resolved
+}
+
+/// The packs the trusted `.vee.yaml` pins that can be had from its commit;
+/// [`hold_files`] says why another could not.
+fn pinned_packs(root: &Path, resolved: &Resolved) -> Vec<vee_core::packs::LoadedPack> {
+    #[derive(serde::Deserialize)]
+    struct Pins {
+        #[serde(default)]
+        packs: Vec<vee_core::packs::PackReference>,
+    }
+    let (Some(commit), Some(yaml)) = (resolved.commit.as_deref(), resolved.yaml.as_deref()) else {
+        return Vec::new();
+    };
+    serde_yaml::from_str::<Pins>(yaml)
+        .map(|pins| pins.packs)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|reference| {
+            let manifest = base_pack(root, commit, &reference).ok()?;
+            Some(vee_core::packs::LoadedPack {
+                reference,
+                manifest,
+            })
+        })
+        .collect()
+}
+
+fn resolve_ref(root: &Path, user_config: Option<&Path>) -> Resolved {
     if let Some((oid, label)) = CI_BASE.get() {
         return at_ref(root, oid, label);
     }
@@ -275,6 +323,9 @@ pub(crate) fn resolve(root: &Path, user_config: Option<&Path>) -> Resolved {
             yaml: None,
             missing: None,
             working_tree: true,
+            commit: None,
+            unreadable: None,
+            packs: Vec::new(),
         };
     }
     match user_setting(user_config, root) {
@@ -289,6 +340,9 @@ pub(crate) fn resolve(root: &Path, user_config: Option<&Path>) -> Resolved {
                 yaml: None,
                 missing: None,
                 working_tree: true,
+                commit: None,
+                unreadable: None,
+                packs: Vec::new(),
             };
         }
         Some(TrustedBaseSetting::Keyword(other)) => {
@@ -323,35 +377,263 @@ pub(crate) fn resolve(root: &Path, user_config: Option<&Path>) -> Resolved {
     }
 }
 
-/// Say once per process what the reviewed tree set that was not used, or
-/// that no trusted ref was found. Names neither flags nor settings that
-/// would widen trust.
+/// What a hardened Git command wrote, byte for byte; `None` when it failed.
+fn git_bytes(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let output = vee_git::hardened_git(root).args(args).output().ok()?;
+    output.status.success().then_some(output.stdout)
+}
+
+/// The pack `reference` pins, from its files as committed at `commit`, and
+/// only if they are the ones pinned.
+fn base_pack(
+    root: &Path,
+    commit: &str,
+    reference: &vee_core::packs::PackReference,
+) -> Result<vee_core::packs::PolicyPack, String> {
+    let directory = reference
+        .path
+        .trim_start_matches("./")
+        .trim_end_matches('/');
+    let listing = git_bytes(
+        root,
+        &[
+            "ls-tree",
+            "-r",
+            "-z",
+            "-l",
+            "--full-tree",
+            commit,
+            "--",
+            directory,
+        ],
+    )
+    .ok_or("git could not look it up")?;
+    let mut entries = Vec::new();
+    for entry in listing
+        .split(|byte| *byte == 0)
+        .filter(|one| !one.is_empty())
+    {
+        let entry = std::str::from_utf8(entry).map_err(|_| "a file name is not UTF-8")?;
+        let (meta, path) = entry.split_once('\t').ok_or("git could not look it up")?;
+        let mut fields = meta.split_whitespace();
+        let (Some(mode), Some("blob"), Some(oid), Some(size)) =
+            (fields.next(), fields.next(), fields.next(), fields.next())
+        else {
+            return Err("it holds something that is not a file".into());
+        };
+        if mode == "120000" {
+            return Err("it holds a symbolic link".into());
+        }
+        let name = path
+            .strip_prefix(directory)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .ok_or("it is not a folder there")?;
+        let entry = vee_core::packs::PackEntry {
+            name: name.to_owned(),
+            size: size.parse().map_err(|_| "git could not look it up")?,
+            at: oid.to_owned(),
+        };
+        vee_core::packs::list_entry(&mut entries, entry)?;
+    }
+    if entries.is_empty() {
+        return Err("it is not there".into());
+    }
+    let files = vee_core::packs::assemble_pack(entries, |oid| {
+        git_bytes(root, &["cat-file", "blob", oid]).ok_or_else(|| "git could not read it".into())
+    })?;
+    if vee_core::packs::files_digest(&files) != reference.digest {
+        return Err("its files do not match the digest pinned there".into());
+    }
+    vee_core::packs::manifest_of(&files)
+}
+
+/// The text of the file at `path` as committed at `commit`: `None` when the
+/// commit has no such file, an error when it has one that cannot be read.
+fn text_at(root: &Path, commit: &str, path: &str) -> Result<Option<String>, String> {
+    let path = path.trim_start_matches("./");
+    let entry = git_bytes(root, &["ls-tree", "-z", "--full-tree", commit, "--", path])
+        .ok_or("git could not look it up")?;
+    let entry = String::from_utf8_lossy(&entry);
+    let mut fields = entry.split_whitespace();
+    let Some(mode) = fields.next() else {
+        return Ok(None);
+    };
+    let (Some(kind), Some(oid)) = (fields.next(), fields.next()) else {
+        return Err("git could not look it up".into());
+    };
+    if mode == "120000" {
+        return Err("it is a symbolic link there".into());
+    }
+    if kind != "blob" {
+        return Err("it is not a file there".into());
+    }
+    let bytes = git_bytes(root, &["cat-file", "blob", oid]).ok_or("git could not read it")?;
+    String::from_utf8(bytes)
+        .map(Some)
+        .map_err(|_| "it is not UTF-8 text".into())
+}
+
+/// What a reviewer is told when the instructions the trusted ref has for it
+/// cannot be read: never the checkout's text. The review is incomplete.
+const UNREAD_INSTRUCTIONS: &str = "Review the change for defects.\n";
+
+/// Give `config` what the gate reads from the trusted ref besides
+/// `.vee.yaml` (ADR 0088): the base reviewers' instructions and the committed
+/// protected policy.
+pub(crate) fn hold_files(
+    root: &Path,
+    resolved: &Resolved,
+    config: &mut vee_core::RepositoryConfig,
+) {
+    config.trust.unreadable.extend(resolved.unreadable.clone());
+    let Some(commit) = resolved.commit.as_deref() else {
+        return;
+    };
+    let source = &resolved.source;
+    let here = |path: &str| std::fs::read_to_string(root.join(path)).ok();
+    // A reviewer of a pack the change removed reads from the trusted commit
+    // too, and loses the context files that went with the folder.
+    let removed: Vec<String> = config
+        .trust
+        .removed_packs
+        .keys()
+        .map(|path| format!("{}/", path.trim_end_matches('/')))
+        .collect();
+    let gone = |path: &str| removed.iter().any(|folder| path.starts_with(folder));
+    let mut instruction_files = config.trust.reviewer_files.clone();
+    for (id, reviewer) in &mut config.reviewers {
+        if gone(&reviewer.instructions_file) {
+            instruction_files.insert(id.clone(), reviewer.instructions_file.clone());
+        }
+        reviewer
+            .context_files
+            .retain(|file| !gone(file) || root.join(file).is_file());
+    }
+    for (id, path) in instruction_files {
+        let base = match text_at(root, commit, &path) {
+            Ok(Some(base)) => {
+                if here(&path).as_deref() != Some(base.as_str()) {
+                    config.trust.gate.push(format!("{path} (reviewer {id})"));
+                }
+                base
+            }
+            Ok(None) => continue,
+            Err(why) => {
+                let what = format!("{path} (reviewer {id}) of {source}: {why}");
+                config.trust.unreadable.push(what);
+                UNREAD_INSTRUCTIONS.to_owned()
+            }
+        };
+        config.trust.instructions.insert(id, base);
+    }
+    // The base's packs still count: their policy where the change pins
+    // something else, and their profiles also where it defines its own.
+    for reference in config.trust.base_packs.clone() {
+        // Where the pins agree, loading has read and verified these files.
+        let loaded = config
+            .loaded_packs
+            .iter()
+            .find(|pack| {
+                pack.reference.path == reference.path && pack.reference.digest == reference.digest
+            })
+            .map(|pack| pack.manifest.clone());
+        if let Some(pack) = loaded {
+            config.hold_pack_profiles(&pack);
+            continue;
+        }
+        match base_pack(root, commit, &reference) {
+            Ok(pack) => config.hold_pack(&pack),
+            Err(why) => config
+                .trust
+                .unreadable
+                .push(format!("pack {} of {source}: {why}", reference.path)),
+        }
+    }
+    const PROTECTED: &str = ".vee/policy.yaml";
+    match text_at(root, commit, PROTECTED) {
+        Ok(Some(base)) => {
+            if here(PROTECTED).as_deref() != Some(base.as_str()) {
+                config.trust.gate.push(PROTECTED.to_owned());
+            }
+            config.trust.protected_policy = Some(base);
+        }
+        Ok(None) => {}
+        Err(why) => config
+            .trust
+            .unreadable
+            .push(format!("{PROTECTED} of {source}: {why}")),
+    }
+}
+
+/// The instructions of reviewer `id`: the trusted ref's where it has them,
+/// else the checkout's file.
+pub(crate) fn reviewer_instructions(
+    root: &Path,
+    config: &vee_core::RepositoryConfig,
+    id: &str,
+    reviewer: &vee_core::ReviewerConfig,
+) -> Result<Vec<u8>, String> {
+    match config.trust.instructions.get(id) {
+        Some(text) => Ok(text.clone().into_bytes()),
+        None => crate::source::read_repository_file(root, Path::new(&reviewer.instructions_file)),
+    }
+}
+
+/// Say once per process what could not be read, what the reviewed tree set
+/// that was not used, or that no trusted ref was found. Names neither flags
+/// nor settings that would widen trust.
 pub(crate) fn notice(trust: &vee_core::ConfigTrust) -> Option<String> {
+    let unread = (!trust.unreadable.is_empty()).then(|| {
+        format!(
+            "These of the trusted ref could not be read, so the review is incomplete: {}.",
+            trust.unreadable.join("; ")
+        )
+    });
+    match (unread, settings_notice(trust)) {
+        (Some(unread), Some(rest)) => Some(format!("{unread} {rest}")),
+        (unread, rest) => unread.or(rest),
+    }
+}
+
+fn settings_notice(trust: &vee_core::ConfigTrust) -> Option<String> {
     if let Some(reason) = &trust.missing {
         return Some(format!(
             "{reason}. Settings that start programs, name hosts or pass variables come only from your own configuration; to trust the default branch, set trusted_base in it, e.g. `trusted_base: {{ ref: origin/main }}`."
         ));
     }
-    let first = trust.untrusted.first()?;
-    let more = match trust.untrusted.len() - 1 {
+    let source = if trust.source.is_empty() {
+        "your own configuration"
+    } else {
+        trust.source.as_str()
+    };
+    let and_more = |all: &[String]| match all.len() - 1 {
         0 => String::new(),
         n => format!(" (and {n} more)"),
     };
-    Some(format!(
-        "`.vee.yaml` in this change sets {first}{more}; Vee used the values from {source} instead. Settings that start programs, name hosts or pass variables take effect once the change is merged, or when a person on their own machine allows them. The review ran with the trusted settings.",
-        source = if trust.source.is_empty() {
-            "your own configuration"
-        } else {
-            trust.source.as_str()
-        }
-    ))
+    let gate = (!trust.gate.is_empty()).then(|| {
+        format!(
+            "The gate's settings come from {source}. This change sets {} differently; a stricter value applies now, another once it is merged.",
+            trust.gate.join(", ")
+        )
+    });
+    let Some(first) = trust.untrusted.first() else {
+        return gate;
+    };
+    let more = and_more(&trust.untrusted);
+    let guarded = format!(
+        "`.vee.yaml` in this change sets {first}{more}; Vee used the values from {source} instead. Settings that start programs, name hosts or pass variables take effect once the change is merged, or when a person on their own machine allows them. The review ran with the trusted settings."
+    );
+    Some(match gate {
+        Some(gate) => format!("{guarded} {gate}"),
+        None => guarded,
+    })
 }
 
 /// The message for the review document, which an agent reads: only when
 /// the change set guarded settings that were not used. It names neither a
 /// flag nor a setting that would widen trust.
 pub(crate) fn agent_notice(trust: &vee_core::ConfigTrust) -> Option<String> {
-    if trust.untrusted.is_empty() {
+    if trust.untrusted.is_empty() && trust.gate.is_empty() && trust.unreadable.is_empty() {
         return None;
     }
     notice(&vee_core::ConfigTrust {
@@ -380,5 +662,98 @@ pub(crate) fn show_missing(resolved: &Resolved) {
             missing: Some(reason.clone()),
             ..Default::default()
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{at_ref, hold_files, text_at};
+
+    /// The manifest that counts is the one whose digest was checked, not
+    /// what the folder holds a moment later.
+    #[test]
+    fn a_pinned_pack_counts_as_it_was_verified() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}");
+        };
+        let manifest = |blocks: &str| {
+            format!("schema_version: 1\nname: p\nversion: \"1\"\npolicy_profiles:\n  release:\n    block_severities: {blocks}\n")
+        };
+        let pack = root.join("packs/p");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("pack.yaml"), manifest("[medium]")).unwrap();
+        let digest = vee_core::packs::pack_digest(&pack).unwrap();
+        let base = format!("version: 1\npacks:\n  - {{ path: packs/p, digest: \"{digest}\" }}\n");
+        let settings = root.join(".vee.yaml");
+        std::fs::write(&settings, &base).unwrap();
+        git(&["init", "-q", "-b", "main"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        let own = "policy_profiles:\n  release:\n    block_severities: [critical]\n";
+        std::fs::write(&settings, format!("{base}{own}")).unwrap();
+        let resolved = at_ref(root, "main", "main");
+        let mut config = vee_core::RepositoryConfig::load_with_trust(
+            &settings,
+            root,
+            None,
+            false,
+            resolved.as_source(),
+        )
+        .unwrap();
+        std::fs::write(pack.join("pack.yaml"), manifest("[low]")).unwrap();
+        hold_files(root, &resolved, &mut config);
+        assert_eq!(
+            config.policy_profiles["release"].block_severities,
+            // `high` is the repository's default, `medium` the verified pack's.
+            ["critical", "high", "medium"]
+        );
+    }
+
+    #[test]
+    fn a_file_is_missing_or_unreadable_and_the_two_differ() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(root)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}");
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        std::fs::write(root.join("a.md"), "A\n").unwrap();
+        std::fs::write(root.join("gone.md"), "B\n").unwrap();
+        std::fs::create_dir(root.join("folder")).unwrap();
+        std::fs::write(root.join("folder/file"), "C\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("a.md", root.join("link.md")).unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "c"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        assert_eq!(text_at(root, &head, "./a.md"), Ok(Some("A\n".into())));
+        assert_eq!(text_at(root, &head, "absent.md"), Ok(None));
+        assert!(text_at(root, &head, "folder").is_err());
+        #[cfg(unix)]
+        assert!(text_at(root, &head, "link.md").is_err());
+        let blob = git(&["rev-parse", "HEAD:gone.md"]);
+        let object = root.join(".git/objects").join(&blob[..2]).join(&blob[2..]);
+        std::fs::remove_file(object).unwrap();
+        assert_eq!(
+            text_at(root, &head, "gone.md"),
+            Err("git could not read it".into())
+        );
     }
 }

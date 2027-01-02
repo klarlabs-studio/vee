@@ -213,7 +213,7 @@ pub fn evaluate_gate(
             },
             &gate_findings,
             &policy,
-            analysis_complete && required_reviewers_complete,
+            analysis_complete && required_reviewers_complete && config.trust.unreadable.is_empty(),
             vee_core::GateEvidence {
                 verification_runs: &gate_verification_runs,
                 source_evidence: &gate_evidence,
@@ -285,10 +285,7 @@ pub(crate) fn configured_reviewer_policies(
                         .iter()
                         .filter_map(|value| severity_from_config(value))
                         .collect(),
-                    minimum_confidence: reviewer
-                        .policy
-                        .minimum_confidence
-                        .unwrap_or(config.policy.minimum_confidence),
+                    minimum_confidence: reviewer.policy.threshold(config.policy.minimum_confidence),
                 },
             )
         })
@@ -306,7 +303,7 @@ pub fn effective_config_digest(
         .reviewers
         .iter()
         .map(|(id, reviewer)| {
-            read_repository_file(root, Path::new(&reviewer.instructions_file))
+            crate::trusted_config::reviewer_instructions(root, config, id, reviewer)
                 .map(|bytes| (id.clone(), digest(&bytes)))
                 .map_err(|error| {
                     format!(
