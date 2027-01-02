@@ -1030,3 +1030,16 @@ fn the_schema_fills_in_nothing_a_mode_decides() {
         }
     }
 }
+
+#[test]
+fn a_folder_two_files_name_is_said_with_the_mode_that_applies() {
+    let folder = |mode: &str| {
+        config(
+            REVIEWER,
+            &format!("mode: advisory\nmodes:\n  - {{ paths: [\"src/**\"], mode: {mode} }}\n"),
+        )
+    };
+    let said = reasons(&with(&folder("strict"), "MEDBUG();", &folder("regular")));
+    assert!(said.contains("src/** is strict"), "{said}");
+    assert!(!said.contains("src/** is regular"), "{said}");
+}

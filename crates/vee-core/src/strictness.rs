@@ -14,10 +14,25 @@ pub enum Mode {
 
 /// Turn `mode` into `policy`'s blocking settings, keeping what `written`
 /// states where that is stricter.
-fn resolve(policy: &mut PolicyConfig, mode: Mode, written: Option<&serde_yaml::Value>) {
-    let written = |key: &str| written.is_some_and(|policy| policy.get(key).is_some());
+/// Which of the settings a mode decides a policy writes itself.
+#[derive(Default, Deserialize)]
+struct Stated {
+    block_severities: Option<serde::de::IgnoredAny>,
+    on_unreviewed: Option<serde::de::IgnoredAny>,
+}
+
+/// The same reading as the policies themselves get, names included.
+#[derive(Deserialize)]
+struct StatedFile {
+    #[serde(default)]
+    policy: Option<Stated>,
+    #[serde(default)]
+    policy_profiles: std::collections::BTreeMap<String, Stated>,
+}
+
+fn resolve(policy: &mut PolicyConfig, mode: Mode, stated: Option<&Stated>) {
     let mut blocks: Vec<String> = mode.blocks().iter().map(|&one| one.to_owned()).collect();
-    if written("block_severities") {
+    if stated.is_some_and(|stated| stated.block_severities.is_some()) {
         for severity in &policy.block_severities {
             if !blocks.contains(severity) {
                 blocks.push(severity.clone());
@@ -26,7 +41,8 @@ fn resolve(policy: &mut PolicyConfig, mode: Mode, written: Option<&serde_yaml::V
     }
     policy.block_severities = blocks;
     policy.minimum_confidence = policy.minimum_confidence.min(default_confidence());
-    if !(written("on_unreviewed") && policy.on_unreviewed == "block") {
+    let written = stated.is_some_and(|stated| stated.on_unreviewed.is_some());
+    if !(written && policy.on_unreviewed == "block") {
         policy.on_unreviewed = mode.on_unreviewed().into();
     }
 }
@@ -174,28 +190,27 @@ impl RepositoryConfig {
         // Which single settings the file writes itself: the rest are
         // defaults, and the mode's take their place. A profile is resolved
         // the same way, to be added on top when it is selected.
-        let raw: serde_yaml::Value = serde_yaml::from_str(raw).map_err(|e| e.to_string())?;
-        let stated = |policy: Option<&serde_yaml::Value>, of: &PolicyConfig| {
-            policy
-                .filter(|policy| policy.get("block_severities").is_some())
+        let stated: StatedFile = serde_yaml::from_str(raw).map_err(|e| e.to_string())?;
+        let blocks = |stated: Option<&Stated>, of: &PolicyConfig| {
+            stated
+                .filter(|stated| stated.block_severities.is_some())
                 .map_or_else(Vec::new, |_| of.block_severities.clone())
         };
-        self.written.blocks = stated(raw.get("policy"), &self.policy);
+        self.written.blocks = blocks(stated.policy.as_ref(), &self.policy);
         for (name, profile) in &self.policy_profiles {
-            let written = raw.get("policy_profiles").and_then(|all| all.get(name));
-            self.written
-                .profiles
-                .insert(name.clone(), stated(written, profile));
+            self.written.profiles.insert(
+                name.clone(),
+                blocks(stated.policy_profiles.get(name), profile),
+            );
         }
         // Without a mode the settings stand as they are; what is written is
         // noted all the same, since the file may be merged with one that has one.
         let Some(mode) = self.mode else {
             return Ok(());
         };
-        resolve(&mut self.policy, mode, raw.get("policy"));
+        resolve(&mut self.policy, mode, stated.policy.as_ref());
         for (name, profile) in &mut self.policy_profiles {
-            let written = raw.get("policy_profiles").and_then(|all| all.get(name));
-            resolve(profile, mode, written);
+            resolve(profile, mode, stated.policy_profiles.get(name));
         }
         Ok(())
     }
@@ -278,13 +293,23 @@ impl Policy {
         if report.base_settings_too {
             head.push_str(" (the base branch sets no mode: its own settings count too)");
         }
+        // The base and the change may name one folder twice: the stricter
+        // mode applies, and only that one is said.
+        let mut folders = std::collections::BTreeMap::<&str, Mode>::new();
         for folder in &self.strictness.modes {
-            if folder.mode > report.mode {
-                head.push_str(&format!(
-                    "; {} is {}",
-                    folder.paths.join(", "),
-                    name(folder.mode)
-                ));
+            for path in &folder.paths {
+                let held = folders.entry(path).or_insert(folder.mode);
+                *held = (*held).max(folder.mode);
+            }
+        }
+        for mode in [Mode::Regular, Mode::Strict] {
+            let paths: Vec<&str> = folders
+                .iter()
+                .filter(|(_, one)| **one == mode && mode > report.mode)
+                .map(|(path, _)| *path)
+                .collect();
+            if !paths.is_empty() {
+                head.push_str(&format!("; {} is {}", paths.join(", "), name(mode)));
             }
         }
         let threshold = Mode::confidence(self.minimum_confidence);
@@ -673,6 +698,20 @@ mod run_tests {
     fn confidence_is_named_only_where_it_decided() {
         assert!(unsure_note(Mode::Regular).contains("less than 80% sure"));
         assert!(!unsure_note(Mode::Advisory).contains("sure"));
+    }
+
+    #[test]
+    fn a_profile_named_by_a_number_keeps_what_is_written() {
+        let mut config = load(
+            "mode: regular\npolicy_profiles:\n  2025: { block_severities: [medium], on_unreviewed: block }\n",
+            None,
+        );
+        config.select_policy_profile(Some("2025")).unwrap();
+        assert!(config
+            .policy
+            .block_severities
+            .contains(&"medium".to_owned()));
+        assert_eq!(config.policy.on_unreviewed, "block");
     }
 
     #[test]
