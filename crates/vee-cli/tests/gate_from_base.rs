@@ -1043,3 +1043,18 @@ fn a_folder_two_files_name_is_said_with_the_mode_that_applies() {
     assert!(said.contains("src/** is strict"), "{said}");
     assert!(!said.contains("src/** is regular"), "{said}");
 }
+
+#[test]
+fn the_other_mode_is_answered_with_the_protected_minimum() {
+    let strict = config(REVIEWER, "mode: strict\n");
+    let fixture = Fixture::new(
+        &[
+            (".vee.yaml", &strict),
+            (".vee/policy.yaml", "mode: strict\n"),
+        ],
+        "MEDBUG();",
+        &[],
+    );
+    let said = reasons(&fixture);
+    assert!(said.contains("regular would stop on 1 finding"), "{said}");
+}

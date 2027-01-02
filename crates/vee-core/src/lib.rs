@@ -6891,6 +6891,8 @@ pub struct ConfigTrust {
     pub mode_only_in_change: bool,
     /// A run's `--mode` lowered the configured mode; see [`ModeReport`].
     pub lowered_from: Option<Option<Mode>>,
+    /// The lowest mode a protected policy sets.
+    pub lowest_mode: Option<Mode>,
 }
 
 /// The committed `.vee.yaml` of the trusted source, for
@@ -7247,6 +7249,7 @@ impl RepositoryConfig {
                 base_profiles,
                 mode_only_in_change,
                 lowered_from: None,
+                lowest_mode: None,
                 source: trusted.source.to_owned(),
                 missing: trusted.missing.map(str::to_owned),
                 untrusted,

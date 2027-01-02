@@ -31,7 +31,11 @@ struct StatedFile {
 }
 
 fn resolve(policy: &mut PolicyConfig, mode: Mode, stated: Option<&Stated>) {
-    let mut blocks: Vec<String> = mode.blocks().iter().map(|&one| one.to_owned()).collect();
+    let mut blocks: Vec<String> = mode
+        .severities()
+        .into_iter()
+        .map(|one| format!("{one:?}").to_lowercase())
+        .collect();
     if stated.is_some_and(|stated| stated.block_severities.is_some()) {
         for severity in &policy.block_severities {
             if !blocks.contains(severity) {
@@ -101,6 +105,9 @@ pub struct ModeReport {
         deserialize_with = "present"
     )]
     pub lowered_from: Option<Option<Mode>>,
+    /// The protected policy's lowest mode: no mode stops less.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lowest: Option<Mode>,
 }
 
 /// The strictest mode a folder gives `path`.
@@ -319,6 +326,7 @@ impl Policy {
             |policy: &Policy, finding: &Finding| policy.would_block(reviewer_policies, finding);
         let under = |mode: Mode| {
             let mut policy = self.clone();
+            let mode = report.lowest.map_or(mode, |lowest| mode.max(lowest));
             policy.block_severities = mode.severities();
             policy.block_severities.extend(&self.strictness.also);
             policy.minimum_confidence = threshold;
@@ -380,36 +388,16 @@ impl RepositoryConfig {
     /// Hold the policy to a protected policy's lowest mode: nothing in the
     /// repository or a run goes below it.
     pub fn hold_lowest_mode(&mut self, lowest: Mode) {
-        for severity in lowest.blocks() {
-            if !self
-                .policy
-                .block_severities
-                .iter()
-                .any(|one| one == severity)
-            {
-                self.policy.block_severities.push((*severity).to_owned());
-            }
-        }
-        if lowest > Mode::Advisory {
-            self.policy.minimum_confidence = Mode::confidence(self.policy.minimum_confidence);
-        }
-        if lowest.stops_on_unreviewed() {
-            self.policy.on_unreviewed = "block".into();
-        }
+        // The mode applied as anywhere else; what is stricter stays.
+        let mut under = self.policy.clone();
+        resolve(&mut under, lowest, None);
+        self.policy = packs::strictest(&self.policy, &under);
         self.mode = self.mode.max(Some(lowest));
+        self.trust.lowest_mode = self.trust.lowest_mode.max(Some(lowest));
     }
 }
 
 impl Mode {
-    /// The severities that stop a change.
-    fn blocks(self) -> &'static [&'static str] {
-        match self {
-            Self::Advisory => &[],
-            Self::Regular => &["critical", "high"],
-            Self::Strict => &["critical", "high", "medium"],
-        }
-    }
-
     /// What a changed file no reviewer received does.
     fn on_unreviewed(self) -> &'static str {
         match self {
@@ -641,6 +629,7 @@ mod run_tests {
                     mode,
                     base_settings_too: false,
                     lowered_from: None,
+                    lowest: None,
                 }),
                 Vec::new(),
             ),
@@ -670,6 +659,7 @@ mod run_tests {
                     mode: Mode::Regular,
                     base_settings_too: false,
                     lowered_from: None,
+                    lowest: None,
                 }),
                 Vec::new(),
             ),
@@ -715,6 +705,18 @@ mod run_tests {
     }
 
     #[test]
+    fn a_protected_minimum_stops_as_much_as_the_mode_itself() {
+        let mut config = load(
+            "policy:\n  block_severities: [high]\n  minimum_confidence: 95\n",
+            None,
+        );
+        config.hold_lowest_mode(Mode::Advisory);
+        assert_eq!(config.policy.minimum_confidence, 80);
+        assert!(config.policy.block_severities.contains(&"high".to_owned()));
+        assert_eq!(config.policy.on_unreviewed, "block");
+    }
+
+    #[test]
     fn a_run_that_weakens_only_a_profile_lowers() {
         let settings =
             "policy:\n  block_severities: []\n  on_unreviewed: allow\npolicy_profiles:\n  p: {}\n";
@@ -729,6 +731,7 @@ mod run_tests {
             mode: Mode::Advisory,
             base_settings_too: false,
             lowered_from: Some(None),
+            lowest: None,
         };
         let written = serde_json::to_string(&report).unwrap();
         assert_eq!(

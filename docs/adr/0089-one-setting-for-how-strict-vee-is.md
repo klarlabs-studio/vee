@@ -62,5 +62,5 @@ so once it is merged. A base without a mode counts with its own settings.
 
 - `strict` does not find more than the reviewer finds. It changes what stops a change, not what is looked for.
 - A finding rated too low stays below the line of a mode: a `high` rated `medium` passes all but `strict`, one rated
-  `low` passes every mode. A floor by path is the remedy.
+  `low` passes every mode, unless the configuration itself stops on `low`. A floor by path is the remedy.
 - Without a trusted ref the checkout's settings decide, as for every gate setting.

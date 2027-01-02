@@ -276,6 +276,7 @@ pub(crate) fn mode_report(config: &vee_core::RepositoryConfig) -> Option<vee_cor
         mode,
         base_settings_too: config.trust.mode_only_in_change,
         lowered_from: config.trust.lowered_from,
+        lowest: config.trust.lowest_mode,
     })
 }
 
