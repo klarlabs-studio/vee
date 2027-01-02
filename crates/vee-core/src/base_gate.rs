@@ -86,7 +86,7 @@ impl RepositoryConfig {
             let ReviewerConfig {
                 provider: _,          // The base's; its settings are guarded.
                 instructions_file: _, // The base's, and its text (hold_files).
-                context_files: _,     // The base's list, the checkout's code.
+                context_files: _,     // The checkout's: they describe its code.
                 enabled: _,           // Either side turns it on.
                 include: _,           // Both sides' files.
                 exclude: _,
@@ -108,6 +108,11 @@ impl RepositoryConfig {
                 base_minimum_confidence: _, // Never from a file.
             } = reviewer.policy;
             let mut held = reviewer.clone();
+            // None for a reviewer the change no longer names.
+            held.context_files = self
+                .reviewers
+                .get(id)
+                .map_or_else(Vec::new, |changed| changed.context_files.clone());
             if let Some(changed) = self.reviewers.get(id) {
                 held.enabled |= changed.enabled;
                 held.advisory &= changed.advisory;
@@ -201,11 +206,13 @@ impl RepositoryConfig {
         };
         differ("review", review(self), review(base));
         for (id, reviewer) in &base.reviewers {
-            differ(
-                &format!("reviewers.{id}"),
-                json_of(&self.reviewers.get(id)),
-                json_of(reviewer),
-            );
+            let ours = self.reviewers.get(id);
+            // The list of files that describe the code is the checkout's.
+            let mut theirs = reviewer.clone();
+            if let Some(ours) = ours {
+                theirs.context_files = ours.context_files.clone();
+            }
+            differ(&format!("reviewers.{id}"), json_of(&ours), json_of(&theirs));
         }
         differ("approval", json_of(&self.approval), json_of(&base.approval));
         differ(

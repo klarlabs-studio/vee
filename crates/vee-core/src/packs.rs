@@ -153,6 +153,16 @@ pub fn list_entry<T>(entries: &mut Vec<PackEntry<T>>, entry: PackEntry<T>) -> Re
     Ok(())
 }
 
+/// How a file of a pack is named, in the listing and in the manifest alike:
+/// with `/`, without empty or `.` parts.
+fn pack_name(path: &str) -> String {
+    path.replace('\\', "/")
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// The one reading of a pack's files, from a folder or from Git: the limits
 /// are checked on the listed sizes before anything is read, and names are
 /// spelled with `/`.
@@ -169,7 +179,7 @@ pub fn assemble_pack<T>(
     // Two spellings of one name would leave a file out of the digest.
     let mut names = BTreeMap::new();
     for entry in &entries {
-        if let Some(other) = names.insert(entry.name.replace('\\', "/"), &entry.name) {
+        if let Some(other) = names.insert(pack_name(&entry.name), &entry.name) {
             return Err(format!(
                 "pack has two files with one name: {other} and {}",
                 entry.name
@@ -185,7 +195,7 @@ pub fn assemble_pack<T>(
         if total > MAX_PACK_BYTES {
             return Err(too_much());
         }
-        files.insert(entry.name.replace('\\', "/"), bytes);
+        files.insert(pack_name(&entry.name), bytes);
     }
     if !files.contains_key(PACK_MANIFEST) {
         return Err(format!("pack has no {PACK_MANIFEST}"));
@@ -237,7 +247,8 @@ pub fn manifest_of(files: &BTreeMap<String, Vec<u8>>) -> Result<PolicyPack, Stri
     let pack: PolicyPack =
         serde_yaml::from_slice(manifest).map_err(|error| format!("{PACK_MANIFEST}: {error}"))?;
     validate_pack(&pack, &|file| {
-        file.to_str().is_some_and(|file| files.contains_key(file))
+        file.to_str()
+            .is_some_and(|file| files.contains_key(&pack_name(file)))
     })?;
     Ok(pack)
 }
@@ -523,6 +534,27 @@ pub fn strictest(repository: &PolicyConfig, pack: &PolicyConfig) -> PolicyConfig
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pack_file_loads_however_its_path_is_spelled() {
+        for (on_disk, written) in [
+            ("prompts/review.md", "prompts//review.md"),
+            ("prompts/review.md", "prompts/./review.md"),
+            ("a\\b.md", "a\\b.md"),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let file = directory.path().join(on_disk);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "Review.\n").unwrap();
+            std::fs::write(
+                directory.path().join(PACK_MANIFEST),
+                format!("schema_version: 1\nname: p\nversion: \"1\"\nreviewers:\n  r: {{ instructions_file: '{written}' }}\n"),
+            )
+            .unwrap();
+            let files = pack_files(directory.path()).unwrap();
+            manifest_of(&files).unwrap_or_else(|error| panic!("{written}: {error}"));
+        }
+    }
 
     #[test]
     fn a_listing_stops_at_the_first_file_over_the_limit() {

@@ -656,3 +656,40 @@ fn a_change_may_move_a_pack() {
     let (status, said) = fixture.review(Some("main"), &[]);
     assert_eq!(status, "block", "{said}");
 }
+
+#[test]
+fn a_change_may_rename_a_reviewers_context_file() {
+    let listing = |file: &str| {
+        let reviewer = format!(
+            "  r: {{ provider: fake, instructions_file: reviewer.md, context_files: [{file}] }}\n"
+        );
+        config(&reviewer, "")
+    };
+    let (old, new) = (listing("old.md"), listing("new.md"));
+    let fixture = Fixture::new(
+        &[(".vee.yaml", &old), ("old.md", "About the code.\n")],
+        "fine();",
+        &[
+            (".vee.yaml", &new),
+            ("old.md", DELETED),
+            ("new.md", "About the code.\n"),
+        ],
+    );
+    let (status, said) = fixture.review(Some("main"), &[]);
+    assert_eq!(status, "pass", "{said}");
+    assert!(!said.contains("reviewers.r"), "{said}");
+}
+
+#[test]
+fn a_doubled_separator_still_takes_the_bases_instructions() {
+    let reviewer = "  r: { provider: fake, instructions_file: prompts//r.md }\n";
+    let settings = config(reviewer, "");
+    let fixture = Fixture::new(
+        &[(".vee.yaml", &settings), ("prompts/r.md", "BASE-PROMPT\n")],
+        "fine();",
+        &[("prompts/r.md", "CHANGED-PROMPT\n")],
+    );
+    let (_, said) = fixture.review(Some("main"), &[]);
+    let sent = fixture.reviewer_was_sent();
+    assert!(sent.contains("BASE-PROMPT"), "{said}");
+}
