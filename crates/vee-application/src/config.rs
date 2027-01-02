@@ -250,32 +250,91 @@ pub fn apply_protected_policy(root: &Path, config: &mut RepositoryConfig) -> Res
     Ok(())
 }
 
+/// A protected policy's settings as its file has them: those of a policy,
+/// beside the lowest mode. Read from the text, so that every value is
+/// converted as in `.vee.yaml`.
+#[derive(serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ProtectedFile {
+    /// Read by [`ProtectedWrites`].
+    #[serde(rename = "mode")]
+    _mode: serde::de::IgnoredAny,
+    required_reviewers: Vec<String>,
+    required_verifications: Vec<String>,
+    block_severities: Vec<String>,
+    minimum_confidence: u8,
+    on_incomplete: String,
+    on_unreviewed: String,
+    acceptance: vee_core::AcceptancePolicyConfig,
+    severity_floors: Vec<vee_core::SeverityFloor>,
+    automatic_approval: Option<bool>,
+}
+
+impl Default for ProtectedFile {
+    fn default() -> Self {
+        let policy = vee_core::PolicyConfig::default();
+        Self {
+            _mode: serde::de::IgnoredAny,
+            required_reviewers: policy.required_reviewers,
+            required_verifications: policy.required_verifications,
+            block_severities: policy.block_severities,
+            minimum_confidence: policy.minimum_confidence,
+            on_incomplete: policy.on_incomplete,
+            on_unreviewed: policy.on_unreviewed,
+            acceptance: policy.acceptance,
+            severity_floors: policy.severity_floors,
+            automatic_approval: policy.automatic_approval,
+        }
+    }
+}
+
+/// Every field is named, so that a new setting of a policy does not build
+/// until this file can hold it.
+impl From<ProtectedFile> for vee_core::PolicyConfig {
+    fn from(file: ProtectedFile) -> Self {
+        Self {
+            required_reviewers: file.required_reviewers,
+            required_verifications: file.required_verifications,
+            block_severities: file.block_severities,
+            minimum_confidence: file.minimum_confidence,
+            on_incomplete: file.on_incomplete,
+            on_unreviewed: file.on_unreviewed,
+            acceptance: file.acceptance,
+            severity_floors: file.severity_floors,
+            automatic_approval: file.automatic_approval,
+        }
+    }
+}
+
+/// The lowest mode, which is no single setting of a policy (ADR 0089), and
+/// which settings the file writes itself.
+#[derive(Default, serde::Deserialize)]
+struct ProtectedWrites {
+    mode: Option<vee_core::Mode>,
+    block_severities: Option<serde::de::IgnoredAny>,
+    minimum_confidence: Option<serde::de::IgnoredAny>,
+    on_incomplete: Option<serde::de::IgnoredAny>,
+    on_unreviewed: Option<serde::de::IgnoredAny>,
+}
+
 fn add_protected(config: &mut RepositoryConfig, bytes: &[u8], name: &str) -> Result<(), String> {
-    let mut value: serde_yaml::Value =
-        serde_yaml::from_slice(bytes).map_err(|error| format!("{name}: {error}"))?;
-    // The lowest mode is no single setting of a policy (ADR 0089).
-    let lowest: Option<vee_core::Mode> = value
-        .as_mapping_mut()
-        .and_then(|mapping| mapping.remove("mode"))
-        .map(serde_yaml::from_value)
-        .transpose()
-        .map_err(|error| format!("{name}: mode: {error}"))?;
-    let stated = |key: &str| value.get(key).is_some();
+    let failed = |error: serde_yaml::Error| format!("{name}: {error}");
+    // `None` for a file without content.
+    let file: Option<ProtectedFile> = serde_yaml::from_slice(bytes).map_err(failed)?;
+    let writes: Option<ProtectedWrites> = serde_yaml::from_slice(bytes).map_err(failed)?;
+    let writes = writes.unwrap_or_default();
+    let lowest = writes.mode;
     // `minimum_confidence` has a default, so only a threshold the file states
     // is applied.
-    let sets_confidence = stated("minimum_confidence");
+    let sets_confidence = writes.minimum_confidence.is_some();
     // Beside a mode, only what is written counts: the defaults of a policy
     // would raise it.
     let (blocks, incomplete, unreviewed) = (
-        lowest.is_none() || stated("block_severities"),
-        lowest.is_none() || stated("on_incomplete"),
-        lowest.is_none() || stated("on_unreviewed"),
+        lowest.is_none() || writes.block_severities.is_some(),
+        lowest.is_none() || writes.on_incomplete.is_some(),
+        lowest.is_none() || writes.on_unreviewed.is_some(),
     );
-    let mut protected: vee_core::PolicyConfig = if value.is_null() {
-        vee_core::PolicyConfig::default()
-    } else {
-        serde_yaml::from_value(value).map_err(|error| format!("{name}: {error}"))?
-    };
+    let mut protected = file.map_or_else(vee_core::PolicyConfig::default, Into::into);
     if !blocks {
         protected.block_severities.clear();
     }
