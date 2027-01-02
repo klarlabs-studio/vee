@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 mod base_gate;
 mod strictness;
-pub use strictness::{Mode, ModeReport, PathMode, Strictness, Written, LOWERED, PASSED_OVER};
+pub use strictness::{
+    strictest_folder, Mode, ModeReport, PathMode, Strictness, Written, LOWERED, PASSED_OVER,
+};
 pub mod lifecycle;
 pub mod packs;
 pub mod paths;

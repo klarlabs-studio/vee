@@ -291,7 +291,7 @@ pub(crate) fn folder_modes(
     Ok(vee_core::Strictness::of(
         &config.modes,
         change_set.files.iter().map(|file| file.path.as_str()),
-        crate::file_change::renamed(root, change_set)?,
+        crate::file_change::moved_modes(root, change_set, &config.modes)?,
     ))
 }
 

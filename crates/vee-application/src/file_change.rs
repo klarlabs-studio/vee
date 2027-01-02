@@ -90,23 +90,38 @@ pub(crate) fn deleted_files(
     Ok(by_content)
 }
 
-/// New name to old name of every file the change moves with its content.
-pub(crate) fn renamed(
+/// For every file the change moves with its content: the strictest folder mode
+/// of the places it may have come from.
+pub(crate) fn moved_modes(
     root: &Path,
     change_set: &ChangeSet,
-) -> Result<BTreeMap<String, Vec<String>>, String> {
-    let deleted = deleted_files(root, change_set)?;
+    modes: &[vee_core::PathMode],
+) -> Result<BTreeMap<String, vee_core::Mode>, String> {
+    if modes.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    // One mode for each content, however many files had it.
+    let came_from: BTreeMap<String, vee_core::Mode> = deleted_files(root, change_set)?
+        .into_iter()
+        .filter_map(|(content, paths)| {
+            let strictest = paths
+                .iter()
+                .filter_map(|path| vee_core::strictest_folder(modes, path))
+                .max()?;
+            Some((content, strictest))
+        })
+        .collect();
     let mut moved = BTreeMap::new();
     for file in &change_set.files {
         if file.status == "deleted" {
             continue;
         }
-        let Some(old) = deleted.get(&file.content_digest) else {
+        let Some(mode) = came_from.get(&file.content_digest) else {
             continue;
         };
         // Only a new path can be where a file went.
         if vee_git::read_snapshot_base_file(root, change_set, Path::new(&file.path))?.is_none() {
-            moved.insert(file.path.clone(), old.clone());
+            moved.insert(file.path.clone(), *mode);
         }
     }
     Ok(moved)

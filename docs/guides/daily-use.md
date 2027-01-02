@@ -122,4 +122,7 @@ modes:
     mode: strict
 ```
 
-A folder can only raise the mode. The [README](../../README.md#how-strict-vee-is) has the details.
+A folder can only raise the mode. Severities you write under `policy.block_severities` stop a change under every mode, so
+remove them if changing `mode` alone should make Vee looser.
+
+The [README](../../README.md#how-strict-vee-is) has the details.

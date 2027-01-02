@@ -985,3 +985,21 @@ fn the_schema_refuses_an_empty_folder_pattern() {
     assert!(validator.is_valid(&modes("data/**")));
     assert!(!validator.is_valid(&modes("")));
 }
+
+#[test]
+fn a_run_cannot_be_said_to_lower_what_the_protected_policy_holds() {
+    let strict = config(REVIEWER, "mode: strict\n");
+    let fixture = Fixture::new(
+        &[
+            (".vee.yaml", &strict),
+            (".vee/policy.yaml", "mode: strict\n"),
+        ],
+        "MEDBUG();",
+        &[],
+    );
+    let output = fixture.run(Some("main"), &["--mode", "advisory"]);
+    let review: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(review["gate"]["status"], "block", "{review}");
+    let reasons = review["gate"]["reasons"].to_string();
+    assert!(!reasons.contains("mode lowered"), "{reasons}");
+}

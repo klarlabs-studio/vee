@@ -47,14 +47,23 @@ fn load_for_run(
         return Ok(configured);
     };
     let mut run = load(Some(mode))?;
-    if configured.stops_more_than(&run) {
+    // Judged on what is really in force: the base's files and the protected
+    // policy can keep what the run would give up.
+    let in_force = |config: &RepositoryConfig| -> Result<RepositoryConfig, String> {
+        let mut config = config.clone();
+        crate::trusted_config::hold_files(root, trusted, &mut config);
+        apply_protected_policy(root, &mut config)?;
+        Ok(config)
+    };
+    let held = in_force(&configured)?;
+    if held.stops_more_than(&in_force(&run)?) {
         if crate::trusted_config::in_ci() && !configured.ci_may_lower_mode {
             eprintln!(
                 "vee: --mode is ignored: `vee ci` lowers the mode only where the base branch sets ci_may_lower_mode."
             );
             return Ok(configured);
         }
-        run.trust.lowered_from = Some(configured.mode);
+        run.trust.lowered_from = Some(held.mode);
     }
     Ok(run)
 }

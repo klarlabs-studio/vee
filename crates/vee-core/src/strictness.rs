@@ -59,7 +59,7 @@ pub struct Strictness {
     modes: Vec<PathMode>,
     /// New name to old name of each moved file.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    renamed: std::collections::BTreeMap<String, Vec<String>>,
+    renamed: std::collections::BTreeMap<String, Mode>,
     /// For a finding without a file: the strictest of any changed file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     anywhere: Option<Mode>,
@@ -87,6 +87,15 @@ pub struct ModeReport {
     pub lowered_from: Option<Option<Mode>>,
 }
 
+/// The strictest mode a folder gives `path`.
+pub fn strictest_folder(modes: &[PathMode], path: &str) -> Option<Mode> {
+    modes
+        .iter()
+        .filter(|one| one.paths.iter().any(|glob| glob_matches(glob, path)))
+        .map(|one| one.mode)
+        .max()
+}
+
 /// A field that is there holds a value, also when that value is `null`.
 fn present<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Option<Mode>>, D::Error> {
     Option::<Mode>::deserialize(from).map(Some)
@@ -96,7 +105,7 @@ impl Strictness {
     pub fn of<'a>(
         modes: &[PathMode],
         changed: impl IntoIterator<Item = &'a str>,
-        renamed: std::collections::BTreeMap<String, Vec<String>>,
+        renamed: std::collections::BTreeMap<String, Mode>,
     ) -> Self {
         let mut folders = Self {
             modes: modes.to_vec(),
@@ -124,22 +133,13 @@ impl Strictness {
         self
     }
 
-    /// The strictest folder mode of `path` under its name and its old one;
+    /// The strictest folder mode of `path`, by its name and by where it was;
     /// `None` where no folder names it.
     pub fn mode_of(&self, path: Option<&str>) -> Option<Mode> {
         let Some(path) = path else {
             return self.anywhere;
         };
-        let old = self.renamed.get(path).map_or(&[][..], Vec::as_slice);
-        self.modes
-            .iter()
-            .filter(|one| {
-                one.paths.iter().any(|glob| {
-                    glob_matches(glob, path) || old.iter().any(|old| glob_matches(glob, old))
-                })
-            })
-            .map(|one| one.mode)
-            .max()
+        strictest_folder(&self.modes, path).max(self.renamed.get(path).copied())
     }
 }
 
@@ -504,7 +504,7 @@ mod folder_tests {
             folder("pay/**", Mode::Strict),
             folder("docs/**", Mode::Advisory),
         ];
-        let renamed = [("lib/moved.rs".to_owned(), vec!["pay/moved.rs".to_owned()])];
+        let renamed = [("lib/moved.rs".to_owned(), Mode::Strict)];
         let folders = Strictness::of(&modes, ["lib/moved.rs", "docs/a.md"], renamed.into());
         assert_eq!(folders.mode_of(Some("pay/x.rs")), Some(Mode::Strict));
         assert_eq!(folders.mode_of(Some("lib/moved.rs")), Some(Mode::Strict));
