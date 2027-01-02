@@ -1,6 +1,6 @@
 # ADR 0089: One setting for how strict Vee is
 
-- **Status:** Accepted (2027-01-01), the decision; the points under "Chosen here" are proposed
+- **Status:** Accepted (2027-01-01); the points under "Chosen here" accepted on 2027-01-02
 - **Date:** 2027-01-01
 - **Issue:** [#245](https://github.com/klarlabs-studio/vee/issues/245)
 - **Builds on:** [ADR 0088](0088-the-gates-settings-come-from-the-base-branch.md), [ADR 0085](0085-severity-is-decided-from-facts.md)
