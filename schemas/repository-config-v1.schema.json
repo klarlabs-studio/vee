@@ -754,7 +754,7 @@
         "on_unreviewed": {
           "enum": ["block", "allow"],
           "default": "block",
-          "description": "block: a changed file inside review.include/exclude that no reviewer received leaves the analysis incomplete. allow: such files are only reported in unreviewed_paths."
+          "description": "block: a changed file inside review.include/exclude that no reviewer received leaves the analysis incomplete. allow: such files are only reported in unreviewed_paths, except under a folder whose mode is strict, where the analysis is incomplete."
         },
         "on_incomplete": {
           "enum": [

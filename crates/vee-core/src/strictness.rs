@@ -308,8 +308,14 @@ impl Policy {
             .iter()
             .filter(|finding| {
                 let confidence = finding.confidence.unwrap_or(0);
+                // Only where a sure finding would have stopped the change.
+                let sure = Finding {
+                    confidence: Some(100),
+                    ..(**finding).clone()
+                };
                 confidence < threshold
                     && self.effective_severity(finding).rank() >= Severity::High.rank()
+                    && self.would_block(&Default::default(), &sure)
             })
             .count();
         let mut notes = vec![head];
@@ -590,6 +596,45 @@ mod run_tests {
         });
         config.select_policy_profile(None).unwrap();
         assert!(config.policy.block_severities.contains(&"low".to_owned()));
+    }
+
+    /// What the notes say about one high finding Vee is 70% sure of.
+    fn unsure_note(mode: Mode) -> String {
+        let blocks = match mode {
+            Mode::Advisory => Vec::new(),
+            _ => vec![Severity::Critical, Severity::High],
+        };
+        let policy = Policy {
+            block_severities: blocks,
+            minimum_confidence: 80,
+            required_review_complete: false,
+            required_verifications: Vec::new(),
+            analyzer_block_levels: Default::default(),
+            severity_floors: Vec::new(),
+            strictness: Strictness::of(&[], [], Default::default()).reporting(
+                Some(ModeReport {
+                    mode,
+                    base_settings_too: false,
+                    lowered_from: None,
+                }),
+                Vec::new(),
+            ),
+        };
+        let finding: Finding = serde_json::from_value(serde_json::json!({
+            "id": "f", "fingerprint": "f", "category": "correctness", "severity": "high",
+            "confidence": 70, "rationale": "wrong", "path": "a.rs", "line": 1,
+            "provenance": "model_inference"
+        }))
+        .unwrap();
+        policy
+            .mode_notes(GateStatus::Pass, 0, &[&finding])
+            .join("; ")
+    }
+
+    #[test]
+    fn confidence_is_named_only_where_it_decided() {
+        assert!(unsure_note(Mode::Regular).contains("less than 80% sure"));
+        assert!(!unsure_note(Mode::Advisory).contains("sure"));
     }
 
     #[test]

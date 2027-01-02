@@ -3218,13 +3218,33 @@ pub fn repository_map(repositories: &[PathBuf]) -> Result<crate::repository_map:
 /// The gate as it stands now; that a run lowered the mode stays with the
 /// review, which therefore never approves by itself (ADR 0089).
 fn replace_gate(review: &mut ReviewResult, mut gate: vee_core::GateDecision) {
-    let lowered = review
-        .gate
-        .reasons
-        .iter()
-        .filter(|reason| reason.starts_with(vee_core::LOWERED));
-    gate.reasons.extend(lowered.cloned());
+    keep_lowered(&review.gate.reasons, &mut gate.reasons);
     review.gate = gate;
+}
+
+fn keep_lowered(old: &[String], new: &mut Vec<String>) {
+    for reason in old {
+        if reason.starts_with(vee_core::LOWERED) && !new.contains(reason) {
+            new.push(reason.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod lowering_tests {
+    #[test]
+    fn a_lowering_is_said_once() {
+        let lowered = format!(
+            "{}strict to advisory for this run by --mode",
+            vee_core::LOWERED
+        );
+        let mut fresh = vec![lowered.clone()];
+        super::keep_lowered(std::slice::from_ref(&lowered), &mut fresh);
+        assert_eq!(fresh, std::slice::from_ref(&lowered));
+        let mut without = Vec::new();
+        super::keep_lowered(std::slice::from_ref(&lowered), &mut without);
+        assert_eq!(without, [lowered]);
+    }
 }
 
 #[cfg(test)]
