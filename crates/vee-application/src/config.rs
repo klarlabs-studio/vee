@@ -309,12 +309,21 @@ impl From<ProtectedFile> for vee_core::PolicyConfig {
 /// The lowest mode, which is no single setting of a policy (ADR 0089), and
 /// which settings the file writes itself.
 #[derive(Default, serde::Deserialize)]
+#[serde(default)]
 struct ProtectedWrites {
+    /// A written mode is one of the modes: `null` is refused.
+    #[serde(deserialize_with = "written_mode")]
     mode: Option<vee_core::Mode>,
-    block_severities: Option<serde::de::IgnoredAny>,
-    minimum_confidence: Option<serde::de::IgnoredAny>,
-    on_incomplete: Option<serde::de::IgnoredAny>,
-    on_unreviewed: Option<serde::de::IgnoredAny>,
+    block_severities: vee_core::Present,
+    minimum_confidence: vee_core::Present,
+    on_incomplete: vee_core::Present,
+    on_unreviewed: vee_core::Present,
+}
+
+fn written_mode<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<Option<vee_core::Mode>, D::Error> {
+    <vee_core::Mode as serde::Deserialize>::deserialize(from).map(Some)
 }
 
 fn add_protected(config: &mut RepositoryConfig, bytes: &[u8], name: &str) -> Result<(), String> {
@@ -326,13 +335,13 @@ fn add_protected(config: &mut RepositoryConfig, bytes: &[u8], name: &str) -> Res
     let lowest = writes.mode;
     // `minimum_confidence` has a default, so only a threshold the file states
     // is applied.
-    let sets_confidence = writes.minimum_confidence.is_some();
+    let sets_confidence = writes.minimum_confidence.0;
     // Beside a mode, only what is written counts: the defaults of a policy
     // would raise it.
     let (blocks, incomplete, unreviewed) = (
-        lowest.is_none() || writes.block_severities.is_some(),
-        lowest.is_none() || writes.on_incomplete.is_some(),
-        lowest.is_none() || writes.on_unreviewed.is_some(),
+        lowest.is_none() || writes.block_severities.0,
+        lowest.is_none() || writes.on_incomplete.0,
+        lowest.is_none() || writes.on_unreviewed.0,
     );
     let mut protected = file.map_or_else(vee_core::PolicyConfig::default, Into::into);
     if !blocks {

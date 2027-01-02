@@ -16,9 +16,20 @@ pub enum Mode {
 /// states where that is stricter.
 /// Which of the settings a mode decides a policy writes itself.
 #[derive(Default, Deserialize)]
+#[serde(default)]
 struct Stated {
-    block_severities: Option<serde::de::IgnoredAny>,
-    on_unreviewed: Option<serde::de::IgnoredAny>,
+    block_severities: Present,
+    on_unreviewed: Present,
+}
+
+/// Whether a key appears, whatever its value: a written `null` is written.
+#[derive(Clone, Copy, Default)]
+pub struct Present(pub bool);
+
+impl<'de> Deserialize<'de> for Present {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        serde::de::IgnoredAny::deserialize(from).map(|_| Self(true))
+    }
 }
 
 /// The same reading as the policies themselves get, names included.
@@ -36,7 +47,7 @@ fn resolve(policy: &mut PolicyConfig, mode: Mode, stated: Option<&Stated>) {
         .into_iter()
         .map(|one| format!("{one:?}").to_lowercase())
         .collect();
-    if stated.is_some_and(|stated| stated.block_severities.is_some()) {
+    if stated.is_some_and(|stated| stated.block_severities.0) {
         for severity in &policy.block_severities {
             if !blocks.contains(severity) {
                 blocks.push(severity.clone());
@@ -45,8 +56,10 @@ fn resolve(policy: &mut PolicyConfig, mode: Mode, stated: Option<&Stated>) {
     }
     policy.block_severities = blocks;
     policy.minimum_confidence = policy.minimum_confidence.min(default_confidence());
-    let written = stated.is_some_and(|stated| stated.on_unreviewed.is_some());
-    if !(written && policy.on_unreviewed == "block") {
+    // A written `block` stays and a written `allow` gives way to the mode;
+    // anything else stays as it is, to be refused.
+    let written = stated.is_some_and(|stated| stated.on_unreviewed.0);
+    if !written || policy.on_unreviewed == "allow" {
         policy.on_unreviewed = mode.on_unreviewed().into();
     }
 }
@@ -200,7 +213,7 @@ impl RepositoryConfig {
         let stated: StatedFile = serde_yaml::from_str(raw).map_err(|e| e.to_string())?;
         let blocks = |stated: Option<&Stated>, of: &PolicyConfig| {
             stated
-                .filter(|stated| stated.block_severities.is_some())
+                .filter(|stated| stated.block_severities.0)
                 .map_or_else(Vec::new, |_| of.block_severities.clone())
         };
         self.written.blocks = blocks(stated.policy.as_ref(), &self.policy);
