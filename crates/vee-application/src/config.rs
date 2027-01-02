@@ -10,17 +10,62 @@ pub fn load_repository_config(root: &Path) -> Result<RepositoryConfig, String> {
     let user_config = user_config_path();
     let force_offline = offline_override_enabled()?;
     let trusted = crate::trusted_config::resolve(root, user_config.as_deref());
-    let mut config = RepositoryConfig::load_with_trust(
-        &repository_config,
+    let mut config = load_for_run(
         root,
+        &repository_config,
         user_config.as_deref(),
         force_offline,
-        trusted.as_source(),
-    )
-    .inspect_err(|_| crate::trusted_config::show_missing(&trusted))?;
+        &trusted,
+    )?;
     crate::trusted_config::hold_files(root, &trusted, &mut config);
     crate::trusted_config::show_notice(&config.trust);
     Ok(config)
+}
+
+/// Load, and apply this run's `--mode` where it may count: in `vee ci` a
+/// lowering one only where the base allows it.
+fn load_for_run(
+    root: &Path,
+    path: &Path,
+    user_config: Option<&Path>,
+    force_offline: bool,
+    trusted: &crate::trusted_config::Resolved,
+) -> Result<RepositoryConfig, String> {
+    let load = |mode| {
+        RepositoryConfig::load_for_run(
+            path,
+            root,
+            user_config,
+            force_offline,
+            trusted.as_source(),
+            mode,
+        )
+        .inspect_err(|_| crate::trusted_config::show_missing(trusted))
+    };
+    let configured = load(None)?;
+    let Some(mode) = crate::trusted_config::run_mode() else {
+        return Ok(configured);
+    };
+    let mut run = load(Some(mode))?;
+    // Judged on what is really in force: the base's files and the protected
+    // policy can keep what the run would give up.
+    let in_force = |config: &RepositoryConfig| -> Result<RepositoryConfig, String> {
+        let mut config = config.clone();
+        crate::trusted_config::hold_files(root, trusted, &mut config);
+        apply_protected_policy(root, &mut config)?;
+        Ok(config)
+    };
+    let held = in_force(&configured)?;
+    if held.stops_more_than(&in_force(&run)?) {
+        if crate::trusted_config::in_ci() && !configured.ci_may_lower_mode {
+            eprintln!(
+                "vee: --mode is ignored: `vee ci` lowers the mode only where the base branch sets ci_may_lower_mode."
+            );
+            return Ok(configured);
+        }
+        run.trust.lowered_from = Some(held.mode);
+    }
+    Ok(run)
 }
 
 /// Load repository configuration merged with an explicit user provider config
@@ -31,14 +76,13 @@ pub fn load_repository_config_with_user_config(
 ) -> Result<RepositoryConfig, String> {
     let user_config = user_config.filter(|path| path.exists());
     let trusted = crate::trusted_config::resolve(root, user_config);
-    let mut config = RepositoryConfig::load_with_trust(
-        &root.join(".vee.yaml"),
+    let mut config = load_for_run(
         root,
+        &root.join(".vee.yaml"),
         user_config,
         offline_override_enabled()?,
-        trusted.as_source(),
-    )
-    .inspect_err(|_| crate::trusted_config::show_missing(&trusted))?;
+        &trusted,
+    )?;
     crate::trusted_config::hold_files(root, &trusted, &mut config);
     crate::trusted_config::show_notice(&config.trust);
     Ok(config)
@@ -206,15 +250,109 @@ pub fn apply_protected_policy(root: &Path, config: &mut RepositoryConfig) -> Res
     Ok(())
 }
 
+/// A protected policy's settings as its file has them: those of a policy,
+/// beside the lowest mode. Read from the text, so that every value is
+/// converted as in `.vee.yaml`.
+#[derive(serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ProtectedFile {
+    /// Read by [`ProtectedWrites`].
+    #[serde(rename = "mode")]
+    _mode: serde::de::IgnoredAny,
+    required_reviewers: Vec<String>,
+    required_verifications: Vec<String>,
+    block_severities: Vec<String>,
+    minimum_confidence: u8,
+    on_incomplete: String,
+    on_unreviewed: String,
+    acceptance: vee_core::AcceptancePolicyConfig,
+    severity_floors: Vec<vee_core::SeverityFloor>,
+    automatic_approval: Option<bool>,
+}
+
+impl Default for ProtectedFile {
+    fn default() -> Self {
+        let policy = vee_core::PolicyConfig::default();
+        Self {
+            _mode: serde::de::IgnoredAny,
+            required_reviewers: policy.required_reviewers,
+            required_verifications: policy.required_verifications,
+            block_severities: policy.block_severities,
+            minimum_confidence: policy.minimum_confidence,
+            on_incomplete: policy.on_incomplete,
+            on_unreviewed: policy.on_unreviewed,
+            acceptance: policy.acceptance,
+            severity_floors: policy.severity_floors,
+            automatic_approval: policy.automatic_approval,
+        }
+    }
+}
+
+/// Every field is named, so that a new setting of a policy does not build
+/// until this file can hold it.
+impl From<ProtectedFile> for vee_core::PolicyConfig {
+    fn from(file: ProtectedFile) -> Self {
+        Self {
+            required_reviewers: file.required_reviewers,
+            required_verifications: file.required_verifications,
+            block_severities: file.block_severities,
+            minimum_confidence: file.minimum_confidence,
+            on_incomplete: file.on_incomplete,
+            on_unreviewed: file.on_unreviewed,
+            acceptance: file.acceptance,
+            severity_floors: file.severity_floors,
+            automatic_approval: file.automatic_approval,
+        }
+    }
+}
+
+/// The lowest mode, which is no single setting of a policy (ADR 0089), and
+/// which settings the file writes itself.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct ProtectedWrites {
+    /// A written mode is one of the modes: `null` is refused.
+    #[serde(deserialize_with = "written_mode")]
+    mode: Option<vee_core::Mode>,
+    block_severities: vee_core::Present,
+    minimum_confidence: vee_core::Present,
+    on_incomplete: vee_core::Present,
+    on_unreviewed: vee_core::Present,
+}
+
+fn written_mode<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<Option<vee_core::Mode>, D::Error> {
+    <vee_core::Mode as serde::Deserialize>::deserialize(from).map(Some)
+}
+
 fn add_protected(config: &mut RepositoryConfig, bytes: &[u8], name: &str) -> Result<(), String> {
-    let protected: vee_core::PolicyConfig =
-        serde_yaml::from_slice(bytes).map_err(|error| format!("{name}: {error}"))?;
+    let failed = |error: serde_yaml::Error| format!("{name}: {error}");
+    // `None` for a file without content.
+    let file: Option<ProtectedFile> = serde_yaml::from_slice(bytes).map_err(failed)?;
+    let writes: Option<ProtectedWrites> = serde_yaml::from_slice(bytes).map_err(failed)?;
+    let writes = writes.unwrap_or_default();
+    let lowest = writes.mode;
     // `minimum_confidence` has a default, so only a threshold the file states
     // is applied.
-    let sets_confidence = serde_yaml::from_slice::<serde_yaml::Value>(bytes)
-        .ok()
-        .and_then(|value| value.get("minimum_confidence").cloned())
-        .is_some();
+    let sets_confidence = writes.minimum_confidence.0;
+    // Beside a mode, only what is written counts: the defaults of a policy
+    // would raise it.
+    let (blocks, incomplete, unreviewed) = (
+        lowest.is_none() || writes.block_severities.0,
+        lowest.is_none() || writes.on_incomplete.0,
+        lowest.is_none() || writes.on_unreviewed.0,
+    );
+    let mut protected = file.map_or_else(vee_core::PolicyConfig::default, Into::into);
+    if !blocks {
+        protected.block_severities.clear();
+    }
+    if !incomplete {
+        protected.on_incomplete = "allow".into();
+    }
+    if !unreviewed {
+        protected.on_unreviewed = "allow".into();
+    }
     if protected.minimum_confidence > 100 {
         return Err("protected policy minimum_confidence must be 0..=100".into());
     }
@@ -269,6 +407,10 @@ fn add_protected(config: &mut RepositoryConfig, bytes: &[u8], name: &str) -> Res
     config.policy.required_verifications.sort();
     config.policy.required_verifications.dedup();
     config
+        .written
+        .blocks
+        .extend(protected.block_severities.iter().cloned());
+    config
         .policy
         .block_severities
         .extend(protected.block_severities);
@@ -309,6 +451,9 @@ fn add_protected(config: &mut RepositoryConfig, bytes: &[u8], name: &str) -> Res
         .acceptance
         .required_verification_profiles
         .dedup();
+    if let Some(lowest) = lowest {
+        config.hold_lowest_mode(lowest);
+    }
     Ok(())
 }
 

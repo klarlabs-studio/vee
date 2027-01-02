@@ -3,6 +3,11 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 mod base_gate;
+mod strictness;
+pub use strictness::{
+    strictest_folder, Mode, ModeReport, PathMode, Present, Strictness, Written, LOWERED,
+    PASSED_OVER,
+};
 pub mod lifecycle;
 pub mod packs;
 pub mod paths;
@@ -945,6 +950,9 @@ pub struct Policy {
     /// decisions replay unchanged.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub severity_floors: Vec<SeverityFloor>,
+    /// Stricter modes for some paths. Omitted when empty, as above.
+    #[serde(default, skip_serializing_if = "Strictness::is_empty")]
+    pub strictness: Strictness,
 }
 
 impl Policy {
@@ -969,12 +977,22 @@ impl Policy {
             && finding.meets_sample_quorum()
             && (self.blocks_at(&self.block_severities, finding)
                 && confidence >= self.minimum_confidence
+                || self.folder_would_block(finding, confidence)
                 || finding.reviewer_ids.iter().any(|reviewer_id| {
                     reviewer_policies.get(reviewer_id).is_some_and(|reviewer| {
                         self.blocks_at(&reviewer.block_severities, finding)
                             && confidence >= reviewer.minimum_confidence
                     })
                 }))
+    }
+
+    fn folder_would_block(&self, finding: &Finding, confidence: u8) -> bool {
+        self.strictness
+            .mode_of(finding.path.as_deref())
+            .is_some_and(|mode| {
+                self.blocks_at(&mode.severities(), finding)
+                    && confidence >= Mode::confidence(self.minimum_confidence)
+            })
     }
 
     /// The findings that would block, but rest on code that is not there or
@@ -1659,6 +1677,17 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
     } else {
         (GateStatus::Pass, Vec::new())
     };
+    // What a reader of a mode's gate needs besides (ADR 0089).
+    let countable: Vec<&Finding> = findings
+        .iter()
+        .filter(|finding| {
+            !finding.advisory
+                && finding.meets_sample_quorum()
+                && finding.unsupported_citation().is_none()
+                && !waived(finding)
+        })
+        .collect();
+    let notes = policy.mode_notes(status, blocked.len(), &countable, reviewer_policies);
     if status == GateStatus::Block {
         let mut reviewer_reasons = std::collections::BTreeSet::new();
         let mut floor_reasons = std::collections::BTreeSet::new();
@@ -1694,6 +1723,7 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
         reasons.extend(floor_reasons);
         reasons.extend(reviewer_reasons);
     }
+    reasons.extend(notes);
     for waiver in &applied_waivers {
         let finding = findings
             .iter()
@@ -1951,6 +1981,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            strictness: Default::default(),
         };
         let reviewer_policies = std::collections::BTreeMap::from([(
             "strict".to_owned(),
@@ -2169,6 +2200,7 @@ mod tests {
             required_verifications: vec!["lint".into()],
             analyzer_block_levels: [("lint".to_owned(), vec![SarifLevel::Error])].into(),
             severity_floors: Vec::new(),
+            strictness: Default::default(),
         };
         let gate = |runs: &[VerificationRun], reports: &[AnalyzerReport]| {
             evaluate_gate(
@@ -2258,6 +2290,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            strictness: Default::default(),
         };
         let mut findings = vec![
             finding("low-confidence", Severity::High, Some(79)),
@@ -2302,6 +2335,7 @@ mod tests {
                 floor(&["payments/**"], &[], Severity::High),
                 floor(&[], &["security"], Severity::Critical),
             ],
+            strictness: Default::default(),
         };
         let mut in_payments = finding("in-payments", Severity::Low, Some(90));
         in_payments.path = Some("payments/charge.rs".into());
@@ -2345,6 +2379,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: vec![floor(&["**"], &[], Severity::Medium)],
+            strictness: Default::default(),
         };
         let critical = finding("critical", Severity::Critical, Some(90));
         assert_eq!(policy.effective_severity(&critical), Severity::Critical);
@@ -2364,6 +2399,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: vec![floor(&[], &["security"], Severity::Critical)],
+            strictness: Default::default(),
         };
         let mut high = finding("high-security", Severity::High, Some(90));
         high.category = "security".into();
@@ -2401,6 +2437,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: vec![],
+            strictness: Default::default(),
         };
         let recorded = serde_json::to_value(&policy).unwrap();
         assert!(recorded.get("severity_floors").is_none());
@@ -2439,6 +2476,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            strictness: Default::default(),
         };
         let agreement = |reported| {
             Some(SampleAgreement {
@@ -2493,6 +2531,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            strictness: Default::default(),
         };
         let in_base = |id: &str, severity| {
             let mut finding = finding(id, severity, Some(90));
@@ -2548,6 +2587,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            strictness: Default::default(),
         };
         let mut advisory = finding("advisory", Severity::Critical, Some(99));
         advisory.advisory = true;
@@ -2584,6 +2624,7 @@ mod tests {
             required_verifications: vec!["security".into()],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            strictness: Default::default(),
         };
         let decision = evaluate_gate(
             "snapshot",
@@ -2617,6 +2658,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            strictness: Default::default(),
         };
         let mut unlocated = finding("unlocated", Severity::High, Some(95));
         unlocated.path = None;
@@ -2648,6 +2690,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            strictness: Default::default(),
         };
         let mut finding = finding("changed-line", Severity::High, Some(95));
         finding.evidence_ids = vec!["source-evidence".into()];
@@ -2731,6 +2774,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            strictness: Default::default(),
         };
         let mut below = finding("below-changed-line", Severity::High, Some(95));
         below.line = Some(13);
@@ -2802,6 +2846,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            strictness: Default::default(),
         };
         let reviewer_policies = std::collections::BTreeMap::from([(
             "security".into(),
@@ -2852,6 +2897,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            strictness: Default::default(),
         };
         let duplicate = finding("same-finding", Severity::High, Some(99));
         let mut findings = [duplicate.clone(), duplicate];
@@ -2882,6 +2928,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            strictness: Default::default(),
         };
         let first = evaluate_gate(
             "snapshot",
@@ -2929,6 +2976,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            strictness: Default::default(),
         };
         let mut findings = [Finding {
             rationale: rationale.into(),
@@ -3018,6 +3066,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            strictness: Default::default(),
         };
         let mut findings = [finding("finding-a", Severity::High, Some(90))];
         let evidence = observed_test_evidence(&mut findings);
@@ -3137,6 +3186,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            strictness: Default::default(),
         };
         let decision = evaluate_gate(
             "snapshot",
@@ -3163,6 +3213,7 @@ mod tests {
             required_verifications: vec![],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            strictness: Default::default(),
         };
         let mut findings = [finding("high", Severity::High, Some(90))];
         let evidence = observed_test_evidence(&mut findings);
@@ -3192,6 +3243,7 @@ mod tests {
             required_verifications: vec!["unit".into()],
             analyzer_block_levels: Default::default(),
             severity_floors: Vec::new(),
+            strictness: Default::default(),
         };
         let mut targeted = passed_run_for_test();
         targeted.targets = vec!["./pkg".into()];
@@ -5050,6 +5102,17 @@ pub struct RepositoryConfig {
     /// MCP servers reviewers may call, by name (ADR 0061).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub mcp_servers: std::collections::BTreeMap<String, McpServerConfig>,
+    /// How strict Vee is: a preset for the policy's blocking settings
+    /// (ADR 0089). Unset, the single settings alone decide.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<Mode>,
+    /// Whether `vee ci` may take a `--mode` lower than the configured one;
+    /// read from the base branch only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ci_may_lower_mode: bool,
+    /// A stricter mode for the files under some paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modes: Vec<PathMode>,
     /// On GitHub, ask the pull request's author to confirm, with a checkbox
     /// in Vee's summary, that they read the findings (ADR 0059).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -5093,6 +5156,12 @@ pub struct RepositoryConfig {
     /// The pinned packs as loaded and verified.
     #[serde(skip)]
     pub loaded_packs: Vec<packs::LoadedPack>,
+    /// What the file writes itself, under a mode.
+    #[serde(skip)]
+    pub written: Written,
+    /// With a mode, the policy as it was before a profile was added to it.
+    #[serde(skip)]
+    pub unprofiled: Option<PolicyConfig>,
     /// Where the settings that start programs, name hosts, pass variables
     /// or give a session tools came from, and which the reviewed tree set
     /// differently (alpha.8). Never read from or written to YAML.
@@ -6819,6 +6888,12 @@ pub struct ConfigTrust {
     /// The policy profiles its `.vee.yaml` defines itself: those win over a
     /// pack's there, as in any load.
     pub base_profiles: std::collections::BTreeSet<String>,
+    /// The change sets a mode and the trusted source's configuration none.
+    pub mode_only_in_change: bool,
+    /// A run's `--mode` lowered the configured mode; see [`ModeReport`].
+    pub lowered_from: Option<Option<Mode>>,
+    /// The lowest mode a protected policy sets.
+    pub lowest_mode: Option<Mode>,
 }
 
 /// The committed `.vee.yaml` of the trusted source, for
@@ -6911,6 +6986,9 @@ impl RepositoryConfig {
     /// any policy profile selected later.
     pub fn add_pack_policy(&mut self, pack: &PolicyConfig) {
         self.policy = packs::strictest(&self.policy, pack);
+        if let Some(unprofiled) = &mut self.unprofiled {
+            *unprofiled = packs::strictest(unprofiled, pack);
+        }
         self.pack_policies.push(pack.clone());
     }
 
@@ -6940,12 +7018,25 @@ impl RepositoryConfig {
 
     pub fn select_policy_profile(&mut self, profile: Option<&str>) -> Result<(), String> {
         self.active_policy_profile = None;
+        // With a mode the next profile is added to the mode, not to the last.
+        if let Some(unprofiled) = self.unprofiled.take() {
+            self.policy = unprofiled;
+        }
         if let Some(profile_id) = profile {
             let selected = self
                 .policy_profiles
                 .get(profile_id)
                 .cloned()
                 .ok_or_else(|| format!("unknown policy profile {profile_id}"))?;
+            // With a mode a profile is added on top and only makes it
+            // stricter; without one it takes the policy's place.
+            let selected = match self.mode {
+                Some(_) => {
+                    self.unprofiled = Some(self.policy.clone());
+                    packs::strictest(&self.policy, &selected)
+                }
+                None => selected,
+            };
             self.policy = self
                 .pack_policies
                 .iter()
@@ -7003,6 +7094,12 @@ impl RepositoryConfig {
             json_of(&trusted.verification),
         );
         self.verification = trusted.verification.clone();
+        differ(
+            "ci_may_lower_mode",
+            json_of(&self.ci_may_lower_mode),
+            json_of(&trusted.ci_may_lower_mode),
+        );
+        self.ci_may_lower_mode = trusted.ci_may_lower_mode;
         differ(
             "mcp_servers",
             json_of(&self.mcp_servers),
@@ -7089,13 +7186,29 @@ impl RepositoryConfig {
         force_offline: bool,
         trusted: Option<TrustedSource<'_>>,
     ) -> Result<Self, String> {
+        Self::load_for_run(path, root, user_config_path, force_offline, trusted, None)
+    }
+
+    /// As [`Self::load_with_trust`], for a run with a `--mode` of its own,
+    /// which takes the place of the repository's.
+    pub fn load_for_run(
+        path: &Path,
+        root: &Path,
+        user_config_path: Option<&Path>,
+        force_offline: bool,
+        trusted: Option<TrustedSource<'_>>,
+        run: Option<Mode>,
+    ) -> Result<Self, String> {
         let raw = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut config: Self =
             serde_yaml::from_str(&raw).map_err(|e| format!("{}: {e}", path.display()))?;
+        config.apply_mode(&raw, run)?;
         let guarded = trusted.is_some();
         if let Some(trusted) = trusted {
-            let trusted_config: Self = serde_yaml::from_str(trusted.yaml.unwrap_or("version: 1\n"))
-                .map_err(|error| format!("{} .vee.yaml: {error}", trusted.source))?;
+            let mut trusted_config: Self =
+                serde_yaml::from_str(trusted.yaml.unwrap_or("version: 1\n"))
+                    .map_err(|error| format!("{} .vee.yaml: {error}", trusted.source))?;
+            trusted_config.apply_mode(trusted.yaml.unwrap_or("version: 1\n"), run)?;
             let untrusted = config.take_guarded_from(&trusted_config);
             // Without a configuration there is nothing to hold the gate to.
             let mut gate = Vec::new();
@@ -7103,6 +7216,7 @@ impl RepositoryConfig {
             let mut base_packs = Vec::new();
             let mut removed_packs = std::collections::BTreeMap::new();
             let mut base_profiles = std::collections::BTreeSet::new();
+            let mut mode_only_in_change = false;
             if trusted.yaml.is_some() {
                 base_packs = trusted_config.packs.clone();
                 base_profiles = trusted_config.policy_profiles.keys().cloned().collect();
@@ -7117,6 +7231,7 @@ impl RepositoryConfig {
                         (base.path.clone(), held.cloned())
                     })
                     .collect();
+                mode_only_in_change = trusted_config.mode.is_none() && config.mode.is_some();
                 gate = config.hold_gate_to(&trusted_config);
                 reviewer_files = trusted_config
                     .reviewers
@@ -7133,6 +7248,9 @@ impl RepositoryConfig {
                 base_packs,
                 removed_packs,
                 base_profiles,
+                mode_only_in_change,
+                lowered_from: None,
+                lowest_mode: None,
                 source: trusted.source.to_owned(),
                 missing: trusted.missing.map(str::to_owned),
                 untrusted,

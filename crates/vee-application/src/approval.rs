@@ -104,9 +104,19 @@ pub fn evaluate_approval(
             "approval.require_self_review is set; the author's confirmation is read from the pull request by `vee ci run`.",
         )
     }));
-    stages.push(if policy.allows_automatic_approval() {
-        stage("policy", true, "The policy allows approval without a person.")
-    } else {
+    // What a mode has to say is a reason of the policy stage, not a stage of
+    // its own: the published v1 document names its stages, and an older
+    // reader would refuse one it does not know.
+    let held_by_mode: Vec<String> = review
+        .gate
+        .reasons
+        .iter()
+        .filter(|reason| {
+            reason.starts_with(vee_core::PASSED_OVER) || reason.starts_with(vee_core::LOWERED)
+        })
+        .map(|reason| format!("{reason}; a person must approve."))
+        .collect();
+    stages.push(if !policy.allows_automatic_approval() {
         stage(
             "policy",
             false,
@@ -117,6 +127,10 @@ pub fn evaluate_approval(
                 None => "The policy sets automatic_approval: false; a person must approve.".to_owned(),
             },
         )
+    } else if held_by_mode.is_empty() {
+        stage("policy", true, "The policy allows approval without a person.")
+    } else {
+        stage("policy", false, held_by_mode.join(" "))
     });
 
     let allowed = guards.max_risk();

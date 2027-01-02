@@ -161,6 +161,7 @@ fn fake_github_with(
             requests.push(
                 if line.contains("graphql")
                     || line.contains("/check-runs/")
+                    || line.contains("/check-runs ")
                     || line.contains("/pulls/comments/")
                     || line.contains("/pulls/9 ")
                     || line.contains("/chat/completions")
@@ -1553,4 +1554,65 @@ fn ci_run_reviews_a_bitbucket_pipelines_pull_request_and_publishes_its_status() 
         .unwrap_or_else(|| panic!("a build status is published: {requests:#?}"));
     assert!(status.contains(&repository.head), "{status}");
     assert!(status.contains("SUCCESSFUL"), "{status}");
+}
+
+#[cfg(unix)]
+#[test]
+fn ci_ignores_a_lowering_mode_unless_the_base_allows_it() {
+    let finding = r#"[{"category":"correctness","severity":"high","confidence":90,"rationale":"changed() drops the result callers rely on.","path":"src/lib.rs","line":1}]"#;
+    let run = |base: &str, head_adds: Option<&str>| {
+        let repository = pull_request_repository_with(finding, base);
+        let (root, outside) = (repository.directory.path(), &repository.outside);
+        let mut head = repository.head.clone();
+        if let Some(line) = head_adds {
+            let mut settings = std::fs::read_to_string(root.join(".vee.yaml")).unwrap();
+            settings.push_str(line);
+            std::fs::write(root.join(".vee.yaml"), settings).unwrap();
+            git(root, &["commit", "-qam", "settings"]);
+            head = git(root, &["rev-parse", "HEAD"]);
+        }
+        let base_tip = repository.base_tip.clone();
+        let event = outside.path().join("event.json");
+        std::fs::write(
+            &event,
+            serde_json::json!({"pull_request": {"number": 9, "base": {"sha": base_tip}, "head": {"sha": head}}})
+                .to_string(),
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server = fake_github(listener, stop.clone(), base_tip, head);
+        let output = vee()
+            .args(["ci", "run", "--mode", "advisory", "--output", "json"])
+            .env("GITHUB_ACTIONS", "true")
+            .env("GITHUB_EVENT_NAME", "pull_request")
+            .env("GITHUB_EVENT_PATH", &event)
+            .env("GITHUB_REPOSITORY", "team/repo")
+            .env("GITHUB_SERVER_URL", "http://127.0.0.1")
+            .env("GITHUB_API_URL", format!("http://{address}"))
+            .env("GH_TOKEN", "fixture-token")
+            .current_dir(root)
+            .output()
+            .unwrap();
+        stop.store(true, Ordering::SeqCst);
+        let requests = server.join().unwrap().join("\n");
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        let run: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {said}"));
+        (run["gate"].as_str().unwrap().to_owned(), said, requests)
+    };
+
+    let (gate, said, _) = run("mode: strict\n", None);
+    assert_eq!(gate, "block", "{said}");
+    assert!(said.contains("--mode is ignored"), "{said}");
+    // The change cannot allow it for itself.
+    let (gate, said, _) = run("mode: strict\n", Some("ci_may_lower_mode: true\n"));
+    assert_eq!(gate, "block", "{said}");
+    let (gate, said, requests) = run("mode: strict\nci_may_lower_mode: true\n", None);
+    assert_eq!(gate, "pass", "{said}");
+    assert!(
+        requests.contains("mode lowered from strict to advisory for this run by --mode"),
+        "{requests}"
+    );
 }

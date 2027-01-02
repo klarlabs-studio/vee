@@ -1471,7 +1471,7 @@ pub fn approval_eligibility(
     let config = crate::load_repository_config(workspace.root()).map_err(configuration_failure)?;
     let (mut detail, current) = review_detail_and_currency(workspace, review_id)?;
     if let Ok(gate) = current_gate(workspace, &detail.review) {
-        detail.review.gate = gate;
+        replace_gate(&mut detail.review, gate);
     }
     let policy = review_policy(config.clone(), &detail.review)?;
     let mut eligibility = crate::evaluate_approval(
@@ -1642,7 +1642,7 @@ pub fn review_session(
         // Without the inputs to re-evaluate (for example a work item whose
         // token is not set), the last recorded decision stands.
         if let Ok(gate) = current_gate(workspace, &detail.review) {
-            detail.review.gate = gate;
+            replace_gate(&mut detail.review, gate);
         }
         let policy = review_policy(config.clone(), &detail.review)?;
         let approval = crate::evaluate_approval(
@@ -3213,6 +3213,38 @@ pub fn change_package(
 /// The direct package dependencies between explicitly selected local checkouts.
 pub fn repository_map(repositories: &[PathBuf]) -> Result<crate::repository_map::RepositoryMap> {
     crate::repository_map::build(repositories).map_err(anyhow::Error::msg)
+}
+
+/// The gate as it stands now; that a run lowered the mode stays with the
+/// review, which therefore never approves by itself (ADR 0089).
+fn replace_gate(review: &mut ReviewResult, mut gate: vee_core::GateDecision) {
+    keep_lowered(&review.gate.reasons, &mut gate.reasons);
+    review.gate = gate;
+}
+
+fn keep_lowered(old: &[String], new: &mut Vec<String>) {
+    for reason in old {
+        if reason.starts_with(vee_core::LOWERED) && !new.contains(reason) {
+            new.push(reason.clone());
+        }
+    }
+}
+
+#[cfg(test)]
+mod lowering_tests {
+    #[test]
+    fn a_lowering_is_said_once() {
+        let lowered = format!(
+            "{}strict to advisory for this run by --mode",
+            vee_core::LOWERED
+        );
+        let mut fresh = vec![lowered.clone()];
+        super::keep_lowered(std::slice::from_ref(&lowered), &mut fresh);
+        assert_eq!(fresh, std::slice::from_ref(&lowered));
+        let mut without = Vec::new();
+        super::keep_lowered(std::slice::from_ref(&lowered), &mut without);
+        assert_eq!(without, [lowered]);
+    }
 }
 
 #[cfg(test)]

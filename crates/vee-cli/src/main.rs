@@ -306,6 +306,10 @@ enum Command {
         /// Named policy profile from .vee.yaml to apply.
         #[arg(long, value_name = "NAME")]
         policy_profile: Option<String>,
+        /// How strict this run is, in place of `mode` in .vee.yaml; a
+        /// lower one is named in the output and never approves by itself.
+        #[arg(long, value_enum)]
+        mode: Option<ModeArg>,
         /// Run only these configured reviewer IDs (repeatable).
         #[arg(long = "reviewer")]
         reviewer_ids: Vec<String>,
@@ -1103,6 +1107,23 @@ fn describe_mode(describe: Option<DescribeArg>) -> vee_application::ci::Describe
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+enum ModeArg {
+    Advisory,
+    Regular,
+    Strict,
+}
+
+impl From<ModeArg> for vee_core::Mode {
+    fn from(mode: ModeArg) -> Self {
+        match mode {
+            ModeArg::Advisory => Self::Advisory,
+            ModeArg::Regular => Self::Regular,
+            ModeArg::Strict => Self::Strict,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 enum EffortArg {
     Low,
     Medium,
@@ -1437,6 +1458,10 @@ enum CiCommand {
         /// Named policy profile from .vee.yaml to apply.
         #[arg(long, value_name = "NAME")]
         policy_profile: Option<String>,
+        /// How strict this run is. A mode lower than the configured one is
+        /// ignored unless the base branch sets `ci_may_lower_mode`.
+        #[arg(long, value_enum)]
+        mode: Option<ModeArg>,
         /// Account Vee publishes as, when the CI system does not determine it.
         #[arg(long)]
         actor_login: Option<String>,
@@ -3085,6 +3110,7 @@ fn run() -> Result<u8> {
             gate,
             full,
             policy_profile,
+            mode,
             reviewer_ids,
             effort,
             work_item,
@@ -3096,6 +3122,7 @@ fn run() -> Result<u8> {
             markdown,
             output,
         } => {
+            vee_application::trusted_config::set_run_mode(mode.map(Into::into));
             let workspace = operations::Workspace::discover(crate::local_stores())?;
             let default_scope = base.is_none() && commit.is_none() && !staged && !working_tree;
             let scope = operations::ScopeRequest::from_flags(base, commit, staged, working_tree)?;
@@ -4231,6 +4258,7 @@ fn run() -> Result<u8> {
                     approval,
                     effort,
                     policy_profile,
+                    mode,
                     actor_login,
                     full,
                     labels,
@@ -4242,6 +4270,7 @@ fn run() -> Result<u8> {
                     output,
                 },
         } => {
+            vee_application::trusted_config::set_run_mode(mode.map(Into::into));
             let pull_request = vee_application::ci::detect(&|name| std::env::var(name).ok())?;
             let cwd = std::env::current_dir()?;
             let top = vee_git::repository_root(&cwd).map_err(anyhow::Error::msg)?;

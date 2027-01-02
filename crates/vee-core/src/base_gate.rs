@@ -25,6 +25,9 @@ impl RepositoryConfig {
             documentation: _, // take_guarded_from
             rule_mining: _,   // Only `vee rules mine`, never a review.
             mcp_servers: _,   // take_guarded_from
+            mode: base_mode,
+            ci_may_lower_mode: _, // take_guarded_from
+            modes: base_modes,
             self_review: base_self_review,
             approval: base_approval,
             review_signers: _, // Read from the base commit (shared_review).
@@ -37,7 +40,9 @@ impl RepositoryConfig {
             packs: base_packs,
             pack_rules: _,   // Filled from `packs`.
             loaded_packs: _, // Filled from `packs`.
-            trust: _,        // Not from a file.
+            written: base_written,
+            unprofiled: _, // Not from a file: a profile was selected.
+            trust: _,      // Not from a file.
         } = base;
         let ReviewConfig {
             include: base_include,
@@ -132,6 +137,16 @@ impl RepositoryConfig {
         }
 
         self.approval = stricter_approval(&self.approval, base_approval);
+        self.written
+            .blocks
+            .extend(base_written.blocks.iter().cloned());
+        for (name, blocks) in &base_written.profiles {
+            let held = self.written.profiles.entry(name.clone()).or_default();
+            held.extend(blocks.iter().cloned());
+        }
+        // The policy above already holds what both sides' modes stand for.
+        self.mode = self.mode.max(*base_mode);
+        self.modes = union(&self.modes, base_modes);
         self.self_review |= *base_self_review;
         // Offline keeps source on the machine: either side turns it on.
         self.offline |= *base_offline;
@@ -174,6 +189,8 @@ impl RepositoryConfig {
         let mut differ = |prefix: &str, ours: serde_json::Value, theirs: serde_json::Value| {
             differing_paths(prefix, &ours, &theirs, &mut out);
         };
+        differ("mode", json_of(&self.mode), json_of(&base.mode));
+        differ("modes", json_of(&self.modes), json_of(&base.modes));
         differ("offline", json_of(&self.offline), json_of(&base.offline));
         let hosting = |config: &Self| {
             serde_json::json!({

@@ -56,8 +56,9 @@ impl Fixture {
         std::fs::write(
             &provider,
             format!(
-                "#!/bin/sh\ninput=$(cat)\nprintf '%s' \"$input\" >> '{}'\ncase \"$input\" in\n  *FAIL*) exit 1 ;;\n  *HIGHBUG*) {} ;;\n  *MEDBUG*) {} ;;\n  *) printf '%s' '{{\"schema_version\":1,\"findings\":[]}}' ;;\nesac\n",
+                "#!/bin/sh\ninput=$(cat)\nprintf '%s' \"$input\" >> '{}'\ncase \"$input\" in\n  *FAIL*) exit 1 ;;\n  *UNSURE*) {} ;;\n  *HIGHBUG*) {} ;;\n  *MEDBUG*) {} ;;\n  *) printf '%s' '{{\"schema_version\":1,\"findings\":[]}}' ;;\nesac\n",
                 outside.path().join("seen").display(),
+                finding("high").replace("\"confidence\":90", "\"confidence\":70"),
                 finding("high"),
                 finding("medium"),
             ),
@@ -102,6 +103,11 @@ impl Fixture {
     }
 
     fn run(&self, trusted: Option<&str>, more: &[&str]) -> std::process::Output {
+        let review = ["review", "--base", "main", "--output", "json"];
+        self.vee(trusted, &[&review[..], more].concat())
+    }
+
+    fn vee(&self, trusted: Option<&str>, args: &[&str]) -> std::process::Output {
         let user_config = self.outside.path().join("user.yaml");
         // Without a trusted ref only the user's own configuration may name
         // a program.
@@ -116,8 +122,7 @@ impl Fixture {
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_vee"));
         command
             .current_dir(self.directory.path())
-            .args(["review", "--base", "main", "--output", "json"])
-            .args(more)
+            .args(args)
             .env("NO_COLOR", "1")
             // Names no trusted ref; only VEE_TRUSTED_BASE does here.
             .env("VEE_CONFIG", &user_config)
@@ -692,4 +697,364 @@ fn a_doubled_separator_still_takes_the_bases_instructions() {
     let (_, said) = fixture.review(Some("main"), &[]);
     let sent = fixture.reviewer_was_sent();
     assert!(sent.contains("BASE-PROMPT"), "{said}");
+}
+
+const SRC_STRICT: &str = "mode: regular\nmodes:\n  - { paths: [\"src/**\"], mode: strict }\n";
+const DATA_STRICT: &str = "mode: regular\nmodes:\n  - { paths: [\"data/**\"], mode: strict }\n";
+
+#[test]
+fn a_folders_mode_stops_what_the_repositorys_does_not() {
+    let strict = config(REVIEWER, SRC_STRICT);
+    assert_eq!(with(&strict, "MEDBUG();", &strict).status(), "block");
+    let elsewhere = config(REVIEWER, DATA_STRICT);
+    assert_eq!(with(&elsewhere, "MEDBUG();", &elsewhere).status(), "pass");
+}
+
+#[test]
+fn a_change_cannot_remove_a_folders_mode() {
+    let base = config(REVIEWER, SRC_STRICT);
+    let changed = config(REVIEWER, "mode: regular\n");
+    assert_eq!(with(&base, "MEDBUG();", &changed).status(), "block");
+}
+
+#[test]
+fn an_unread_file_stops_the_change_only_in_a_strict_folder() {
+    let status = |settings: &str| {
+        let base = config(REVIEWER, settings);
+        Fixture::new(
+            &[(".vee.yaml", &base)],
+            "fine();",
+            &[("data/table.bin", NOT_TEXT)],
+        )
+        .status()
+    };
+    assert_eq!(status(DATA_STRICT), "incomplete");
+    // Another folder's strictness does not reach this file.
+    assert_eq!(status(SRC_STRICT), "pass");
+    assert_eq!(status("mode: regular\n"), "pass");
+}
+
+#[test]
+fn the_protected_policy_sets_the_lowest_mode() {
+    let advisory = config(REVIEWER, "mode: advisory\n");
+    let status = |protected: &str| {
+        Fixture::new(
+            &[(".vee.yaml", &advisory), (".vee/policy.yaml", protected)],
+            "MEDBUG();",
+            &[],
+        )
+        .status()
+    };
+    assert_eq!(status("mode: strict\n"), "block");
+    assert_eq!(status("mode: regular\n"), "pass");
+    // A file that only names a mode adds none of the single settings'
+    // defaults.
+    assert_eq!(status("mode: advisory\n"), "pass");
+    let high = Fixture::new(
+        &[
+            (".vee.yaml", &advisory),
+            (".vee/policy.yaml", "mode: advisory\n"),
+        ],
+        "HIGHBUG();",
+        &[],
+    );
+    assert_eq!(high.status(), "pass");
+}
+
+/// Why the gate says what it says, as one text.
+fn reasons(fixture: &Fixture) -> String {
+    let output = fixture.run(Some("main"), &[]);
+    let review: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    review["gate"]["reasons"].to_string()
+}
+
+#[test]
+fn the_output_names_the_mode_and_what_another_would_do() {
+    let regular = config(REVIEWER, "mode: regular\n");
+    let said = reasons(&with(&regular, "MEDBUG();", &regular));
+    assert!(said.contains("mode regular: passes"), "{said}");
+    assert!(said.contains("strict would stop on 1 finding"), "{said}");
+    let folders = config(REVIEWER, SRC_STRICT);
+    let said = reasons(&with(&folders, "MEDBUG();", &folders));
+    assert!(said.contains("src/** is strict"), "{said}");
+}
+
+#[test]
+fn a_high_finding_below_the_confidence_is_said_to_be() {
+    let regular = config(REVIEWER, "mode: regular\n");
+    let fixture = with(&regular, "UNSURE();", &regular);
+    assert_eq!(fixture.status(), "pass");
+    let said = reasons(&fixture);
+    assert!(
+        said.contains("1 high or critical finding did not stop the change"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_mode_the_base_does_not_set_is_shown_beside_its_settings() {
+    let changed = config(REVIEWER, "mode: advisory\n");
+    let said = reasons(&with(&config(REVIEWER, ""), "HIGHBUG();", &changed));
+    assert!(said.contains("mode advisory"), "{said}");
+    assert!(said.contains("the base branch sets no mode"), "{said}");
+}
+
+#[test]
+fn without_a_mode_the_output_says_nothing_of_one() {
+    let plain = config(REVIEWER, "");
+    assert!(!reasons(&with(&plain, "MEDBUG();", &plain)).contains("mode"));
+}
+
+fn assert_matches_schema(approval: &serde_json::Value) {
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/approval-eligibility-v1.schema.json"
+    ))
+    .unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(approval)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+/// Whether Vee would approve the change without a person, stage by stage.
+fn approval_stage(mode: &str, body: &str, id: &str) -> Option<bool> {
+    let settings = config(REVIEWER, mode);
+    let fixture = with(&settings, body, &settings);
+    let review: serde_json::Value =
+        serde_json::from_slice(&fixture.run(Some("main"), &[]).stdout).unwrap();
+    assert_eq!(review["gate"]["status"], "pass", "{review}");
+    let review_id = review["review_id"].as_str().unwrap();
+    let output = fixture.vee(
+        Some("main"),
+        &[
+            "gate", "approval", "--review", review_id, "--output", "json",
+        ],
+    );
+    let approval: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+    assert_matches_schema(&approval);
+    approval["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|stage| stage["id"] == id)
+        .map(|stage| stage["passed"].as_bool().unwrap())
+}
+
+#[test]
+fn a_pass_only_a_lower_mode_gives_is_left_to_a_person() {
+    let advisory = "mode: advisory\n";
+    assert_eq!(
+        approval_stage(advisory, "HIGHBUG();", "policy"),
+        Some(false)
+    );
+    assert_eq!(approval_stage(advisory, "MEDBUG();", "policy"), Some(true));
+    assert_eq!(
+        approval_stage("mode: regular\n", "MEDBUG();", "policy"),
+        Some(true)
+    );
+}
+
+#[test]
+fn a_lowering_mode_of_a_run_is_named_and_never_approves() {
+    let strict = config(REVIEWER, "mode: strict\n");
+    let fixture = with(&strict, "HIGHBUG();", &strict);
+    let output = fixture.run(Some("main"), &["--mode", "advisory"]);
+    let review: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(review["gate"]["status"], "pass", "{review}");
+    let reasons = review["gate"]["reasons"].to_string();
+    assert!(
+        reasons.contains("mode lowered from strict to advisory for this run by --mode"),
+        "{reasons}"
+    );
+    let review_id = review["review_id"].as_str().unwrap();
+    let output = fixture.vee(
+        Some("main"),
+        &[
+            "gate", "approval", "--review", review_id, "--output", "json",
+        ],
+    );
+    let approval: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(approval["eligible"], false, "{approval}");
+    assert_matches_schema(&approval);
+    let stages = approval["stages"].to_string();
+    assert!(stages.contains("lowered"), "{stages}");
+}
+
+#[test]
+fn a_raising_mode_of_a_run_applies_and_is_not_called_lowered() {
+    let regular = config(REVIEWER, "mode: regular\n");
+    let fixture = with(&regular, "MEDBUG();", &regular);
+    let output = fixture.run(Some("main"), &["--mode", "strict"]);
+    let review: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(review["gate"]["status"], "block", "{review}");
+    assert!(!review["gate"]["reasons"].to_string().contains("lowered"));
+}
+
+#[test]
+fn what_another_mode_would_stop_includes_what_is_written() {
+    let written = config(
+        REVIEWER,
+        "mode: strict\npolicy:\n  block_severities: [medium]\n",
+    );
+    let said = reasons(&with(&written, "MEDBUG();", &written));
+    assert!(said.contains("regular would stop on 1 finding"), "{said}");
+}
+
+#[test]
+fn a_file_that_takes_a_deleted_files_content_has_not_moved() {
+    let settings = config(REVIEWER, DATA_STRICT);
+    let fixture = Fixture::new(
+        &[
+            (".vee.yaml", &settings),
+            ("data/old.rs", "pub fn run() {\n    MEDBUG();\n}\n"),
+        ],
+        "MEDBUG();",
+        &[("data/old.rs", DELETED)],
+    );
+    assert_eq!(fixture.status(), "pass");
+}
+
+#[test]
+fn a_waived_finding_was_not_passed_over_by_the_mode() {
+    let settings = config(REVIEWER, "mode: advisory\n");
+    let fixture = with(&settings, "HIGHBUG();", &settings);
+    let review: serde_json::Value =
+        serde_json::from_slice(&fixture.run(Some("main"), &[]).stdout).unwrap();
+    let review_id = review["review_id"].as_str().unwrap();
+    let finding = review["findings"][0]["id"].as_str().unwrap();
+    let waived = fixture.vee(
+        Some("main"),
+        &[
+            "waivers", "create", finding, "--review", review_id, "--reason", "accepted",
+            "--author", "reviewer",
+        ],
+    );
+    assert!(waived.status.success(), "{waived:?}");
+    let output = fixture.vee(
+        Some("main"),
+        &[
+            "gate", "approval", "--review", review_id, "--output", "json",
+        ],
+    );
+    let approval: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let policy = approval["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|stage| stage["id"] == "policy")
+        .unwrap();
+    assert_eq!(policy["passed"], true, "{approval}");
+}
+
+#[test]
+fn a_mode_counts_what_a_base_without_one_writes() {
+    let base = config(REVIEWER, "policy:\n  block_severities: [medium]\n");
+    let change = config(REVIEWER, "mode: strict\n");
+    let said = reasons(&with(&base, "MEDBUG();", &change));
+    assert!(said.contains("regular would stop on 1 finding"), "{said}");
+}
+
+#[test]
+fn a_file_moved_from_one_of_several_alike_keeps_the_strictest() {
+    let settings = config(REVIEWER, DATA_STRICT);
+    let text = "pub fn run() {\n    MEDBUG();\n}\n";
+    let fixture = Fixture::new(
+        &[
+            (".vee.yaml", &settings),
+            ("src/lib.rs", DELETED),
+            ("data/a.rs", text),
+            ("lib/b.rs", text),
+        ],
+        "MEDBUG();",
+        &[("data/a.rs", DELETED), ("lib/b.rs", DELETED)],
+    );
+    assert_eq!(fixture.status(), "block");
+}
+
+#[test]
+fn the_schema_refuses_an_empty_folder_pattern() {
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/repository-config-v1.schema.json"
+    ))
+    .unwrap();
+    let modes = |paths: &str| serde_json::json!({"version": 1, "modes": [{"paths": [paths], "mode": "strict"}]});
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    assert!(validator.is_valid(&modes("data/**")));
+    assert!(!validator.is_valid(&modes("")));
+}
+
+#[test]
+fn a_run_cannot_be_said_to_lower_what_the_protected_policy_holds() {
+    let strict = config(REVIEWER, "mode: strict\n");
+    let fixture = Fixture::new(
+        &[
+            (".vee.yaml", &strict),
+            (".vee/policy.yaml", "mode: strict\n"),
+        ],
+        "MEDBUG();",
+        &[],
+    );
+    let output = fixture.run(Some("main"), &["--mode", "advisory"]);
+    let review: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(review["gate"]["status"], "block", "{review}");
+    let reasons = review["gate"]["reasons"].to_string();
+    assert!(!reasons.contains("mode lowered"), "{reasons}");
+}
+
+#[test]
+fn what_another_mode_would_stop_includes_a_reviewers_own_rule() {
+    let reviewer = "  r: { provider: fake, instructions_file: reviewer.md, policy: { block_severities: [medium] } }\n";
+    let settings = config(reviewer, "mode: strict\n");
+    let said = reasons(&with(&settings, "MEDBUG();", &settings));
+    assert!(said.contains("regular would stop on 1 finding"), "{said}");
+}
+
+#[test]
+fn the_schema_fills_in_nothing_a_mode_decides() {
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/repository-config-v1.schema.json"
+    ))
+    .unwrap();
+    for key in ["block_severities", "minimum_confidence", "on_unreviewed"] {
+        let settings = &schema["$defs"]["policy"]["properties"][key];
+        assert!(settings.get("default").is_none(), "{key}");
+        let said = settings["description"].as_str().unwrap_or_default();
+        for mode in ["Without a mode", "advisory", "regular", "strict"] {
+            assert!(
+                said.contains(mode),
+                "{key} says nothing about {mode}: {said}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_folder_two_files_name_is_said_with_the_mode_that_applies() {
+    let folder = |mode: &str| {
+        config(
+            REVIEWER,
+            &format!("mode: advisory\nmodes:\n  - {{ paths: [\"src/**\"], mode: {mode} }}\n"),
+        )
+    };
+    let said = reasons(&with(&folder("strict"), "MEDBUG();", &folder("regular")));
+    assert!(said.contains("src/** is strict"), "{said}");
+    assert!(!said.contains("src/** is regular"), "{said}");
+}
+
+#[test]
+fn the_other_mode_is_answered_with_the_protected_minimum() {
+    let strict = config(REVIEWER, "mode: strict\n");
+    let fixture = Fixture::new(
+        &[
+            (".vee.yaml", &strict),
+            (".vee/policy.yaml", "mode: strict\n"),
+        ],
+        "MEDBUG();",
+        &[],
+    );
+    let said = reasons(&fixture);
+    assert!(said.contains("regular would stop on 1 finding"), "{said}");
 }
