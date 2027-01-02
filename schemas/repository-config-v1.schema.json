@@ -736,6 +736,7 @@
         },
         "block_severities": {
           "type": "array",
+          "description": "Severities that stop a change. Without a mode: critical and high when omitted. With one, the mode decides (advisory none, regular critical and high, strict also medium) and what is written here is added.",
           "items": {
             "enum": [
               "critical",
@@ -748,13 +749,13 @@
         },
         "minimum_confidence": {
           "type": "integer",
+          "description": "How sure Vee has to be for a finding to stop a change, in percent. Without a mode: 80 when omitted. With advisory, regular or strict: 80 when omitted, and a higher value counts as 80.",
           "minimum": 0,
           "maximum": 100
         },
         "on_unreviewed": {
           "enum": ["block", "allow"],
-          "default": "block",
-          "description": "block: a changed file inside review.include/exclude that no reviewer received leaves the analysis incomplete. allow: such files are only reported in unreviewed_paths, except under a folder whose mode is strict, where the analysis is incomplete."
+          "description": "block: a changed file inside review.include/exclude that no reviewer received leaves the analysis incomplete. allow: such files are only reported in unreviewed_paths. Without a mode: block when omitted. With one, advisory and regular report and strict blocks; a written block stays, and under strict or in a folder whose mode is strict a written allow does not count."
         },
         "on_incomplete": {
           "enum": [

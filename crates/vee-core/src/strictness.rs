@@ -262,6 +262,7 @@ impl Policy {
         status: GateStatus,
         blocked: usize,
         findings: &[&Finding],
+        reviewer_policies: &std::collections::BTreeMap<String, ReviewerPolicy>,
     ) -> Vec<String> {
         let Some(report) = self.strictness.report else {
             return Vec::new();
@@ -291,9 +292,17 @@ impl Policy {
             let would = findings
                 .iter()
                 .filter(|finding| {
-                    finding.confidence.unwrap_or(0) >= threshold
+                    let confidence = finding.confidence.unwrap_or(0);
+                    // A reviewer's own rule holds under every mode.
+                    confidence >= threshold
                         && (self.blocks_at(&other.severities(), finding)
                             || self.blocks_at(&self.strictness.also, finding))
+                        || finding.reviewer_ids.iter().any(|id| {
+                            reviewer_policies.get(id).is_some_and(|rule| {
+                                confidence >= rule.minimum_confidence
+                                    && self.blocks_at(&rule.block_severities, finding)
+                            })
+                        })
                 })
                 .count();
             if other != report.mode && (would > blocked || (other < report.mode && blocked > 0)) {
@@ -315,7 +324,7 @@ impl Policy {
                 };
                 confidence < threshold
                     && self.effective_severity(finding).rank() >= Severity::High.rank()
-                    && self.would_block(&Default::default(), &sure)
+                    && self.would_block(reviewer_policies, &sure)
             })
             .count();
         let mut notes = vec![head];
@@ -627,7 +636,7 @@ mod run_tests {
         }))
         .unwrap();
         policy
-            .mode_notes(GateStatus::Pass, 0, &[&finding])
+            .mode_notes(GateStatus::Pass, 0, &[&finding], &Default::default())
             .join("; ")
     }
 

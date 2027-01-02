@@ -1003,3 +1003,30 @@ fn a_run_cannot_be_said_to_lower_what_the_protected_policy_holds() {
     let reasons = review["gate"]["reasons"].to_string();
     assert!(!reasons.contains("mode lowered"), "{reasons}");
 }
+
+#[test]
+fn what_another_mode_would_stop_includes_a_reviewers_own_rule() {
+    let reviewer = "  r: { provider: fake, instructions_file: reviewer.md, policy: { block_severities: [medium] } }\n";
+    let settings = config(reviewer, "mode: strict\n");
+    let said = reasons(&with(&settings, "MEDBUG();", &settings));
+    assert!(said.contains("regular would stop on 1 finding"), "{said}");
+}
+
+#[test]
+fn the_schema_fills_in_nothing_a_mode_decides() {
+    let schema: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/repository-config-v1.schema.json"
+    ))
+    .unwrap();
+    for key in ["block_severities", "minimum_confidence", "on_unreviewed"] {
+        let settings = &schema["$defs"]["policy"]["properties"][key];
+        assert!(settings.get("default").is_none(), "{key}");
+        let said = settings["description"].as_str().unwrap_or_default();
+        for mode in ["Without a mode", "advisory", "regular", "strict"] {
+            assert!(
+                said.contains(mode),
+                "{key} says nothing about {mode}: {said}"
+            );
+        }
+    }
+}

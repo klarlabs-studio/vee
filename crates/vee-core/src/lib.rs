@@ -1686,7 +1686,7 @@ pub fn evaluate_gate_with_waivers_and_reviewer_policies(
                 && !waived(finding)
         })
         .collect();
-    let notes = policy.mode_notes(status, blocked.len(), &countable);
+    let notes = policy.mode_notes(status, blocked.len(), &countable, reviewer_policies);
     if status == GateStatus::Block {
         let mut reviewer_reasons = std::collections::BTreeSet::new();
         let mut floor_reasons = std::collections::BTreeSet::new();
